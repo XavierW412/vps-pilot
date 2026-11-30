@@ -10,6 +10,7 @@
 3. 改剧本前读 `docs/playbook-spec.md`；改错题本相关代码前读 `docs/incident-spec.md`。
 4. 开发约定见 `docs/conventions.md`。
 5. Git：**不直接在 `main` 上提交**；每项工作开分支（`feat/…`、`fix/…`、`playbook/…`），完成后推送并开 PR，由维护者合并。规范见 `docs/git-workflow.md`。
+6. 多模型分工的流程和子 agent 定义见 `docs/ai-workflow.md` 与 `.claude/agents/`。
 
 ## 常用命令
 

@@ -43,10 +43,13 @@
 | D34 | 协议：VLESS Reality（TCP）+ Hysteria2（UDP）      | 只做最好的两种。hy2 用官方 apernet/hysteria 服务端，443/udp、端口跳跃、masquerade、自签证书时客户端固定证书指纹；默认 BBR，不默认 Brutal                                                                                        |
 | D35 | 单一出口身份                                      | 服务端出站固定 IPv4（UseIPv4），避免 v4 / v6 两个出口；客户端同样不走 v6 代理                                                                                                                                                   |
 | D36 | 完美清单                                          | 所有细节（指纹、出口一致性、安全、hy2、客户端、运维）统一维护在 docs/specs/perfection-checklist.md，逐项标注状态                                                                                                                |
-| D37 | 出口与入口分离                                    | 每个节点固定一个出口 IP（默认主 IPv4，`sendThrough` 绑定）；IPv6、UDP（hy2）、CDN 都是同一出口的备用入口，客户端 fallback 自动切换。见完美清单第 7 节                                                                           |
+| D37 | 出口与入口分离                                    | 每个节点固定一个出口 IP（默认主 IPv4，`sendThrough` 绑定）；IPv6、UDP（hy2）、CDN 都是同一出口的备用入口，在客户端手动选择（D41）。见完美清单第 7 节                                                                            |
 | D38 | 域名用法                                          | 通配符证书（避免 CT 日志暴露子域名）、随机子域名；Reality 默认用自动挑选的邻居站点（不暴露自己的域名），hy2 与 CDN 用自己的域名。见第 8 节                                                                                      |
 | D39 | SSH 密钥                                          | 工具自动生成，每台机器一把；主存储为本地加密密钥库；可选导出到独立目录 `~/.ssh/vps-pilot/` 并生成 ssh config。见第 9 节                                                                                                         |
 | D40 | 客户端默认“国内白名单”                            | 国内直连、其余代理；规则用 MetaCubeX/meta-rules-dat（Mihomo）与 blackmatrix7（Shadowrocket），固定 commit；附 DNS 和浏览器设置说明。见第 11 节                                                                                  |
+| D41 | 客户端节点全部手动选择                            | 不用 url-test / fallback 自动切换；每个出口一个 select 组列出各入口，用途组手动指定出口。避免频繁换 IP 触发风控，行为可预期                                                                                                     |
+| D42 | 链式选择方案                                      | 向导是一棵决策树：每一步的选择决定下一步问什么，逐步收窄到最终方案，每步有“推荐”默认值，可以返回上一步。见 next-phase.md D                                                                                                      |
+| D43 | 多模型编排开发                                    | 开发会话按 docs/ai-workflow.md 分工：Opus 规划与审查，Sonnet 实现，Haiku 搜索与跑检查；质量由规格、测试和 Opus 审查把关                                                                                                         |
 
 ## 0. 目标
 
