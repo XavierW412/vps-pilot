@@ -1,0 +1,31 @@
+# 项目当前状态（机器可读）。`pnpm next` 读取它并打印“下一步提示”。
+# 每个开发会话结束前必须更新本文件（见 CLAUDE.md）。
+
+updatedAt: 2026-11-30
+milestone: M1 # 当前里程碑（M1…M6，见 docs/roadmap.md）
+milestoneTitle: 地基：部署计划 + 多主机并行引擎 + SSH 安全 + 链式向导
+phase: 未开始 # 未开始 / 规划中 / 开发中 / 审查中 / 真机验证 / 已完成
+
+done: # 当前里程碑里已完成的
+  - 前置讨论与设计（docs/specs/next-phase.md、perfection-checklist.md）
+  - SSH 密钥登录、关闭密码登录、中转转发的剧本脚本（待引擎接入）
+  - 多模型编排配置（.claude/agents、docs/ai-workflow.md）
+
+next: # 接下来按顺序做的
+  - 部署计划模型（plan/types、store、validate）
+  - 多主机 stage 并行引擎 + 不重装机器的现状模式
+  - SSH 安全本地动作（生成密钥、切换为密钥登录）
+  - 链式向导（决策树）
+
+openPRs: [] # 等待维护者合并的 PR
+
+maintainerTodo: # 需要维护者在开发之外做的（未完成的）
+  - Cloudflare：二次验证、SSL Full (strict)、关闭 Bot Fight Mode
+  - Cloudflare API Token（权限见 docs/roadmap.md “维护者待办”）
+  - 准备第二台 VPS（做到 M3 中转时需要）
+
+# 继续开发时对 Claude 说的话（随状态更新）
+resumePrompt: >-
+  按 docs/roadmap.md 和 docs/ai-workflow.md 开发 M1：先在规划模式里读 docs/specs/next-phase.md 的 A、B、D 节并拆分任务，
+  再派 implementer / playbook-writer 实现、reviewer 审查，完成后开 PR。
+recommendedModel: opusplan
