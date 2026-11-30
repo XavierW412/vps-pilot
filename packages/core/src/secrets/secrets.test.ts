@@ -19,7 +19,10 @@ describe('Vault', () => {
     await vault.set('a/b', 'super-secret-value');
     const raw = readFileSync(join(dir, 'vault.json'), 'utf8');
     expect(raw).not.toContain('super-secret-value');
-    expect(statSync(join(dir, 'vault.json')).mode & 0o777).toBe(0o600);
+    // Windows 没有 POSIX 权限位，只在类 Unix 系统上检查
+    if (process.platform !== 'win32') {
+      expect(statSync(join(dir, 'vault.json')).mode & 0o777).toBe(0o600);
+    }
     const again = new Vault(join(dir, 'vault.json'), key);
     expect(await again.get('a/b')).toBe('super-secret-value');
   });
