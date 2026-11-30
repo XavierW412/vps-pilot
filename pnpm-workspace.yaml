@@ -3,3 +3,10 @@ packages:
 
 saveExact: true
 engineStrict: true
+
+# 依赖的安装脚本：明确允许或忽略（pnpm 12 在 CI 中遇到未决定的会直接失败）
+allowBuilds:
+  esbuild: true # tsx 需要它安装对应平台的二进制
+  ssh2: false # 可选的原生加速模块，不装时使用纯 JS 实现
+  cpu-features: false # ssh2 的可选原生依赖
+  protobufjs: false # 只是版本检查脚本
