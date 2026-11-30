@@ -1,0 +1,101 @@
+import { mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { ensureSchemeSecrets } from '../engine/orchestrator.js';
+import { loadScheme } from '../playbook/loader.js';
+import { Redactor, scrubForIncident } from './redact.js';
+import { MemoryMasterKey, Vault } from './vault.js';
+
+function tempVault() {
+  const dir = mkdtempSync(join(tmpdir(), 'vp-vault-'));
+  const key = new MemoryMasterKey();
+  return { dir, key, vault: new Vault(join(dir, 'vault.json'), key) };
+}
+
+describe('Vault', () => {
+  it('加密存储，可读回，文件里没有明文', async () => {
+    const { dir, key, vault } = tempVault();
+    await vault.set('a/b', 'super-secret-value');
+    const raw = readFileSync(join(dir, 'vault.json'), 'utf8');
+    expect(raw).not.toContain('super-secret-value');
+    expect(statSync(join(dir, 'vault.json')).mode & 0o777).toBe(0o600);
+    const again = new Vault(join(dir, 'vault.json'), key);
+    expect(await again.get('a/b')).toBe('super-secret-value');
+  });
+
+  it('主密钥不对时无法解密', async () => {
+    const { dir, vault } = tempVault();
+    await vault.set('x', 'y');
+    const other = new MemoryMasterKey();
+    await other.save(Buffer.alloc(32, 1));
+    await expect(new Vault(join(dir, 'vault.json'), other).get('x')).rejects.toThrow();
+  });
+
+  it('按前缀删除', async () => {
+    const { vault } = tempVault();
+    await vault.setMany({ 'host/a/p': '1', 'host/b/p': '2', 'deploy/a/x': '3' });
+    await vault.deletePrefix('host/a/');
+    expect(await vault.list()).toEqual(['host/b/p', 'deploy/a/x']);
+  });
+});
+
+describe('ensureSchemeSecrets', () => {
+  it('生成全部密钥，再次调用保持不变', async () => {
+    const { vault } = tempVault();
+    const scheme = loadScheme('single-3xui');
+    const first = await ensureSchemeSecrets(vault, 'h1', scheme);
+    expect(Object.keys(first).sort()).toEqual(
+      [
+        'clientUuid',
+        'panelBasePath',
+        'panelPassword',
+        'panelPort',
+        'panelUsername',
+        'realityPrivateKey',
+        'realityPublicKey',
+        'realityShortId',
+      ].sort(),
+    );
+    expect(first.panelPassword).toMatch(/^[A-Za-z0-9]{24}$/);
+    expect(Number(first.panelPort)).toBeGreaterThanOrEqual(20000);
+    expect(first.realityShortId).toMatch(/^[0-9a-f]{8}$/);
+    const second = await ensureSchemeSecrets(vault, 'h1', scheme);
+    expect(second).toEqual(first);
+  });
+});
+
+describe('Redactor', () => {
+  it('替换和还原占位符', () => {
+    const r = new Redactor();
+    r.add('panelPassword', 'P@ssw0rd-long');
+    r.add('short', 'ab');
+    const text = 'login with P@ssw0rd-long ok ab';
+    const red = r.redact(text);
+    expect(red).toBe('login with {{secret:panelPassword}} ok ab');
+    expect(r.reveal(red)).toBe(text);
+    expect(r.reveal('{{secret:unknown}}')).toBe('{{secret:unknown}}');
+  });
+
+  it('按格式遮蔽未知的 API Token', () => {
+    const r = new Redactor();
+    expect(r.redact('\x1b[0;32mAPI Token:   abcDEF0123456789xyz\x1b[0m')).toBe(
+      '\x1b[0;32mAPI Token:   {{secret:apiToken}}\x1b[0m',
+    );
+    expect(r.redact('apiToken: 0123456789abcdef0123')).toBe('apiToken: {{secret:apiToken}}');
+    expect(r.redact('-H "Authorization: Bearer abcdefghijklmnop"')).toBe(
+      '-H "Authorization: Bearer {{secret:bearerToken}}"',
+    );
+    // 脚本里的 shell 变量（不是真实 Token）不应被遮蔽
+    const shellVar = ['Bearer $', '{INB_TOKEN}'].join('');
+    expect(r.redact(shellVar)).toBe(shellVar);
+  });
+
+  it('错题本脱敏去掉 IP 和 UUID', () => {
+    const out = scrubForIncident(
+      'connect 203.0.113.9 failed for 11111111-2222-4333-8444-555555555555 via 2001:db8::1:2',
+    );
+    expect(out).toBe('connect <ip> failed for <uuid> via <ip6>');
+    expect(scrubForIncident('at 12:30:45 and ::1')).toBe('at 12:30:45 and <ip6>');
+  });
+});

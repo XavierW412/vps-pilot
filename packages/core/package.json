@@ -1,0 +1,31 @@
+{
+  "name": "@vps-pilot/core",
+  "version": "0.1.0",
+  "description": "Orchestrator core: playbooks, SSH execution, secrets, incident book and agent recovery",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@napi-rs/keyring": "2.1.2",
+    "ssh2": "1.17.0",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/ssh2": "1.15.6"
+  }
+}

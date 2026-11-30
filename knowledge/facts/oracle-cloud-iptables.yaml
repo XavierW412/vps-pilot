@@ -1,0 +1,12 @@
+id: oracle-cloud-iptables
+title: Oracle Cloud 的 Ubuntu 镜像自带 iptables 拒绝规则
+applies:
+  provider: oracle
+  os: [ubuntu]
+detail: |
+  镜像在 /etc/iptables/rules.v4 里预置了 REJECT 规则，默认只放行 22 端口。
+  即使在控制台开放了安全列表（Security List），入站端口仍然连不上。
+action: |
+  在 INPUT 链的 REJECT 规则之前插入放行规则，并用 netfilter-persistent save 保存；
+  同时提醒用户在控制台的安全列表里放行端口。
+status: unverified

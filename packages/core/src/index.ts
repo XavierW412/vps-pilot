@@ -1,0 +1,31 @@
+export { PiRuntime, testProvider } from './agent/pi-runtime.js';
+export type { AgentEvent, AgentRuntime } from './agent/runtime.js';
+export { checkCommand } from './agent/safety.js';
+export { APP_NAME, dataDir, knowledgeDir, playbooksDir } from './app.js';
+export type { RunContext } from './engine/context.js';
+export {
+  type DeployOptions,
+  type DeployResult,
+  ensureSchemeSecrets,
+  Orchestrator,
+  resolveInputs,
+} from './engine/orchestrator.js';
+export { SilentUi, type Ui } from './engine/ui.js';
+export * from './export/reality.js';
+export { type Incident, IncidentBook } from './incidents/book.js';
+export { listSchemes, loadScheme } from './playbook/loader.js';
+export type { StepOutcome } from './playbook/output.js';
+export type { InputDef, LoadedScheme, ResolvedStep, SchemeDef } from './playbook/types.js';
+export { panelAccess } from './schemes/single-3xui.js';
+export { Redactor } from './secrets/redact.js';
+export { Vault } from './secrets/vault.js';
+export { HostKeyMismatchError, loadPrivateKey, SshSession } from './ssh/client.js';
+export { type DeploymentState, DeploymentStore, deploySecretKey } from './store/deployments.js';
+export { type HostRecord, HostStore, hostSecretKeys, sshTargetFor } from './store/hosts.js';
+export {
+  PROVIDER_PRESETS,
+  type ProviderConfig,
+  type ProviderKind,
+  ProviderStore,
+  providerKeyName,
+} from './store/providers.js';

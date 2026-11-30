@@ -1,0 +1,17 @@
+id: common/probe
+version: 1.0.0
+title: 环境探测
+description: 只读探测系统、资源、网络信息，不修改任何东西。结果以事实（fact）的形式供后续步骤使用。
+# 探测时还不知道系统族，所以不加载系统适配层
+osAdapter: false
+steps:
+  - id: system
+    title: 探测系统与资源
+    script: system.sh
+    risk: safe
+    timeoutSec: 120
+  - id: network
+    title: 探测网络
+    script: network.sh
+    risk: safe
+    timeoutSec: 120

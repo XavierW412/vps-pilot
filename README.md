@@ -1,0 +1,55 @@
+# vps-pilot（暂定名）
+
+选择方案、填写 VPS 信息，自动通过 SSH 完成代理节点搭建；步骤失败时由 AI agent 诊断和修复。
+
+> 状态：开发中，尚未在真实 VPS 上完整验证。
+
+## 特点
+
+- **剧本主导**：每个方案是一组固定、可重复执行的步骤（`playbooks/`），正常流程不调用大模型。
+- **agent 兜底**：步骤失败时，agent 在安全限制下诊断修复并重跑；无法修复时告诉你该做什么。
+- **错题本**：每次失败和修复都会记录（已脱敏），用来持续改进剧本。
+- **模型可选**：可以保存多个模型供应商配置并切换（Anthropic、OpenAI、DeepSeek、Kimi、GLM、通义千问、OpenRouter、任意兼容接口）。
+- **密钥不出本机**：密码、密钥加密保存在本地，绝不发给模型。
+- **跨平台**：Windows / macOS / Linux。
+
+## 当前方案
+
+| 方案          | 说明                                                                                                                     |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `single-3xui` | 单台 VPS：初始化、BBR、3x-ui、VLESS + Reality + Vision，面板只能通过 SSH 隧道访问，导出分享链接 / Mihomo / sing-box 配置 |
+
+支持的系统：Ubuntu 22.04 / 24.04，Debian 12 / 13（全新安装）。
+
+## 使用
+
+需要 Node.js ≥ 22.19 和 pnpm。
+
+```bash
+pnpm install
+pnpm build
+node packages/cli/dist/index.js          # 交互菜单
+```
+
+常用命令：
+
+```bash
+vps-pilot provider add     # 配置排错用的模型（可选，但推荐）
+vps-pilot host add         # 添加 VPS
+vps-pilot deploy           # 部署
+vps-pilot show <主机>      # 查看节点配置和二维码
+vps-pilot tunnel <主机>    # 通过 SSH 隧道打开 3x-ui 面板
+vps-pilot incidents        # 查看错题本
+```
+
+## 文档
+
+- [设计与决策](docs/design.md)
+- [路线图](docs/roadmap.md)
+- [剧本编写规范](docs/playbook-spec.md)
+- [错题本规范](docs/incident-spec.md)
+- [开发约定](docs/conventions.md)
+
+## 声明
+
+请遵守你所在地以及 VPS 所在地的法律法规和服务商条款。

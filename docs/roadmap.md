@@ -1,0 +1,85 @@
+# 路线图与进度
+
+**每个开发会话开始时先读这里，结束时更新这里。**
+
+## 当前状态（2026-11-30，第二轮）
+
+第一轮在 lisa（Ubuntu 22.04）上真机测试，发现 7 个问题，见 docs/test-reports/2026-11-30-lisa-ubuntu22.md，均已修复或缓解。
+**第二轮已在 lisa（重装后的 Ubuntu 22.04）上用开发模式跑通 23 步**，又发现并修复了 3 个问题（订阅端口对公网开放、安装 Token 写进日志、密码首尾空格）。
+
+### 已完成
+
+- 工程：pnpm monorepo（core + cli）、TypeScript 7、Biome、Vitest、shellcheck、GitHub Actions CI
+- 剧本运行时：输出协议、check/apply/verify、错误码、自动回滚工具函数；单测扫描禁止“管道下游提前退出”
+- 系统适配层：apt（Ubuntu 22.04 / 24.04，Debian 12 / 13）
+- 通用模块：probe、baseline（基线备份）、init（软件源、升级、必要时重启、基础包、按位置设时区、时间同步、按配置计算 swap、journald 上限、安全自动更新）、
+  optimize（bbr）、security（fail2ban）、firewall（默认关闭，带自动回滚）
+- 方案：single-3xui v0.2.0（23 步）、reset（按基线撤销改动）
+- 编排器：断线自动重连、失败即时写入状态和错题、Ctrl+C 保存进度、`--from / --only / --resume / --fresh / --input`
+- 记录：带时间戳的完整运行日志 + 结构化事件流 `events.jsonl`（为遥测做准备）
+- agent：先分类（environment / playbook_bug / needs_user），剧本缺陷不在服务器上做变通；系统目录写入需确认；断线不空转
+- CLI：deploy、reset、exec、host（add / list / test / trust / password / remove）、provider、tunnel、show、schemes、incidents
+- 文档：每个模块的 README、初始化基线清单（docs/guides/vps-baseline.md）
+
+### 待验证（需要真实 VPS）
+
+- [x] lisa（Ubuntu 22.04）重装后用 `--no-agent` 从头跑通 23 步
+- [ ] `vps-pilot reset lisa` 后再次部署能跑通
+- [x] 系统升级后自动重启并重连
+- [x] 时区自动识别、swap 大小计算
+- [x] SSH 隧道打开面板并登录
+- [ ] 客户端导入节点后实际上网（维护者测试）
+- [ ] 防火墙断连的根因（问题 3）
+- [ ] Ubuntu 24.04、Debian 12 / 13（另找 VPS）
+- [ ] 打开 agent，人为制造环境故障，测试排错能力
+- [ ] 非 root + 免密 sudo 用户
+
+## 长期计划（里程碑）
+
+每个里程碑结束时都要在真实 VPS 上跑通，并写测试记录（docs/test-reports/）。
+
+| 里程碑         | 内容                                                                                                                                                            | 完成标志                                                            |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| M1 地基        | 部署计划 + 多主机并行引擎；SSH 密钥登录 / 关闭密码；CLI 向导（总览页确认一次）                                                                                  | lisa 用向导跑通单机，全程无人值守，SSH 改为仅密钥                   |
+| M2 完美单节点  | 安全出站、出口绑定单一 IPv4、IPv4 / IPv6 双入口、Hysteria2、Reality 目标自动挑选、CDN 入口（通配符证书）、客户端模板（Mihomo / 小火箭）+ 浏览器说明、一致性复查 | 1ms.dog / browserleaks 检查全部通过（延迟指纹除外），四种入口都可用 |
+| M3 中转 + 落地 | relay-landing 接入引擎、UDP 转发、中转机自己的节点、落地机只放行中转                                                                                            | 两台新机并行部署成功，客户端 fallback 自动切换                      |
+| M4 运维        | 被墙检测、凭据轮换、组件升级、换 IP、加密备份导出、到期提醒                                                                                                     | 模拟封 IP / 换 IP 后能一键恢复                                      |
+| M5 图形界面    | 本地 Web 界面（`vps-pilot ui`）                                                                                                                                 | 不用命令行完成全部流程                                              |
+| M6 开源发布    | 许可证、英文 README、打包（npm / 单文件）、agent 排错测试、可选遥测服务                                                                                         | 第一个公开版本                                                      |
+
+## 维护者待办（开发之外）
+
+- [x] 域名托管在 Cloudflare
+- [ ] Cloudflare 账号开启二次验证；域名开启 WHOIS 隐私
+- [ ] 准备一个 Cloudflare API Token（只授权这一个域名：Zone → DNS → Edit、Zone → SSL and Certificates → Edit；设置到期时间）。**不要发到聊天里**，等工具提示时在本机输入
+- [ ] Cloudflare 该域名的 SSL/TLS 模式设为 Full (strict)
+- [ ] （做中转时）准备第二台 VPS：离你近、到落地机线路好（例如香港 / 日本的优化线路），重装 Ubuntu 22.04 / 24.04
+- [ ] 在 GitHub 建一个私有仓库，提交并推送代码（目前一次提交都没有）
+
+## 下一步（按优先级）
+
+**下一个会话从 docs/specs/next-phase.md 开工；所有细节要求见 docs/specs/perfection-checklist.md。**已经写好、等待引擎支持的剧本：
+`common/ssh-key`、`common/sshd-harden`、`schemes/relay-landing`（草案）。
+
+1. A：部署计划模型 + 多主机并行引擎（含 F：不重装机器的现状模式）
+2. B：SSH 安全本地动作（生成密钥、切换密钥登录）；可选改端口模块
+3. C：中转 + 落地接入引擎；reset 覆盖转发规则
+4. D：CLI 向导（拓扑 → 主机 → 安全 → 节点 → 总览一次确认 → 并行执行）
+5. E：本地 Web 界面（`vps-pilot ui`）
+6. G：节点多入口 + 中转机自己的节点
+7. I：Reality 伪装目标自动挑选（RealiTLScanner）；有域名时“偷自己”
+8. H：Cloudflare CDN 备用入口（XHTTP + TLS）
+9. J：出口一致性（TTL / 时间戳 / 窗口缩放；客户端泄露检查说明）
+10. 安全出站（perfection-checklist 第 3 节）：SSRF 拦截、BT / 25 端口、关闭访问日志、IPv4 单出口、每设备独立凭据、凭据轮换
+11. Hysteria2（第 4 节）
+12. 客户端配置模板升级（第 5 节）与部署后一致性复查（6.6）
+13. 防火墙断连根因（测试记录问题 3）
+14. 遥测上报（可选开启）、部署前 IP 体检提醒、`--dry-run`、端口被墙降级策略
+
+## 已知限制
+
+- 只支持 apt 系系统（Ubuntu / Debian）。
+- sudo 需要密码的非 root 用户暂不支持。
+- client-probe 在本机开着全局代理 / TUN 时结果可能不准。
+- sing-box 只导出出站片段，不导出完整配置（版本间格式变化大）。
+- 项目名 `vps-pilot` 是暂定名，改名时改 `packages/core/src/app.ts` 的 `APP_NAME` 和各 package.json。

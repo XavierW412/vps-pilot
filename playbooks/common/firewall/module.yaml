@@ -1,0 +1,29 @@
+id: common/firewall
+version: 1.0.0
+title: 防火墙
+description: |
+  开启 ufw，只放行 SSH 端口和指定端口。开启前先安排定时回滚（防失联），
+  编排器用新的 SSH 连接确认能登录后，再执行 confirm 步骤取消回滚。
+params:
+  openTcpPorts:
+    description: 需要放行的 TCP 端口，逗号分隔（SSH 端口自动放行，不用写）
+    required: true
+  rollbackSec:
+    description: 回滚等待时间（秒）
+    default: "300"
+steps:
+  - id: enable
+    title: 开启防火墙（已安排自动回滚）
+    script: enable.sh
+    risk: dangerous
+    timeoutSec: 300
+  - id: ssh-recheck
+    title: 用新的 SSH 连接确认没有失联
+    local: ssh-recheck
+    risk: safe
+    timeoutSec: 60
+  - id: confirm
+    title: 取消回滚任务
+    script: confirm.sh
+    risk: normal
+    timeoutSec: 60

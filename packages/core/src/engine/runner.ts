@@ -1,0 +1,136 @@
+import { composeScript } from '../playbook/compose.js';
+import { OutputParser, type StepOutcome } from '../playbook/output.js';
+import { isTruthy, resolveTemplate } from '../playbook/template.js';
+import type { ResolvedStep } from '../playbook/types.js';
+import { type ExecResult, SshDisconnectedError } from '../ssh/client.js';
+import { failed, type LocalAction, type RunContext, type SchemeHooks } from './context.js';
+
+const localActions = new Map<string, LocalAction>();
+const schemeHooks = new Map<string, SchemeHooks>();
+
+export function registerLocalAction(name: string, action: LocalAction): void {
+  localActions.set(name, action);
+}
+
+export function registerSchemeHooks(schemeId: string, hooks: SchemeHooks): void {
+  schemeHooks.set(schemeId, hooks);
+}
+
+function templateCtx(ctx: RunContext) {
+  return { inputs: ctx.state.inputs, facts: ctx.state.facts, lock: ctx.scheme.lock };
+}
+
+export function resolveWith(ctx: RunContext, step: ResolvedStep): Record<string, string> {
+  const tctx = templateCtx(ctx);
+  return Object.fromEntries(
+    Object.entries(step.withRaw).map(([k, v]) => [k, resolveTemplate(v, tctx)]),
+  );
+}
+
+export function shouldRun(ctx: RunContext, step: ResolvedStep): boolean {
+  return step.whenRaw === undefined || isTruthy(resolveTemplate(step.whenRaw, templateCtx(ctx)));
+}
+
+function remoteShell(ctx: RunContext): string {
+  return ctx.isRoot ? 'bash -s' : 'sudo -n bash -s';
+}
+
+/** 执行一个步骤（远程或本地），返回结果并把事实合并进部署状态。 */
+export async function runStep(
+  ctx: RunContext,
+  step: ResolvedStep,
+  mode: 'run' | 'verify' = 'run',
+): Promise<StepOutcome> {
+  let withParams: Record<string, string>;
+  try {
+    withParams = resolveWith(ctx, step);
+  } catch (err) {
+    return failed('E_TEMPLATE', err instanceof Error ? err.message : String(err));
+  }
+
+  let result: StepOutcome;
+  if (step.kind === 'local') {
+    const action = step.localAction ? localActions.get(step.localAction) : undefined;
+    if (!action) return failed('E_LOCAL_ACTION_MISSING', `未注册的本地动作：${step.localAction}`);
+    try {
+      result = await action(ctx, step, withParams);
+    } catch (err) {
+      result = failed('E_LOCAL_ACTION', err instanceof Error ? err.message : String(err));
+    }
+  } else {
+    const hooks = schemeHooks.get(ctx.scheme.def.id);
+    const secrets = { ...ctx.secrets, ...(hooks?.extraSecrets?.(ctx) ?? {}) };
+    const script = composeScript(
+      step,
+      {
+        stepKey: step.key,
+        runId: ctx.runId,
+        mode,
+        inputs: ctx.state.inputs,
+        facts: ctx.state.facts,
+        withParams,
+        secrets,
+      },
+      ctx.state.facts.os_family,
+    );
+    const parser = new OutputParser((line) => {
+      const safe = ctx.redactor.redact(line);
+      ctx.log(`[${step.key}] ${safe}`);
+      ctx.ui.stepLog(step, safe);
+    });
+    let res: ExecResult;
+    try {
+      const ssh = await ctx.ensureConnected(60);
+      res = await ssh.exec(remoteShell(ctx), {
+        stdin: script,
+        timeoutMs: step.timeoutSec * 1000,
+        onStdout: (s) => parser.push(s),
+        onStderr: (s) => parser.push(s),
+      });
+    } catch (err) {
+      if (!(err instanceof SshDisconnectedError)) throw err;
+      res = { code: null, stdout: '', stderr: '', disconnected: true };
+    }
+    result = parser.finish(res.code);
+    if (res.disconnected) {
+      result.error = {
+        code: 'E_SSH_DISCONNECTED',
+        message: '执行过程中 SSH 连接断开（步骤可能已部分执行）',
+      };
+    } else if (res.code !== 0 && /sudo: a password is required/.test(res.stderr)) {
+      result.error = {
+        code: 'E_SUDO_PASSWORD',
+        message: '该用户执行 sudo 需要密码。目前只支持 root 或免密 sudo 的用户',
+      };
+    }
+  }
+
+  // 脱敏：结果里的文本也可能回显密钥
+  result.log = result.log.map((l) => ctx.redactor.redact(l));
+  result.warnings = result.warnings.map((w) => ctx.redactor.redact(w));
+  if (result.error) result.error.message = ctx.redactor.redact(result.error.message);
+  Object.assign(ctx.state.facts, result.facts);
+  return result;
+}
+
+/**
+ * 在 VPS 上执行一条临时命令（排错 agent 用）。stdout 和 stderr 合并，stdin 关闭。
+ * 调用方负责：安全检查、还原占位符、脱敏输出。
+ */
+export async function execAdhoc(
+  ctx: RunContext,
+  command: string,
+  timeoutSec: number,
+): Promise<{ code: number | null; output: string }> {
+  const script = [
+    'export LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a',
+    '{',
+    command,
+    '} </dev/null 2>&1',
+    '',
+  ].join('\n');
+  const ssh = await ctx.ensureConnected(30);
+  const res = await ssh.exec(remoteShell(ctx), { stdin: script, timeoutMs: timeoutSec * 1000 });
+  if (res.disconnected) throw new SshDisconnectedError('命令执行过程中断开');
+  return { code: res.code, output: res.stdout + res.stderr };
+}

@@ -1,0 +1,17 @@
+# 统一锁定外部组件版本。升级流程见 docs/playbook-spec.md 的“组件升级”一节。
+# 修改这里的版本时，必须同步更新 sha256 并在真实 VPS 上验证。
+schemaVersion: 1
+
+components:
+  3x-ui:
+    version: v3.12.0
+    # 安装脚本固定到对应 tag 的版本，并校验 sha256，防止被篡改或悄悄变化
+    installScriptUrl: https://raw.githubusercontent.com/MHSanaei/3x-ui/v3.12.0/install.sh
+    installScriptSha256: 74e7a67841e0390ca98bbcb91c1a931c2824eea0c8c4314214cdf8fafb787ec1
+
+# 已验证支持的系统（id + VERSION_ID）。同族但不在列表中的版本需要用户确认后才继续。
+supportedOs:
+  ubuntu: ["22.04", "24.04"]
+  debian: ["12", "13"]
+
+supportedArch: [amd64, arm64]

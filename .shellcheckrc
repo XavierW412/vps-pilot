@@ -1,0 +1,4 @@
+# 剧本片段由编排器拼接执行：IN_* / FACT_* / SECRET_* / WITH_* 变量来自前导，不在片段内赋值
+shell=bash
+disable=SC2154
+external-sources=true

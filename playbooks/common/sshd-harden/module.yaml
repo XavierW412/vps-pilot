@@ -1,0 +1,27 @@
+id: common/sshd-harden
+version: 0.1.0
+title: SSH 加固（关闭密码登录）
+description: |
+  只允许密钥登录：关闭密码和键盘交互认证，root 只能用密钥登录。
+  必须在 common/ssh-key 成功切换为密钥登录之后执行。
+  防失联：改配置前安排自动回滚 → 重载 sshd → 用新连接（密钥）确认 → 取消回滚。
+params:
+  rollbackSec:
+    description: 回滚等待时间（秒）
+    default: "300"
+steps:
+  - id: disable-password
+    title: 关闭密码登录（已安排自动回滚）
+    script: disable-password.sh
+    risk: dangerous
+    timeoutSec: 120
+  - id: ssh-recheck
+    title: 用新的 SSH 连接确认没有失联
+    local: ssh-recheck
+    risk: safe
+    timeoutSec: 60
+  - id: confirm
+    title: 取消回滚任务
+    script: confirm.sh
+    risk: normal
+    timeoutSec: 60

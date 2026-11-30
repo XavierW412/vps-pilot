@@ -1,0 +1,123 @@
+# 草案：需要编排器支持多主机（阶段 A）后，改名为 scheme.yaml 才会被加载。
+# 新语法：顶层 hosts 声明角色；pipeline 每项用 on: 指定在哪个角色上执行；
+# stage 相同的项在不同主机上并行执行，stage 之间按顺序；
+# 模板可以引用其他角色：${hosts.landing.address}、${facts.landing.public_ipv4}。
+# 设计说明见 docs/specs/next-phase.md。
+id: relay-landing
+version: 0.1.0
+title: 中转 + 落地（nftables 转发 + VLESS Reality）
+description: |
+  落地机部署 3x-ui + VLESS Reality；中转机用 nftables 把端口四层转发到落地机。
+  客户端连接中转机，Reality 握手在客户端和落地机之间完成，中转机不解密、没有节点密钥。
+hosts: [relay, landing]
+
+inputs:
+  relayPort:
+    type: port
+    title: 中转机对外端口
+    default: "443"
+  landingPort:
+    type: port
+    title: 落地机节点端口
+    default: "443"
+  realityTarget:
+    type: hostname
+    title: Reality 伪装目标网站
+    default: www.microsoft.com
+  fingerprint:
+    type: enum
+    title: 客户端 TLS 指纹
+    default: chrome
+    options: [chrome, firefox, safari, edge, ios, random]
+  remark:
+    type: string
+    title: 节点名称
+    default: vps-pilot-relay
+  landingAllowRelayOnly:
+    type: boolean
+    title: 落地机节点端口只接受中转机连接
+    default: "true"
+  timezone:
+    type: string
+    title: 时区（auto = 按各自位置）
+    default: auto
+
+secrets: # 节点密钥只属于落地机
+  panelUsername: { generate: token, length: 12, on: landing }
+  panelPassword: { generate: token, length: 24, on: landing }
+  panelBasePath: { generate: token, length: 18, on: landing }
+  panelPort: { generate: port, min: 20000, max: 60000, on: landing }
+  clientUuid: { generate: uuid, on: landing }
+  realityPrivateKey: { generate: x25519, pair: realityPublicKey, on: landing }
+  realityShortId: { generate: hex, length: 8, on: landing }
+
+pipeline:
+  # 第 1 阶段：两台机器并行做通用准备
+  - stage: prepare
+    on: [relay, landing]
+    modules:
+      - module: common/probe
+        with:
+          supportedOs: ${lock.supportedOs}
+          supportedArch: ${lock.supportedArch}
+      - module: common/baseline
+      - module: common/init
+        with:
+          timezone: ${inputs.timezone}
+      - module: common/optimize
+      - module: common/security
+      - module: common/ssh-key
+      - module: common/sshd-harden
+
+  # 第 2 阶段：落地机部署节点（复用 single-3xui 的步骤）
+  - stage: landing
+    on: landing
+    steps:
+      - use: single-3xui/install-3xui
+      - use: single-3xui/panel-lockdown
+      - use: single-3xui/reality-target
+      - use: single-3xui/add-inbound
+        with:
+          inboundPort: ${inputs.landingPort}
+  # 第 3 阶段：中转机转发到落地机
+  - stage: relay
+    on: relay
+    steps:
+      - step: relay-forward
+        title: 配置 nftables 转发到落地机
+        script: steps/relay-forward.sh
+        risk: normal
+        timeoutSec: 300
+        with:
+          listenPort: ${inputs.relayPort}
+          landingAddress: ${hosts.landing.address}
+          landingPort: ${inputs.landingPort}
+
+  # 第 4 阶段：落地机只接受中转机（可选），放在转发配好之后，避免中转机连通性检查被拦
+  - stage: lockdown
+    on: landing
+    when: ${inputs.landingAllowRelayOnly}
+    steps:
+      - step: landing-allow-relay
+        title: 节点端口只接受中转机连接
+        script: steps/landing-allow-relay.sh
+        risk: normal
+        timeoutSec: 120
+        with:
+          relayAddress: ${hosts.relay.address}
+          port: ${inputs.landingPort}
+
+  # 第 5 阶段：本机验证（连中转机）并导出（地址为中转机）
+  - stage: finish
+    on: local
+    steps:
+      - step: client-probe
+        local: client-probe
+        with:
+          server: ${hosts.relay.address}
+          port: ${inputs.relayPort}
+      - step: export
+        local: export-reality
+        with:
+          server: ${hosts.relay.address}
+          port: ${inputs.relayPort}

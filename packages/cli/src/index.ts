@@ -1,0 +1,105 @@
+#!/usr/bin/env node
+import * as p from '@clack/prompts';
+import { APP_NAME, HostKeyMismatchError } from '@vps-pilot/core';
+import { Command } from 'commander';
+import pc from 'picocolors';
+import { deployInteractive, printOutputs, registerDeployCommands } from './commands/deploy.js';
+import { registerExecCommand } from './commands/exec.js';
+import { addHostInteractive, registerHostCommands } from './commands/host.js';
+import { registerIncidentCommands } from './commands/incidents.js';
+import { addProviderInteractive, registerProviderCommands } from './commands/provider.js';
+import { openTunnel, registerTunnelCommand } from './commands/tunnel.js';
+import { type Env, openEnv } from './env.js';
+import { askSelect, askText, CancelledError, validators } from './prompts.js';
+
+let envPromise: Promise<Env> | null = null;
+const getEnv = () => {
+  envPromise ??= openEnv();
+  return envPromise;
+};
+
+async function pickHost(env: Env, message: string): Promise<string | null> {
+  const hosts = env.hosts.list();
+  if (!hosts.length) {
+    p.log.info('还没有主机');
+    return null;
+  }
+  return askSelect(
+    message,
+    hosts.map((h) => ({ value: h.id, label: h.id, hint: h.address })),
+  );
+}
+
+/** 不带参数运行时的交互菜单。 */
+async function mainMenu(): Promise<void> {
+  p.intro(pc.bold(APP_NAME));
+  const env = await getEnv();
+  const active = env.providers.active();
+  p.log.message(
+    pc.dim(
+      `数据目录：${env.dir}\n密钥主密钥：${env.vault.keySourceKind === 'keyring' ? '系统钥匙串' : 'master.key 文件'}\n` +
+        `排错模型：${active ? `${active.id}（${active.model}）` : '未配置'}`,
+    ),
+  );
+  const action = await askSelect('要做什么？', [
+    { value: 'deploy', label: '部署节点' },
+    { value: 'show', label: '查看节点配置' },
+    { value: 'tunnel', label: '打开 3x-ui 面板（SSH 隧道）' },
+    { value: 'host', label: '添加主机' },
+    { value: 'provider', label: '添加模型供应商' },
+    { value: 'quit', label: '退出' },
+  ]);
+  switch (action) {
+    case 'deploy':
+      await deployInteractive(env, {});
+      break;
+    case 'show': {
+      const id = await pickHost(env, '哪台主机？');
+      if (id) await printOutputs(env.deployments.outputsDir(id, 'single-3xui'));
+      break;
+    }
+    case 'tunnel': {
+      const id = await pickHost(env, '哪台主机？');
+      if (id) {
+        const port = Number(
+          await askText('本地端口', { initial: '2222', validate: validators.port }),
+        );
+        await openTunnel(env, id, port);
+      }
+      break;
+    }
+    case 'host':
+      await addHostInteractive(env);
+      break;
+    case 'provider':
+      await addProviderInteractive(env);
+      break;
+  }
+  p.outro('再见');
+}
+
+const program = new Command()
+  .name(APP_NAME)
+  .description('选择方案，自动在 VPS 上完成代理节点搭建；失败时由 agent 排错')
+  .version('0.1.0')
+  .enablePositionalOptions()
+  .action(mainMenu);
+
+registerDeployCommands(program, getEnv);
+registerHostCommands(program, getEnv);
+registerProviderCommands(program, getEnv);
+registerTunnelCommand(program, getEnv);
+registerIncidentCommands(program, getEnv);
+registerExecCommand(program, getEnv);
+
+program.parseAsync(process.argv).catch((err: unknown) => {
+  if (err instanceof CancelledError) {
+    p.cancel('已取消');
+  } else if (err instanceof HostKeyMismatchError) {
+    p.log.error(err.message);
+  } else {
+    p.log.error(err instanceof Error ? err.message : String(err));
+    if (process.env.VPS_PILOT_DEBUG && err instanceof Error) console.error(err.stack);
+  }
+  process.exitCode = 1;
+});

@@ -1,0 +1,56 @@
+# common/firewall：防火墙（带防失联回滚）
+
+开启 ufw，只放行 SSH 端口和指定端口，其余入站一律拒绝。
+
+开防火墙最怕把自己锁在外面，所以分成三步，并且**先安排好自动回滚再动手**：
+
+```
+enable       安排「5 分钟后自动关闭防火墙」→ 开启防火墙
+  │
+ssh-recheck  在你本机新开一条 SSH 连接
+  ├─ 连得上 → confirm：取消自动回滚，防火墙保持开启
+  └─ 连不上 → 停下。5 分钟内 VPS 会自动关闭防火墙，SSH 恢复
+```
+
+在方案里可以关闭整个模块（single-3xui 的输入 `enableFirewall`）。**目前默认关闭**：在 lisa（Ubuntu 22.04）上开启时，已建立的 SSH 连接被拦断，原因还在排查（见 docs/test-reports/2026-11-30-lisa-ubuntu22.md 问题 3）。
+
+## 参数
+
+| 参数           | 说明                                                      | 默认 |
+| -------------- | --------------------------------------------------------- | ---- |
+| `openTcpPorts` | 需要放行的 TCP 端口，逗号分隔（SSH 端口自动放行，不用写） | 必填 |
+| `rollbackSec`  | 自动回滚的等待时间（秒）                                  | 300  |
+
+## 步骤
+
+### 19. enable：开启防火墙 ⚠ 有风险
+
+风险等级 `dangerous`：执行前会先问你（用 `--yes` 运行时不问）。
+
+- **check**：ufw 已开启，并且 SSH 端口和所有指定端口都已放行。
+- **apply**：
+  1. 安装 ufw；
+  2. 放行 SSH 端口（来自 probe 的 `ssh_port`）和 `openTcpPorts`；
+  3. 如果 ufw 还没开启：用 `systemd-run` 安排一个定时任务 `vps-pilot-rollback-firewall`，`rollbackSec` 秒后执行 `ufw --force disable`；
+  4. 默认拒绝入站、允许出站，开启 ufw。
+- **verify**：ufw 已开启，每个端口都已放行。
+- **输出的事实**：`firewall`、`rollback_unit_firewall`
+- **错误码**：`E_FW_BAD_PORT`、`E_FW_NOT_ACTIVE`、`E_FW_RULE_MISSING`
+
+### 20. ssh-recheck：确认没有失联（在你本机运行）
+
+用同样的凭据**新建**一条 SSH 连接并执行 `true`。原来那条连接不算数，因为已建立的连接通常不受新规则影响。
+
+- **错误码**：`E_SSH_RECHECK`（失败时不会取消回滚，等几分钟 SSH 会自动恢复）
+
+### 21. confirm：取消回滚
+
+- **check**：回滚定时器已经不在等待中。
+- **apply**：停止 `vps-pilot-rollback-firewall.timer`。
+- **verify**：定时器已停止，并且防火墙仍然是开启状态。如果确认得太晚、回滚已经执行过，防火墙会是关闭的，这时报 `E_FW_ROLLED_BACK`，需要重新执行 enable。
+- **错误码**：`E_ROLLBACK_STILL_PENDING`、`E_FW_ROLLED_BACK`
+
+## 注意
+
+- 这里只管 VPS 系统内的防火墙。**云厂商的安全组**（阿里云、AWS、Oracle 等的控制台设置）在机器外部，需要你自己在控制台放行入站端口。
+- Oracle Cloud 的 Ubuntu 镜像自带 iptables 拒绝规则，见 `knowledge/facts/oracle-cloud-iptables.yaml`。

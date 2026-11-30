@@ -1,0 +1,24 @@
+id: reset
+version: 0.1.0
+title: 还原（撤销本工具的改动）
+description: |
+  按基线记录撤销本工具做过的改动：卸载 3x-ui、删除写入的配置、关闭创建的 swap、恢复时区、
+  卸载基线之后新装的软件包。尽力而为，不等同于厂商快照（不会降级已升级的软件包和内核）。
+hosts: [main]
+
+inputs:
+  purgePackages:
+    type: boolean
+    title: 卸载基线之后新装的软件包
+    default: "true"
+
+pipeline:
+  - module: common/probe
+    with:
+      supportedOs: ${lock.supportedOs}
+      supportedArch: ${lock.supportedArch}
+  - step: reset
+    title: 撤销本工具的改动
+    script: steps/reset.sh
+    risk: dangerous
+    timeoutSec: 900

@@ -1,0 +1,23 @@
+id: common/ssh-key
+version: 0.1.0
+title: SSH 密钥登录
+description: |
+  在本机生成专用 ed25519 密钥（私钥加密保存在本地密钥库），把公钥装到 VPS，
+  然后用新连接以密钥登录验证，成功后把本地主机记录切换为密钥登录。
+  需要编排器支持本地动作 ssh-keygen 和 ssh-key-switch（阶段 B 实现，见 docs/specs/next-phase.md）。
+steps:
+  - id: generate
+    title: 在本机生成 SSH 密钥
+    local: ssh-keygen
+    risk: safe
+    timeoutSec: 30
+  - id: install
+    title: 安装公钥
+    script: install-key.sh
+    risk: normal
+    timeoutSec: 60
+  - id: switch
+    title: 用密钥新建连接验证，并切换为密钥登录
+    local: ssh-key-switch
+    risk: safe
+    timeoutSec: 60

@@ -1,0 +1,10 @@
+id: common/security
+version: 1.0.0
+title: 安全加固
+description: 安装 fail2ban 并保护 sshd（1 小时封禁 / 10 分钟内 5 次失败）。
+steps:
+  - id: fail2ban
+    title: 安装 fail2ban 保护 SSH
+    script: fail2ban.sh
+    risk: normal
+    timeoutSec: 600

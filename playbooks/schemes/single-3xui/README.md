@@ -1,0 +1,167 @@
+# 方案 single-3xui：单机 3x-ui（VLESS + Reality + Vision）
+
+一台全新的 Ubuntu 22.04 / 24.04 或 Debian 12 / 13 VPS，部署完成后得到：
+
+- 一个 **VLESS + Reality + Vision** 节点（不需要域名和证书）；
+- **3x-ui 面板**，只监听 VPS 的 127.0.0.1，只能通过 `vps-pilot tunnel <主机>` 建 SSH 隧道访问；
+- 客户端配置：分享链接 + 二维码、Mihomo（Clash Meta）完整配置、sing-box 出站片段。
+
+## 你需要填写的
+
+| 输入              | 说明                                                                                     | 默认              |
+| ----------------- | ---------------------------------------------------------------------------------------- | ----------------- |
+| `inboundPort`     | 入站端口。443 通常最自然；被干扰时可以换                                                 | 443               |
+| `realityTarget`   | 伪装目标网站，必须支持 TLS 1.3 + HTTP/2，部署时会从 VPS 上检测                           | www.microsoft.com |
+| `fingerprint`     | 客户端 TLS 指纹                                                                          | chrome            |
+| `remark`          | 节点名称                                                                                 | vps-pilot-reality |
+| `timezone`        | 时区；`auto` = 按 VPS 位置自动设置                                                       | auto              |
+| `enableFirewall`  | 是否开启 ufw 防火墙（带自动回滚）；测试中发现会断开已建立的 SSH 连接，原因查明前默认关闭 | false             |
+| `allowUntestedOs` | 是否允许未验证过的系统版本                                                               | false             |
+
+## 工具自动生成的（保存在本地加密库，不会发给大模型）
+
+| 密钥                                     | 用途                                      |
+| ---------------------------------------- | ----------------------------------------- |
+| `panelUsername` / `panelPassword`        | 面板登录账号（12 位 / 24 位随机字母数字） |
+| `panelPort`                              | 面板端口（20000–60000 随机）              |
+| `panelBasePath`                          | 面板访问路径（18 位随机）                 |
+| `clientUuid`                             | VLESS 用户 ID                             |
+| `realityPrivateKey` / `realityPublicKey` | Reality X25519 密钥对（在你本机生成）     |
+| `realityShortId`                         | Reality shortId（8 位十六进制）           |
+
+同一台主机重新部署时沿用这些值，客户端配置不用改。
+
+## 完整流程
+
+| #     | 步骤            | 在哪执行   | 做什么                                                                                                                      |
+| ----- | --------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------- |
+| 1–2   | common/probe    | VPS        | 探测系统、网络（[说明](../../common/probe/README.md)）                                                                      |
+| 3     | common/baseline | VPS        | 记录系统原始状态（[说明](../../common/baseline/README.md)）                                                                 |
+| 4–12  | common/init     | VPS + 本机 | 软件源、系统升级、必要时重启、基础工具、时区、时间同步、swap、日志上限、自动安全更新（[说明](../../common/init/README.md)） |
+| 13    | common/optimize | VPS        | BBR（[说明](../../common/optimize/README.md)）                                                                              |
+| 14    | common/security | VPS        | fail2ban（[说明](../../common/security/README.md)）                                                                         |
+| 15    | install-3xui    | VPS        | 安装 3x-ui                                                                                                                  |
+| 16    | panel-lockdown  | VPS        | 面板只监听 127.0.0.1                                                                                                        |
+| 17    | reality-target  | VPS        | 检测伪装目标                                                                                                                |
+| 18    | add-inbound     | VPS        | 创建入站                                                                                                                    |
+| 19–21 | common/firewall | VPS + 本机 | 默认关闭（[说明](../../common/firewall/README.md)）                                                                         |
+| 22    | client-probe    | 本机       | 从你的电脑验证节点                                                                                                          |
+| 23    | export          | 本机       | 生成客户端配置                                                                                                              |
+
+## 方案自己的步骤
+
+### 15. install-3xui：安装 3x-ui
+
+版本固定为 `versions.lock.yaml` 里的 **v3.12.0**。
+
+- **check**：`/usr/local/x-ui/x-ui` 存在、版本一致、`x-ui` 服务在运行。
+- **apply**：
+  1. 已经有 3x-ui 但不是本工具装的（没有标记文件）→ 失败，要求重装系统；
+  2. 面板端口被占用 → 失败；
+  3. 从 GitHub 下载**对应 tag 的** `install.sh`，**校验 sha256**，不一致就停止（防篡改）；
+  4. 用官方脚本的非交互模式安装：
+
+     ```
+     XUI_NONINTERACTIVE=1 XUI_USERNAME=… XUI_PASSWORD=… XUI_PANEL_PORT=… XUI_WEB_BASE_PATH=…
+     XUI_SSL_MODE=none XUI_DB_TYPE=sqlite  bash install.sh v3.12.0
+     ```
+  5. 删除安装脚本留下的 `/etc/x-ui/install-result.env`（里面有明文密码和 Token，我们自己已经保存）；
+  6. 写标记文件 `/var/lib/vps-pilot/xui-installed`。
+- **verify**：二进制存在，版本一致，服务在运行（最多等 30 秒）。
+- **输出的事实**：`xui_version`
+- **错误码**：`E_XUI_FOREIGN`、`E_PORT_IN_USE`、`E_DOWNLOAD`、`E_CHECKSUM`、`E_XUI_INSTALL`、`E_XUI_VERSION`、`E_XUI_NOT_RUNNING`
+
+> 官方脚本在非交互模式下会让面板先监听所有网卡（HTTP，无证书）。端口、路径、账号都是随机的，
+> 下一步会马上改成只监听本地，暴露时间只有几秒。
+
+### 16. panel-lockdown：面板只监听 127.0.0.1
+
+- **check**：`x-ui setting -getListen` 是 127.0.0.1；`x-ui setting -show` 里的端口、路径和本地保存的一致，且不是默认账号；面板正在 127.0.0.1 上监听。
+- **apply**：设置不一致就重新写入账号、密码、端口、路径；设置 `-listenIP 127.0.0.1`；重启 `x-ui`。
+- **verify**：上面几项都满足，并且面板端口**没有**在任何非本地地址上监听。
+- **错误码**：`E_PANEL_LISTEN`、`E_PANEL_SETTINGS`、`E_PANEL_NOT_LISTENING`、`E_PANEL_EXPOSED`
+
+### 17. reality-target：检测伪装目标
+
+Reality 会把未认证的连接转发给伪装目标网站，所以目标必须稳定、支持 TLS 1.3 和 HTTP/2。
+
+- 在 VPS 上执行 `openssl s_client -connect <目标>:443 -tls1_3 -alpn h2`：
+  - 协商不出 TLS 1.3 → `E_REALITY_TARGET_TLS13`
+  - ALPN 不是 h2 → `E_REALITY_TARGET_H2`
+- 记录从 VPS 到目标的 TLS 握手耗时和 HTTP 状态码（仅供参考）。
+- **输出的事实**：`reality_target_handshake_sec`、`reality_target_http_code`
+- 失败时 agent 不会自己换目标，只会问你。
+
+### 18. add-inbound：创建入站
+
+入站 JSON 在你本机生成（包含 Reality 私钥），base64 编码后作为密钥变量传给脚本。
+
+- 获取面板 API Token：`x-ui setting -getApiToken -tokenName vps-pilot`。这是一个名为 vps-pilot 的专用 Token，每次获取都会轮换，不影响你自己在面板里创建的 Token。
+- 面板 API 地址：`http://127.0.0.1:<面板端口>/<路径>/panel/api/inbounds/...`，请求头带 `Authorization: Bearer <token>`。
+- **check**：已存在 tag 为 `vps-pilot-<端口>` 的入站，已启用，并且 xray 正在该端口监听。
+- **apply**：
+  1. 端口被面板里的其他入站或其他程序占用 → `E_PORT_IN_USE`；
+  2. 之前创建过同 tag 的入站（断点续跑）→ 先删除再重建，保证和本地保存的密钥一致；
+  3. `POST /inbounds/add`，返回 `success` 不为 true → `E_XUI_ADD_INBOUND`。
+- **verify**：入站存在且已启用；面板在后台重启 xray，最多等 90 秒直到 xray 在入站端口监听。
+- **输出的事实**：`inbound_id`、`inbound_tag`
+- **错误码**：`E_XUI_API_TOKEN`、`E_XUI_API`、`E_PORT_IN_USE`、`E_XUI_ADD_INBOUND`、`E_XUI_INBOUND_MISSING`、`E_XUI_INBOUND_DISABLED`、`E_XRAY_NOT_LISTENING`
+
+入站配置要点：
+
+```
+协议   vless，flow = xtls-rprx-vision，decryption = none
+传输   tcp（无伪装头）
+安全   reality：target = <伪装目标>:443，serverNames = [<伪装目标>]，
+       privateKey / shortIds 来自本地密钥库，fingerprint = 你选的指纹
+嗅探   开启（http / tls / quic / fakedns）
+```
+
+### 22. client-probe：从你的电脑验证（本地）
+
+1. **TCP 连接** `<VPS 地址>:<入站端口>`（8 秒超时）
+   - 超时 → `E_CLIENT_TCP_TIMEOUT`：多半是云厂商安全组没放行，或端口被干扰
+   - 拒绝等 → `E_CLIENT_TCP_REFUSED`
+2. **TLS 握手**，SNI 设为伪装目标。Reality 对没有通过认证的连接会转发给真实网站，所以应该拿到**伪装目标网站的真实证书**：
+   - 证书域名不匹配或证书链不可信 → `E_CLIENT_TLS_FAIL`
+   - 通过 → 证明端口可达、xray 在工作、伪装目标配置正确
+
+> 如果你的电脑正开着全局代理或 TUN 模式，探测会经过代理，结果可能不准。
+
+### 23. export：生成客户端配置（本地）
+
+写入 `<数据目录>/deployments/<主机>/single-3xui/outputs/`：
+
+| 文件                     | 用途                                                                                           |
+| ------------------------ | ---------------------------------------------------------------------------------------------- |
+| `share-link.txt`         | `vless://…` 分享链接，v2rayN / v2rayNG / Shadowrocket / NekoBox 等可直接导入                   |
+| `mihomo.yaml`            | 完整的 Mihomo 配置：节点 + 手动选择 / 自动测速分组 + 国内直连规则（原版 Clash 不支持 Reality） |
+| `sing-box-outbound.json` | sing-box 出站片段，放进你自己的配置里                                                          |
+
+部署完成后 CLI 会显示分享链接和终端二维码，之后可以随时用 `vps-pilot show <主机>` 再看。
+
+## 部署之后
+
+| 想做什么             | 命令                                                  |
+| -------------------- | ----------------------------------------------------- |
+| 看节点配置和二维码   | `vps-pilot show <主机>`                               |
+| 打开面板             | `vps-pilot tunnel <主机>`，然后在浏览器打开显示的地址 |
+| 重新部署（凭据不变） | `vps-pilot deploy <主机>`                             |
+| 查看失败记录         | `vps-pilot incidents`                                 |
+
+## VPS 上会留下什么
+
+| 位置                                                            | 内容                                    |
+| --------------------------------------------------------------- | --------------------------------------- |
+| `/usr/local/x-ui/`、`/etc/x-ui/`                                | 3x-ui 程序和数据库                      |
+| `/var/backups/vps-pilot/baseline/`                              | 基线记录（reset 用，不会被 reset 删除） |
+| `/var/lib/vps-pilot/`                                           | 标记文件（apt 刷新时间、安装标记）      |
+| `/etc/sysctl.d/90-vps-pilot-net.conf`、`90-vps-pilot-swap.conf` | BBR、swappiness                         |
+| `/etc/needrestart/conf.d/90-vps-pilot.conf`                     | 关闭 needrestart 弹窗                   |
+| `/etc/systemd/journald.conf.d/90-vps-pilot.conf`                | 日志上限                                |
+| `/etc/fail2ban/jail.d/90-vps-pilot-sshd.local`                  | fail2ban sshd                           |
+| `/etc/apt/apt.conf.d/20auto-upgrades`                           | 自动安全更新                            |
+| `/swapfile-vps-pilot`                                           | swap（需要时）                          |
+| ufw 规则                                                        | 仅开启防火墙时                          |
+
+撤销这些改动：`vps-pilot reset <主机>`（见 [reset 方案](../reset/README.md)）。

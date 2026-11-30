@@ -1,0 +1,56 @@
+id: common/init
+version: 1.1.0
+title: 系统初始化
+description: |
+  准备包管理器、升级系统（必要时重启）、安装基础依赖、设置时区与时间同步、
+  按配置添加 swap、限制日志大小、开启安全自动更新。规则见 docs/guides/vps-baseline.md。
+params:
+  timezone:
+    description: 时区。auto = 按 VPS 公网 IP 的地理位置自动设置；也可以写 UTC、Asia/Tokyo 等
+    default: auto
+steps:
+  - id: apt-prepare
+    title: 准备包管理器
+    script: apt-prepare.sh
+    risk: normal
+    timeoutSec: 900
+  - id: upgrade
+    title: 升级系统软件包
+    script: upgrade.sh
+    risk: normal
+    timeoutSec: 1800
+  - id: reboot
+    title: 需要时重启并重连
+    local: reboot-if-required
+    risk: normal
+    timeoutSec: 420
+  - id: base-packages
+    title: 安装基础依赖
+    script: base-packages.sh
+    risk: normal
+    timeoutSec: 900
+  - id: timezone
+    title: 设置时区
+    script: timezone.sh
+    risk: normal
+    timeoutSec: 60
+  - id: time-sync
+    title: 开启时间同步
+    script: time-sync.sh
+    risk: normal
+    timeoutSec: 300
+  - id: swap
+    title: 按配置添加 swap
+    script: swap.sh
+    risk: normal
+    timeoutSec: 300
+  - id: journald
+    title: 限制日志大小
+    script: journald.sh
+    risk: normal
+    timeoutSec: 60
+  - id: auto-upgrades
+    title: 开启安全自动更新
+    script: auto-upgrades.sh
+    risk: normal
+    timeoutSec: 600

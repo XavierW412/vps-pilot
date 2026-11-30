@@ -1,0 +1,104 @@
+id: single-3xui
+version: 0.2.1
+title: 单机 3x-ui（VLESS + Reality + Vision）
+description: |
+  一台全新的 Ubuntu / Debian VPS：基线备份、系统更新与初始化、优化、fail2ban、安装 3x-ui，创建 VLESS + Reality + Vision 入站，
+  面板只监听 127.0.0.1（通过 SSH 隧道访问），最后从本机验证并导出客户端配置。
+hosts: [main]
+
+inputs:
+  inboundPort:
+    type: port
+    title: 入站端口
+    description: Reality 入站监听的 TCP 端口。443 通常最自然；被干扰时可换成其他端口。
+    default: "443"
+  realityTarget:
+    type: hostname
+    title: Reality 伪装目标网站
+    description: 必须支持 TLS 1.3 和 HTTP/2。部署时会从 VPS 上实际检测。
+    default: www.microsoft.com
+    suggestions:
+      [www.microsoft.com, www.apple.com, addons.mozilla.org, dl.google.com, www.lovelive-anime.jp]
+  fingerprint:
+    type: enum
+    title: 客户端 TLS 指纹
+    default: chrome
+    options: [chrome, firefox, safari, edge, ios, random]
+  remark:
+    type: string
+    title: 节点名称
+    default: vps-pilot-reality
+  timezone:
+    type: string
+    title: 时区
+    description: auto = 按 VPS 所在位置自动设置；也可以填 UTC、Asia/Tokyo 等
+    default: auto
+  enableFirewall:
+    type: boolean
+    title: 开启防火墙（ufw，带自动回滚）
+    description: 测试中发现开启时会断开已建立的 SSH 连接，原因查明前默认关闭
+    default: "false"
+  allowUntestedOs:
+    type: boolean
+    title: 允许未经验证的系统版本
+    default: "false"
+
+# 由编排器在本地生成并保存在密钥库中，以 SECRET_* 注入脚本（不会发给大模型）。
+secrets:
+  panelUsername: { generate: token, length: 12 }
+  panelPassword: { generate: token, length: 24 }
+  panelBasePath: { generate: token, length: 18 }
+  panelPort: { generate: port, min: 20000, max: 60000 }
+  clientUuid: { generate: uuid }
+  realityPrivateKey: { generate: x25519, pair: realityPublicKey }
+  realityShortId: { generate: hex, length: 8 }
+
+pipeline:
+  - module: common/probe
+    with:
+      supportedOs: ${lock.supportedOs}
+      supportedArch: ${lock.supportedArch}
+  - module: common/baseline
+  - module: common/init
+    with:
+      timezone: ${inputs.timezone}
+  - module: common/optimize
+  - module: common/security
+  - step: install-3xui
+    title: 安装 3x-ui
+    script: steps/install-3xui.sh
+    risk: normal
+    timeoutSec: 900
+    with:
+      version: ${lock.components.3x-ui.version}
+      installScriptUrl: ${lock.components.3x-ui.installScriptUrl}
+      installScriptSha256: ${lock.components.3x-ui.installScriptSha256}
+  - step: panel-lockdown
+    title: 面板与订阅只监听 127.0.0.1
+    script: steps/panel-lockdown.sh
+    risk: normal
+    timeoutSec: 120
+  - step: reality-target
+    title: 检测 Reality 伪装目标
+    script: steps/reality-target.sh
+    risk: safe
+    timeoutSec: 60
+  - step: add-inbound
+    title: 创建 VLESS + Reality 入站
+    script: steps/add-inbound.sh
+    risk: normal
+    timeoutSec: 180
+  - module: common/firewall
+    when: ${inputs.enableFirewall}
+    with:
+      openTcpPorts: ${inputs.inboundPort}
+  - step: client-probe
+    title: 从本机验证连通性
+    local: client-probe
+    risk: safe
+    timeoutSec: 60
+  - step: export
+    title: 导出客户端配置
+    local: export-reality
+    risk: safe
+    timeoutSec: 30

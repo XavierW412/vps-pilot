@@ -1,0 +1,119 @@
+# shellcheck shell=bash
+# 按 /var/backups/vps-pilot/baseline 撤销本工具做过的改动。可以重复执行。
+# 不触碰 SSH 配置；防火墙只在基线里是关闭状态时才关闭。
+
+BASELINE_DIR=/var/backups/vps-pilot/baseline
+
+OUR_FILES=(
+  /etc/sysctl.d/90-vps-pilot-net.conf
+  /etc/sysctl.d/90-vps-pilot-swap.conf
+  /etc/needrestart/conf.d/90-vps-pilot.conf
+  /etc/systemd/journald.conf.d/90-vps-pilot.conf
+  /etc/fail2ban/jail.d/90-vps-pilot-sshd.local
+)
+
+reset__xui_present() {
+  [[ -e /usr/local/x-ui || -e /etc/x-ui || -f /etc/systemd/system/x-ui.service ]]
+}
+
+reset__our_files_present() {
+  local f
+  for f in "${OUR_FILES[@]}" /swapfile-vps-pilot /var/lib/vps-pilot; do
+    [[ -e "$f" ]] && return 0
+  done
+  return 1
+}
+
+reset__uninstall_xui() {
+  vp_log "卸载 3x-ui"
+  systemctl disable --now x-ui >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/x-ui.service /usr/bin/x-ui
+  rm -rf /usr/local/x-ui /etc/x-ui /var/log/x-ui
+  # 3x-ui 自带的 fail2ban jail 和过滤器
+  rm -f /etc/fail2ban/jail.d/3x-ipl.conf /etc/fail2ban/filter.d/3x-ipl.conf /etc/fail2ban/action.d/3x-ipl.conf
+  systemctl daemon-reload
+}
+
+reset__swap() {
+  if [[ -f /swapfile-vps-pilot ]]; then
+    vp_log "关闭并删除 swap"
+    swapoff /swapfile-vps-pilot 2>/dev/null || true
+    rm -f /swapfile-vps-pilot
+  fi
+  sed -i '\|^/swapfile-vps-pilot |d' /etc/fstab
+}
+
+reset__auto_upgrades() {
+  # 基线里没有这个文件，说明是本工具写的
+  if [[ -f "${BASELINE_DIR}/etc.tar.gz" ]] &&
+    ! tar -tzf "${BASELINE_DIR}/etc.tar.gz" etc/apt/apt.conf.d/20auto-upgrades >/dev/null 2>&1; then
+    rm -f /etc/apt/apt.conf.d/20auto-upgrades
+  fi
+}
+
+reset__timezone() {
+  local tz
+  tz="$(cat "${BASELINE_DIR}/timezone.txt" 2>/dev/null || true)"
+  if [[ -n "$tz" && -f "/usr/share/zoneinfo/${tz}" ]]; then
+    timedatectl set-timezone "$tz" 2>/dev/null || ln -sf "/usr/share/zoneinfo/${tz}" /etc/localtime
+  fi
+}
+
+reset__firewall() {
+  command -v ufw >/dev/null 2>&1 || return 0
+  if grep -E 'inactive|not installed' "${BASELINE_DIR}/ufw.txt" >/dev/null 2>&1; then
+    vp_log "关闭防火墙并清空规则（基线中防火墙是关闭的）"
+    ufw --force reset >/dev/null 2>&1 || true
+    ufw --force disable >/dev/null 2>&1 || true
+  fi
+  systemctl stop 'vps-pilot-rollback-*.timer' >/dev/null 2>&1 || true
+}
+
+# 本工具可能安装的软件包。只卸载其中“基线里没有”的，避免误删系统升级带进来的依赖。
+OUR_PACKAGES=(curl ca-certificates openssl tar socat cron tzdata jq iproute2 procps
+  systemd-timesyncd unattended-upgrades fail2ban python3-systemd ufw)
+
+reset__purge_new_packages() {
+  [[ "${IN_PURGE_PACKAGES:-true}" == "true" && -s "${BASELINE_DIR}/packages.txt" ]] || return 0
+  local p purge=()
+  for p in "${OUR_PACKAGES[@]}"; do
+    if pkg_installed "$p" && ! grep -Fx "$p" "${BASELINE_DIR}/packages.txt" >/dev/null; then
+      purge+=("$p")
+    fi
+  done
+  if ((${#purge[@]} > 0)); then
+    vp_log "卸载基线之后由本工具安装的软件包：${purge[*]}"
+    apt-get "${VP_APT_OPTS[@]}" -y purge "${purge[@]}" || vp_warn "部分软件包卸载失败"
+  fi
+}
+
+step_check() {
+  ! reset__xui_present && ! reset__our_files_present
+}
+
+step_apply() {
+  [[ -f "${BASELINE_DIR}/complete" ]] || vp_warn "没有找到基线记录，只做基本清理"
+  reset__xui_present && reset__uninstall_xui
+  reset__firewall
+  reset__swap
+  rm -f "${OUR_FILES[@]}"
+  reset__auto_upgrades
+  sysctl --system >/dev/null 2>&1 || true
+  systemctl restart systemd-journald >/dev/null 2>&1 || true
+  if systemctl is-active --quiet fail2ban; then
+    systemctl restart fail2ban >/dev/null 2>&1 || true
+  fi
+  reset__timezone
+  reset__purge_new_packages
+  rm -rf /var/lib/vps-pilot
+}
+
+step_verify() {
+  if reset__xui_present; then
+    vp_fail E_RESET_XUI "3x-ui 没有卸载干净"
+  fi
+  if reset__our_files_present; then
+    vp_fail E_RESET_FILES "仍有本工具写入的文件残留"
+  fi
+  vp_fact reset_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
