@@ -13,9 +13,26 @@ export {
 export { SilentUi, type Ui } from './engine/ui.js';
 export * from './export/reality.js';
 export { type Incident, IncidentBook } from './incidents/book.js';
+export { PlanStore } from './plan/store.js';
+export {
+  type Plan,
+  type PlanOptions,
+  PlanSchema,
+  RECOMMENDED_SECURITY,
+  type Security,
+  type SystemState,
+  securityTemplateValues,
+} from './plan/types.js';
+export { validatePlan } from './plan/validate.js';
 export { listSchemes, loadScheme } from './playbook/loader.js';
 export type { StepOutcome } from './playbook/output.js';
-export type { InputDef, LoadedScheme, ResolvedStep, SchemeDef } from './playbook/types.js';
+export type {
+  InputDef,
+  LoadedScheme,
+  ResolvedStage,
+  ResolvedStep,
+  SchemeDef,
+} from './playbook/types.js';
 export { panelAccess } from './schemes/single-3xui.js';
 export { Redactor } from './secrets/redact.js';
 export { Vault } from './secrets/vault.js';

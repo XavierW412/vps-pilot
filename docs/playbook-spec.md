@@ -115,10 +115,52 @@ camelCase 名称会转换成大写下划线：`inboundPort` → `IN_INBOUND_PORT
 
 字段定义见 `packages/core/src/playbook/types.ts`（zod schema，加载时校验）。要点：
 
-- 步骤 id 用 kebab-case；全局键为 `<模块或方案>/<步骤>`。
-- `with:` 的值可以用模板：`${inputs.x}`、`${facts.x}`、`${lock.a.b}`。
-- `when:` 为假时整个模块（或步骤）跳过，例如 `when: ${inputs.enableFirewall}`。
+- 步骤 id 用 kebab-case；全局键为 `<模块或方案>/<步骤>`。多主机方案的状态里再加角色前缀：`landing:common/init/upgrade`。
+- 步骤可写 `estimateSec`（典型耗时，总览页估算总时间用）。
+- `when:` 为假时整个模块（或步骤）跳过，例如 `when: ${security.firewall}`。
 - 方案的 `secrets:` 声明需要生成的密钥（token / hex / uuid / port / x25519），首次部署时生成，之后保持不变。
+  多主机方案的每个密钥必须写 `on: <角色>`，只注入到该角色的脚本。
+
+### 模板作用域
+
+| 写法                      | 含义                                                                                                                     |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `${inputs.x}`             | 方案输入                                                                                                                 |
+| `${facts.x}`              | 当前主机的事实                                                                                                           |
+| `${facts.<角色>.x}`       | 其他角色的事实（第一段是角色名时按角色解析）                                                                             |
+| `${host.address}`         | 当前主机：`id` / `address` / `sshPort` / `username`                                                                      |
+| `${hosts.<角色>.address}` | 指定角色的主机，字段同上                                                                                                 |
+| `${security.x}`           | 部署计划的安全选项：`sshKeyLogin` / `disablePassword` / `sshPort` / `fail2ban` / `firewall`，以及派生的 `sshPortChanged` |
+| `${lock.a.b}`             | `versions.lock.yaml`                                                                                                     |
+
+### 多主机方案（stage）
+
+```yaml
+hosts: [relay, landing] # 角色：kebab-case，不能重复，不能叫 local
+pipeline:
+  - stage: prepare
+    on: [relay, landing] # 不同主机并行；同一主机内顺序执行
+    modules:
+      - module: common/init
+  - stage: landing
+    on: landing
+    when: ${inputs.x} # stage 级条件，与步骤自己的 when 同时生效
+    steps:
+      - use: single-3xui/add-inbound # 复用其他方案的步骤，只能覆盖 with / when
+        with:
+          inboundPort: ${inputs.landingPort}
+  - stage: finish
+    on: local # 只能放本地动作
+    steps:
+      - step: export
+        title: 导出客户端配置
+        local: export-reality
+```
+
+模板值不要写进流式映射（`{ a: ${x} }`），`${` 里的花括号会被 YAML 当成映射边界；用块状写法或加引号。
+
+- stage 之间顺序执行；一台主机失败时，其他主机跑完当前 stage 再停。
+- 同一个方案的 pipeline 要么全用旧写法（视为一个 stage，`on` 为第一个角色），要么全用 stage，不能混用。
 
 ## 5. 版本
 

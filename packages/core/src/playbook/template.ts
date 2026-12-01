@@ -1,11 +1,22 @@
 /**
- * 参数模板：${inputs.x}、${facts.x}、${lock.a.b.c}。
+ * 参数模板：${inputs.x}、${facts.x}、${lock.a.b.c}、${host.x}、${hosts.<角色>.x}、${security.x}；
+ * ${facts.<角色>.x} 在第一段是角色名时取该角色的事实，否则整个路径是当前主机的事实键。
  * 解析结果统一是字符串：数组用逗号连接；对象（值为数组）用 "k:v1,v2;k2:..." 表示。
  */
 export interface TemplateContext {
   inputs: Record<string, string>;
   facts: Record<string, string>;
   lock: unknown;
+  /** 当前主机：id、address、sshPort、username */
+  host?: Record<string, string>;
+  /** 角色 → 主机信息（字段同 host） */
+  hosts?: Record<string, Record<string, string>>;
+  /** 方案声明的角色；提供后 ${facts.<角色>.x} 按它判断 */
+  roles?: string[];
+  /** 角色 → 事实 */
+  roleFacts?: Record<string, Record<string, string>>;
+  /** 部署计划的安全选项（securityTemplateValues 的结果） */
+  security?: Record<string, string>;
 }
 
 function stringify(value: unknown): string {
@@ -36,8 +47,27 @@ export function resolveTemplate(template: string, ctx: TemplateContext): string 
       case 'inputs':
         value = ctx.inputs[path];
         break;
-      case 'facts':
-        value = ctx.facts[path];
+      case 'facts': {
+        const role = parts[0] as string;
+        const isRole = ctx.roles ? ctx.roles.includes(role) : Boolean(ctx.roleFacts?.[role]);
+        if (parts.length >= 2 && isRole) {
+          const name = parts.slice(1).join('.');
+          value = ctx.roleFacts?.[role]?.[name];
+          if (value === undefined && ctx.roles) throw new Error(`角色 ${role} 还没有事实 ${name}`);
+        } else value = ctx.facts[path];
+        break;
+      }
+      case 'host':
+        value = ctx.host?.[path];
+        break;
+      case 'hosts':
+        value =
+          parts.length >= 2
+            ? ctx.hosts?.[parts[0] as string]?.[parts.slice(1).join('.')]
+            : undefined;
+        break;
+      case 'security':
+        value = ctx.security?.[path];
         break;
       case 'lock':
         value = lookup(ctx.lock, parts);

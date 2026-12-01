@@ -15,6 +15,7 @@ const StepDefSchema = z
     local: z.string().optional(),
     risk: RiskSchema.default('normal'),
     timeoutSec: z.number().int().positive().default(300),
+    estimateSec: z.number().int().positive().optional(),
   })
   .refine((s) => Boolean(s.script) !== Boolean(s.local), {
     message: 'script 和 local 必须二选一',
@@ -51,16 +52,28 @@ export const InputDefSchema = z.object({
 });
 export type InputDef = z.infer<typeof InputDefSchema>;
 
+/** 多主机方案里，密钥属于哪个角色。 */
+const onField = z.string().optional();
+
 export const SecretDefSchema = z.discriminatedUnion('generate', [
-  z.object({ generate: z.literal('token'), length: z.number().int().min(4).max(128) }),
-  z.object({ generate: z.literal('hex'), length: z.number().int().min(2).max(64) }),
-  z.object({ generate: z.literal('uuid') }),
+  z.object({
+    generate: z.literal('token'),
+    length: z.number().int().min(4).max(128),
+    on: onField,
+  }),
+  z.object({
+    generate: z.literal('hex'),
+    length: z.number().int().min(2).max(64),
+    on: onField,
+  }),
+  z.object({ generate: z.literal('uuid'), on: onField }),
   z.object({
     generate: z.literal('port'),
     min: z.number().int().min(1024),
     max: z.number().int().max(65535),
+    on: onField,
   }),
-  z.object({ generate: z.literal('x25519'), pair: z.string() }),
+  z.object({ generate: z.literal('x25519'), pair: z.string(), on: onField }),
 ]);
 export type SecretDef = z.infer<typeof SecretDefSchema>;
 
@@ -73,11 +86,12 @@ const PipelineModuleSchema = z.object({
 const PipelineStepSchema = z
   .object({
     step: z.string().regex(kebab),
-    title: z.string(),
+    title: z.string().min(1),
     script: z.string().optional(),
     local: z.string().optional(),
     risk: RiskSchema.default('normal'),
     timeoutSec: z.number().int().positive().default(300),
+    estimateSec: z.number().int().positive().optional(),
     with: withSchema,
     when: z.string().optional(),
   })
@@ -85,15 +99,50 @@ const PipelineStepSchema = z
     message: 'script 和 local 必须二选一',
   });
 
+/** 复用另一个方案的步骤：use: "<方案id>/<步骤id>"。 */
+const PipelineUseSchema = z
+  .object({
+    use: z.string().regex(/^[a-z0-9-]+\/[a-z0-9-]+$/, '应为 <方案id>/<步骤id>'),
+    with: z.record(z.string(), z.string()).optional(),
+    when: z.string().optional(),
+  })
+  .strict();
+
+const StageSchema = z
+  .object({
+    stage: z.string().regex(kebab),
+    on: z.union([z.string(), z.array(z.string()).min(1)]),
+    when: z.string().optional(),
+    modules: z.array(PipelineModuleSchema).optional(),
+    steps: z.array(z.union([PipelineStepSchema, PipelineUseSchema])).optional(),
+  })
+  .refine((s) => (s.modules?.length ?? 0) + (s.steps?.length ?? 0) > 0, {
+    message: 'stage 的 modules 和 steps 至少要有一个',
+  });
+
+export type PipelineModule = z.infer<typeof PipelineModuleSchema>;
+export type PipelineStep = z.infer<typeof PipelineStepSchema>;
+export type PipelineUse = z.infer<typeof PipelineUseSchema>;
+export type Stage = z.infer<typeof StageSchema>;
+
 export const SchemeSchema = z.object({
   id: z.string().regex(kebab),
   version: z.string(),
   title: z.string(),
   description: z.string().optional(),
-  hosts: z.array(z.string()).min(1),
+  hosts: z
+    .array(z.string().regex(kebab, '角色名必须是 kebab-case'))
+    .min(1)
+    .refine((h) => !h.includes('local'), { message: 'local 是保留名，不能作为角色名' })
+    .refine((h) => new Set(h).size === h.length, { message: '角色名不能重复' }),
   inputs: z.record(z.string(), InputDefSchema).default({}),
   secrets: z.record(z.string(), SecretDefSchema).default({}),
-  pipeline: z.array(z.union([PipelineModuleSchema, PipelineStepSchema])).min(1),
+  pipeline: z
+    .array(z.union([PipelineModuleSchema, PipelineStepSchema, StageSchema]))
+    .min(1)
+    .refine((p) => p.every((e) => 'stage' in e) || p.every((e) => !('stage' in e)), {
+      message: 'pipeline 不能混用旧写法（module/step）和 stage 写法',
+    }),
 });
 export type SchemeDef = z.infer<typeof SchemeSchema>;
 
@@ -121,14 +170,28 @@ export interface ResolvedStep {
   /** 未解析的参数模板，运行时根据最新事实解析 */
   withRaw: Record<string, string>;
   whenRaw?: string;
+  /** 预计耗时（秒），用于进度显示 */
+  estimateSec?: number;
   /** 所属模块（或方案）及其版本，写入错题本 */
   origin: { id: string; version: string };
+}
+
+/** 一个阶段：同一组主机上顺序执行的一批步骤。 */
+export interface ResolvedStage {
+  id: string;
+  /** 角色列表；'local' = 本机 */
+  on: string[] | 'local';
+  /** 阶段条件：与步骤自己的 when 都要满足 */
+  whenRaw?: string;
+  steps: ResolvedStep[];
 }
 
 export interface LoadedScheme {
   def: SchemeDef;
   dir: string;
+  /** 所有阶段的步骤按顺序扁平拼接 */
   steps: ResolvedStep[];
+  stages: ResolvedStage[];
   lock: VersionsLock;
   /** 给排错 agent 的指南文件（通用 + 方案） */
   agentGuides: string[];
