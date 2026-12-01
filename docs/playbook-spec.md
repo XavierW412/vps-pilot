@@ -121,17 +121,26 @@ camelCase 名称会转换成大写下划线：`inboundPort` → `IN_INBOUND_PORT
 - 方案的 `secrets:` 声明需要生成的密钥（token / hex / uuid / port / x25519），首次部署时生成，之后保持不变。
   多主机方案的每个密钥必须写 `on: <角色>`，只注入到该角色的脚本。
 
+- 方案的 `inputs:` 里 `type: port` 的输入可以写 `random: { min, max }`（缺值时在范围内随机）或
+  `choices: ["2053", ...]`（从候选里随机），不要再写固定 `default`。端口由编排侧的 `allocatePorts` 在生成计划时分配
+  （同机不冲突、沿用上次部署的端口），`resolveInputs` 只对**当前拓扑和已开启的可选配置会用到**的端口要求有值
+  （例如 `cdnPort` 只在 `features.cdn` 时需要）。
+- 方案的 `capabilities:` 声明剧本**目前真正实现**的东西：`features`（`cdn` / `relayOwnNode`）和 `protocols`
+  （`reality` / `hysteria2` / `cdn-xhttp`），默认都是空。入口、向导选项、总览按它过滤，`validatePlan` 会拒绝方案没声明的可选配置；
+  剧本加入对应功能时再把声明打开。
+
 ### 模板作用域
 
-| 写法                      | 含义                                                                                                                     |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `${inputs.x}`             | 方案输入                                                                                                                 |
-| `${facts.x}`              | 当前主机的事实                                                                                                           |
-| `${facts.<角色>.x}`       | 其他角色的事实（第一段是角色名时按角色解析）                                                                             |
-| `${host.address}`         | 当前主机：`id` / `address` / `sshPort` / `username`                                                                      |
-| `${hosts.<角色>.address}` | 指定角色的主机，字段同上                                                                                                 |
-| `${security.x}`           | 部署计划的安全选项：`sshKeyLogin` / `disablePassword` / `sshPort` / `fail2ban` / `firewall`，以及派生的 `sshPortChanged` |
-| `${lock.a.b}`             | `versions.lock.yaml`                                                                                                     |
+| 写法                      | 含义                                                                                                                                                                                                        |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `${inputs.x}`             | 方案输入                                                                                                                                                                                                    |
+| `${facts.x}`              | 当前主机的事实                                                                                                                                                                                              |
+| `${facts.<角色>.x}`       | 其他角色的事实（第一段是角色名时按角色解析）                                                                                                                                                                |
+| `${host.address}`         | 当前主机：`id` / `address` / `sshPort` / `username`                                                                                                                                                         |
+| `${hosts.<角色>.address}` | 指定角色的主机，字段同上                                                                                                                                                                                    |
+| `${security.x}`           | 部署计划的安全选项：`sshKeyLogin` / `disablePassword` / `sshPort` / `fail2ban` / `firewall`，以及派生的 `sshPortChanged`；`sshPort` / `sshPortChanged` 按**当前主机**取值（`sshPorts[主机 id] ?? sshPort`） |
+| `${features.x}`           | 部署计划的可选配置：`cdn` / `relayOwnNode`，值为 `'true'` / `'false'`，例如 `when: ${features.cdn}`                                                                                                         |
+| `${lock.a.b}`             | `versions.lock.yaml`                                                                                                                                                                                        |
 
 ### 多主机方案（stage）
 

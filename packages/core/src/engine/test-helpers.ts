@@ -186,3 +186,17 @@ export function relayEnabledRoot(): string {
   cpSync(join(dir, 'scheme.draft.yaml'), join(dir, 'scheme.yaml'));
   return root;
 }
+
+/** 方案的拷贝，声明支持全部可选配置与协议（真实方案的剧本还没实现 cdn / hysteria2，测试里用它覆盖这些分支）。 */
+export function withAllCapabilities<T extends { def: object }>(scheme: T): T {
+  return {
+    ...scheme,
+    def: {
+      ...scheme.def,
+      capabilities: {
+        features: ['cdn', 'relayOwnNode'],
+        protocols: ['reality', 'hysteria2', 'cdn-xhttp'],
+      },
+    },
+  };
+}

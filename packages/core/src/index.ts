@@ -46,6 +46,7 @@ export {
   recommendedSecurity,
   SCHEME_BY_TOPOLOGY,
   type Security,
+  SecuritySchema,
   type SystemState,
   schemeForTopology,
   securityTemplateValues,

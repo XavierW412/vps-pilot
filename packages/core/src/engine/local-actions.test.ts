@@ -1,5 +1,6 @@
 import { cpSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import ssh2 from 'ssh2';
 import { describe, expect, it } from 'vitest';
 import { playbooksDir } from '../app.js';
 import { type Plan, PlanSchema } from '../plan/types.js';
@@ -9,8 +10,11 @@ import { Redactor } from '../secrets/redact.js';
 import type { SshTarget } from '../ssh/client.js';
 import { hostSecretKeys } from '../store/hosts.js';
 import type { RunContext } from './context.js';
+import { generateValidKeyPair } from './local-actions.js';
 import { runStep } from './runner.js';
-import './local-actions.js';
+
+const { utils } = ssh2;
+
 import { addScheme, baseTestRoot, makeHarness } from './test-helpers.js';
 
 type Harness = Awaited<ReturnType<typeof makeHarness>>;
@@ -121,6 +125,33 @@ describe('ssh-keygen', () => {
     expect(privA).not.toBe(privB);
     expect(shared.redact(`x ${privA} y`)).not.toContain('PRIVATE KEY');
     expect(shared.redact(`x ${privB} y`)).not.toContain('PRIVATE KEY');
+  });
+});
+
+describe('generateValidKeyPair', () => {
+  it('第一次生成的私钥无法解析：重新生成，返回第二次的好密钥', () => {
+    const good = utils.generateKeyPairSync('ed25519', { comment: 'c' });
+    let calls = 0;
+    const pair = generateValidKeyPair('c', () => {
+      calls++;
+      return calls === 1 ? { private: 'not a key', public: 'x' } : good;
+    });
+    expect(calls).toBe(2);
+    expect(pair).toBe(good);
+  });
+  it('一直是坏密钥：报错而不是死循环', () => {
+    let calls = 0;
+    expect(() =>
+      generateValidKeyPair(
+        'c',
+        () => {
+          calls++;
+          return { private: 'bad', public: 'x' };
+        },
+        3,
+      ),
+    ).toThrow(/无法解析/);
+    expect(calls).toBe(3);
   });
 });
 

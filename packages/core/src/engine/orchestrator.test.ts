@@ -47,11 +47,27 @@ pipeline:
   );
 
   scheme(
+    'oldport',
+    `id: oldport
+version: 0.0.1
+title: 旧端口
+hosts: [main]
+inputs:
+  inboundPort: { type: port, title: 节点端口, random: { min: 20000, max: 29999 } }
+  cdnPort: { type: port, title: CDN 回源端口, choices: ["2053", "8443"] }
+pipeline:
+  - module: tmod/probe
+`,
+    [],
+  );
+
+  scheme(
     'duo',
     `id: duo
 version: 0.0.1
 title: 双机
 hosts: [relay, landing]
+capabilities: { features: [cdn], protocols: [reality] }
 inputs:
   gate: { type: boolean, title: 门, default: "false" }
 secrets:
@@ -273,6 +289,49 @@ describe('deploy() 兼容层的默认 security', () => {
     expect(port).toBeLessThanOrEqual(19999);
     const again = await h.orch.deploy({ hostId: 'solo', schemeId: 'uno', inputs: {} });
     expect(again.state.security.sshPort).toBe(port);
+  });
+});
+
+describe('旧部署状态续跑', () => {
+  // 这个版本之前的状态：security 没有 sshPorts，inputs 没有 cdnPort
+  const oldState = {
+    version: 2,
+    planName: 'solo-oldport',
+    schemeId: 'oldport',
+    schemeVersion: '0.0.1',
+    hosts: { main: 'solo' },
+    inputs: { inboundPort: '443' },
+    security: {
+      sshKeyLogin: true,
+      disablePassword: true,
+      sshPort: 12345,
+      fail2ban: true,
+      firewall: false,
+    },
+    facts: { main: { system_state: 'fresh' } },
+    steps: {},
+    secretNames: [],
+    startedAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  };
+
+  it('Orchestrator.deploy({ resume: true }) 能通过：security 规范化、cdnPort 不是必需', async () => {
+    const h = await harness();
+    const dir = h.deployments.deploymentDir('solo', 'oldport');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'state.json'), JSON.stringify(oldState));
+    const res = await h.orch.deploy({
+      hostId: 'solo',
+      schemeId: 'oldport',
+      inputs: {},
+      resume: true,
+      noAgent: true,
+    });
+    expect(res.message).toBeUndefined();
+    expect(res.ok).toBe(true);
+    expect(res.state.security.sshPort).toBe(12345);
+    expect(res.state.security.sshPorts).toEqual({});
+    expect(res.state.inputs).toEqual({ inboundPort: '443' });
   });
 });
 

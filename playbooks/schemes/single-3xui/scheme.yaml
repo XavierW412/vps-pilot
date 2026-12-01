@@ -6,6 +6,12 @@ description: |
   面板只监听 127.0.0.1（通过 SSH 隧道访问），最后从本机验证并导出客户端配置。
 hosts: [main]
 
+# 这个方案的剧本目前真正实现了什么；入口、向导选项、总览都按它过滤。
+# 剧本加入 Hysteria2 / CDN 时，把对应项加进来。
+capabilities:
+  features: []
+  protocols: [reality]
+
 inputs:
   inboundPort:
     type: port

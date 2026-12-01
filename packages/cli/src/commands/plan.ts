@@ -93,13 +93,15 @@ export function completePlanPorts(
   scheme: LoadedScheme,
   log: (message: string) => void = (m) => p.log.info(m),
   random?: (min: number, max: number) => number,
+  /** 同主机同方案上次部署的 inputs：缺的端口先沿用它（已部署的机器不换端口） */
+  previous?: Record<string, string>,
 ): Plan {
-  const { plan: completed, allocated } = allocatePorts(plan, scheme, { random });
+  const { plan: completed, allocated } = allocatePorts(plan, scheme, { random, previous });
   const names = Object.keys(allocated);
   if (!names.length) return plan;
   plans.save(completed);
   log(
-    `计划里缺少端口，已随机分配并写回计划文件：${names.map((n) => `${n}=${allocated[n]}`).join('、')}`,
+    `计划里缺少端口，已补齐并写回计划文件（沿用上次部署的端口，没有则随机）：${names.map((n) => `${n}=${allocated[n]}`).join('、')}`,
   );
   return completed;
 }
@@ -219,6 +221,7 @@ export async function newInteractive(env: Env, opts: PlanRunCliOptions = {}): Pr
     hosts: env.hosts.list(),
     hasProvider: Boolean(env.providers.active()),
     existingPlanNames: env.plans.names(),
+    previousInputs: (hostId, schemeId) => env.deployments.load(hostId, schemeId)?.inputs,
     previousSshPort: (hostId, schemeId) => {
       const security = env.deployments.load(hostId, schemeId)?.security;
       return security ? sshPortFor(security, hostId) : undefined;
@@ -297,7 +300,15 @@ export function registerPlanCommands(program: Command, getEnv: () => Promise<Env
     .action(async (name: string, o: PlanRunCliOptions) => {
       const env = await getEnv();
       let pl = env.plans.require(name);
-      pl = completePlanPorts(env.plans, pl, loadScheme(pl.scheme));
+      const scheme = loadScheme(pl.scheme);
+      pl = completePlanPorts(
+        env.plans,
+        pl,
+        scheme,
+        undefined,
+        undefined,
+        env.deployments.load(refFor(pl, scheme))?.inputs,
+      );
       await executePlan(env, pl, o, `vps-pilot plan run ${name}`);
     });
 

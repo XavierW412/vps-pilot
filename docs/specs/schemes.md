@@ -51,19 +51,32 @@
   续跑沿用上次的 inputs。`resolveInputs` 遇到缺值只报“缺少端口 X”，不随机（保持确定性）。
 - **同机不冲突**：同一台机器上的所有端口（含该主机的 SSH 端口）互不相同；冲突时在范围内顺延
   （random 到 max 后回绕，choices 按列表循环）。不同机器的端口可以相同。
-- 计划里的所有端口输入都会分配，没启用的功能（例如没开 cdn 时的 `cdnPort`）也占位，保证 `resolveInputs` 通过。
+- 只分配**当前会用到**的端口：没开 cdn 时没有 `cdnPort`，没开 relayOwnNode 时没有 `relayOwnPort`；
+  `resolveInputs` / `validatePlan` 也只要求这些端口有值（旧部署状态里没有 `cdnPort` 也能续跑）。
+- **已部署的机器不换端口**：分配前先用同主机同方案上次部署状态的 inputs 补缺（用户显式值优先），没有上次值才随机；
+  `deploy`（含 `--fresh`）、向导新建计划、`plan run` 补端口都遵守。v1 的 `single-3xui` 计划省略 `inboundPort` 时，迁移补回旧默认 443。
 - **每台主机的 SSH 端口**：`security.sshPort` 是默认值，`security.sshPorts[主机 id]` 覆盖；
   某台主机的实际端口 = `sshPorts[id] ?? sshPort`。`${security.sshPort}` / `${security.sshPortChanged}` 按当前主机取值。
 - `cdnPort` 必须是 Cloudflare 支持的 HTTPS 端口（443 / 2053 / 2083 / 2087 / 2096 / 8443）。
 - 总览页的“需要放行的端口”按机器列出 TCP / UDP（含 SSH）；CDN 回源端口标注“只需对 Cloudflare 开放”。
 
-## 4. validatePlan 的规则（节选）
+## 4. 方案的能力声明（capabilities）
+
+`scheme.yaml` 的 `capabilities: { features: [...], protocols: [...] }` 声明剧本**目前真正实现**的可选配置和协议（默认空）。
+当前 `single-3xui` 与 `relay-landing` 草案都只有 `protocols: [reality]`、`features: []`：
+
+- `entriesFor` / `openPorts` 只生成方案声明的协议（所以现在没有 Hysteria2 / CDN 入口，也不放行 UDP）。
+- 向导里方案没声明的可选配置，“是”选项禁用并提示“下一版提供”；`validatePlan` 拒绝方案没声明的 `features`。
+- 没声明 cdn 时不要求、也不提示 Cloudflare Token。
+- P3 / P4 给剧本加 Hysteria2 / CDN 时，把对应项加进声明。
+
+## 5. validatePlan 的规则（节选）
 
 - `topology` 与方案一致（`single` 方案有 1 个角色，`relay` 有 2 个；已知方案 id 必须与拓扑对应）；`relayOwnNode` 只用于 relay；`cdn=true` 必须有 `cdn.domain`。
 - 每台机器上的端口（SSH + 节点）互不相同；端口与 SSH 端口不同；`sshPorts` 只能含计划里的主机。
 - 改 SSH 端口（任一主机非 22）需要 `sshKeyLogin`。
 
-## 5. 扩展预留（本次不实现）
+## 6. 扩展预留（本次不实现）
 
 出口类型 × 入口提供方的组合方式，以后按这个思路扩展，计划模型里的 `features` / 入口表保持可加：
 

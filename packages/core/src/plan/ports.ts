@@ -1,3 +1,4 @@
+import { resolveInputs } from '../playbook/inputs.js';
 import type { LoadedScheme } from '../playbook/types.js';
 import { randomPort } from '../util/random.js';
 import { type Plan, sshPortFor } from './types.js';
@@ -94,14 +95,37 @@ export function nodePortUses(
   return out;
 }
 
+/** 当前拓扑和可选配置下用不到的随机 / 候选端口输入名（缺值不算错）。 */
+export function inapplicablePortInputs(plan: PlanShape, scheme: LoadedScheme): string[] {
+  const slots = portSlots(plan, scheme);
+  return Object.entries(scheme.def.inputs)
+    .filter(([name, def]) => def.type === 'port' && (def.random || def.choices))
+    .map(([name]) => name)
+    .filter((name) => !slots.find((s) => s.input === name)?.applicable);
+}
+
+/** 解析计划的方案输入：只要求当前会用到的随机端口有值。 */
+export function resolvePlanInputs(
+  plan: PlanShape,
+  scheme: LoadedScheme,
+  given: Record<string, string>,
+): Record<string, string> {
+  return resolveInputs(scheme, given, inapplicablePortInputs(plan, scheme));
+}
+
 export interface AllocateContext {
   /** 返回 [min, max] 内的整数（含两端）；默认密码学随机，测试注入固定序列 */
   random?: (min: number, max: number) => number;
+  /**
+   * 同主机同方案上次部署状态里的 inputs：缺失的端口先用上次的值（已部署的机器重跑不换端口），
+   * 用户显式填写的优先；没有上次值才随机。
+   */
+  previous?: Record<string, string>;
 }
 
 export interface AllocateResult {
   plan: Plan;
-  /** 本次新分配的输入（名称 → 端口） */
+  /** 本次补上的输入（名称 → 端口）：沿用上次部署的值，或新随机的 */
   allocated: Record<string, string>;
 }
 
@@ -136,11 +160,24 @@ export function allocatePorts(
   }
 
   const allocated: Record<string, string> = {};
+  // 先沿用上次部署的端口（只填缺的）
   for (const [name, def] of Object.entries(scheme.def.inputs)) {
     if (def.type !== 'port' || !(def.random || def.choices)) continue;
     if ((inputs[name] ?? '').trim()) continue;
     const s = slots.find((x) => x.input === name);
-    if (!s) continue;
+    const prev = (ctx.previous?.[name] ?? '').trim();
+    const n = Number(prev);
+    if (!s?.applicable || !prev || !Number.isInteger(n) || n < 1 || n > 65535) continue;
+    if (takenFor(s).has(n)) continue;
+    takenFor(s).add(n);
+    inputs[name] = prev;
+    allocated[name] = prev;
+  }
+  for (const [name, def] of Object.entries(scheme.def.inputs)) {
+    if (def.type !== 'port' || !(def.random || def.choices)) continue;
+    if ((inputs[name] ?? '').trim()) continue;
+    const s = slots.find((x) => x.input === name);
+    if (!s?.applicable) continue;
     const taken = takenFor(s);
     let port: number | undefined;
     if (def.random) {
@@ -172,12 +209,16 @@ export function allocatePorts(
   return { plan: { ...plan, inputs }, allocated };
 }
 
-/** 计划里还缺值的 random / choices 端口输入名。 */
-export function missingPortInputs(plan: Pick<Plan, 'inputs'>, scheme: LoadedScheme): string[] {
+/** 计划里还缺值、且当前会用到的 random / choices 端口输入名。 */
+export function missingPortInputs(plan: Plan, scheme: LoadedScheme): string[] {
+  const skip = new Set(inapplicablePortInputs(plan, scheme));
   return Object.entries(scheme.def.inputs)
     .filter(
       ([name, def]) =>
-        def.type === 'port' && (def.random || def.choices) && !(plan.inputs[name] ?? '').trim(),
+        def.type === 'port' &&
+        (def.random || def.choices) &&
+        !skip.has(name) &&
+        !(plan.inputs[name] ?? '').trim(),
     )
     .map(([name]) => name);
 }

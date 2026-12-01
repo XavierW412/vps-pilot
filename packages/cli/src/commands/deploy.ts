@@ -16,6 +16,7 @@ import {
   recommendedSecurity,
   type SchemeDef,
   type Security,
+  SecuritySchema,
   sshPortFor,
 } from '@vps-pilot/core';
 import { type Command, InvalidArgumentError } from 'commander';
@@ -164,7 +165,7 @@ export function resolveSecurity(
   previous: { security: Security } | null,
   port: Omit<SshPortContext, 'previousPort'> = {},
 ): Security {
-  if (continuing && !explicit && previous) return { ...previous.security };
+  if (continuing && !explicit && previous) return SecuritySchema.parse(previous.security);
   return securityFromOptions(o, { ...port, previousPort: previous?.security.sshPort });
 }
 
@@ -220,6 +221,8 @@ export function allocateDeployPorts(
   hostId: string,
   security: Security,
   inputs: Record<string, string>,
+  /** 同主机同方案上次部署的 inputs：缺的端口先沿用它（重跑不换端口），用户显式值优先 */
+  previous?: Record<string, string>,
   random?: (min: number, max: number) => number,
 ): { inputs: Record<string, string>; allocated: Record<string, string> } {
   const draft = PlanSchema.parse({
@@ -232,7 +235,7 @@ export function allocateDeployPorts(
     security,
     inputs,
   });
-  const r = allocatePorts(draft, scheme, { random });
+  const r = allocatePorts(draft, scheme, { random, previous });
   return { inputs: r.plan.inputs, allocated: r.allocated };
 }
 
@@ -306,11 +309,11 @@ export async function deployInteractive(env: Env, opts: DeployCliOptions): Promi
 
   // 新部署：缺失的随机端口在这里分配（续跑沿用上次的 inputs）；用户用 -i 指定的保留
   if (!isReset && !((resume || partial) && previous)) {
-    const r = allocateDeployPorts(scheme, host.id, security, inputs);
+    const r = allocateDeployPorts(scheme, host.id, security, inputs, previous?.inputs);
     inputs = r.inputs;
     if (Object.keys(r.allocated).length) {
       p.log.info(
-        `已随机分配端口：${Object.entries(r.allocated)
+        `已分配端口（沿用上次部署的，没有则随机）：${Object.entries(r.allocated)
           .map(([k, v]) => `${k}=${v}`)
           .join('、')}（-i 名称=端口 可指定）`,
       );

@@ -159,10 +159,22 @@ export function migratePlan(raw: unknown): unknown {
   ) {
     return raw;
   }
-  const v1 = raw as { scheme?: unknown; hosts?: unknown };
+  const v1 = raw as { scheme?: unknown; hosts?: unknown; inputs?: unknown };
   const roleCount =
     typeof v1.hosts === 'object' && v1.hosts !== null ? Object.keys(v1.hosts).length : 1;
   const topology: Topology =
     v1.scheme === SCHEME_BY_TOPOLOGY.relay || roleCount > 1 ? 'relay' : 'single';
-  return { ...(raw as object), schemaVersion: 2, topology, features: {} };
+  // v1 的 single-3xui 省略 inboundPort 时表示旧默认值 443：无损迁移，避免之后被随机分配换掉
+  let inputs = v1.inputs;
+  if (v1.scheme === SCHEME_BY_TOPOLOGY.single) {
+    const given = typeof inputs === 'object' && inputs !== null ? (inputs as object) : {};
+    if (!('inboundPort' in given)) inputs = { ...given, inboundPort: '443' };
+  }
+  return {
+    ...(raw as object),
+    ...(inputs === undefined ? {} : { inputs }),
+    schemaVersion: 2,
+    topology,
+    features: {},
+  };
 }

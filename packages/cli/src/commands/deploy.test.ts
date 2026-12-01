@@ -188,18 +188,52 @@ describe('allocateDeployPorts（deploy 快捷方式）', () => {
   const scheme = loadScheme('single-3xui');
   it('新部署：补齐随机端口，避开 SSH 端口；-i 指定的保留', () => {
     const sec = { ...LEGACY_SECURITY, sshPort: 20000 };
-    const r = allocateDeployPorts(scheme, 'h1', sec, {}, () => 20000);
+    const r = allocateDeployPorts(scheme, 'h1', sec, {}, undefined, () => 20000);
     expect(r.inputs.inboundPort).toBe('20001');
-    expect(Object.keys(r.allocated).sort()).toEqual(['cdnPort', 'inboundPort']);
+    expect(Object.keys(r.allocated)).toEqual(['inboundPort']);
     const given = allocateDeployPorts(scheme, 'h1', sec, { inboundPort: '443' });
     expect(given.inputs.inboundPort).toBe('443');
-    expect(Object.keys(given.allocated)).toEqual(['cdnPort']);
+    expect(given.allocated).toEqual({});
   });
   it('每台主机的 SSH 端口按 sshPorts 取', () => {
     const sec = { ...LEGACY_SECURITY, sshPort: 22, sshPorts: { h1: 20000 } };
-    expect(allocateDeployPorts(scheme, 'h1', sec, {}, () => 20000).inputs.inboundPort).toBe(
-      '20001',
+    expect(
+      allocateDeployPorts(scheme, 'h1', sec, {}, undefined, () => 20000).inputs.inboundPort,
+    ).toBe('20001');
+  });
+});
+
+describe('allocateDeployPorts：已部署的机器重跑不换端口', () => {
+  const scheme = loadScheme('single-3xui');
+  it('沿用上次部署的端口；用户 -i 显式值优先；没有上次值才随机', () => {
+    const sec = { ...LEGACY_SECURITY, sshPort: 12345 };
+    const kept = allocateDeployPorts(scheme, 'h1', sec, {}, { inboundPort: '443' }, () => 25000);
+    expect(kept.inputs.inboundPort).toBe('443');
+    const explicit = allocateDeployPorts(
+      scheme,
+      'h1',
+      sec,
+      { inboundPort: '8443' },
+      { inboundPort: '443' },
     );
+    expect(explicit.inputs.inboundPort).toBe('8443');
+    const fresh = allocateDeployPorts(scheme, 'h1', sec, {}, undefined, () => 25000);
+    expect(fresh.inputs.inboundPort).toBe('25000');
+  });
+});
+
+describe('resolveSecurity：旧状态续跑', () => {
+  it('旧状态的 security 没有 sshPorts：规范化后补 {}', () => {
+    const old = {
+      sshKeyLogin: true,
+      disablePassword: true,
+      sshPort: 2222,
+      fail2ban: true,
+      firewall: false,
+    };
+    const sec = resolveSecurity({}, false, true, { security: old as never });
+    expect(sec.sshPorts).toEqual({});
+    expect(sec.sshPort).toBe(2222);
   });
 });
 

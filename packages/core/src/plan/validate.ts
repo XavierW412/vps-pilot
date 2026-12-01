@@ -1,7 +1,6 @@
-import { resolveInputs } from '../playbook/inputs.js';
 import type { LoadedScheme } from '../playbook/types.js';
 import type { HostStore } from '../store/hosts.js';
-import { CLOUDFLARE_HTTPS_PORTS, nodePortUses } from './ports.js';
+import { CLOUDFLARE_HTTPS_PORTS, nodePortUses, resolvePlanInputs } from './ports.js';
 import { type Plan, SCHEME_BY_TOPOLOGY, schemeForTopology, sshPortFor } from './types.js';
 
 /** 校验部署计划与方案、主机库是否一致；返回中文错误列表（空 = 合法）。 */
@@ -58,6 +57,11 @@ export function validatePlan(
   if (plan.features.relayOwnNode && plan.topology !== 'relay') {
     errors.push('“中转机自己的节点”只能用于中转 + 落地');
   }
+  for (const f of ['cdn', 'relayOwnNode'] as const) {
+    if (plan.features[f] && !scheme.def.capabilities.features.includes(f)) {
+      errors.push(`方案 ${scheme.def.id} 暂不支持可选配置 ${f}（下一版提供）`);
+    }
+  }
   if (plan.features.cdn && !plan.cdn?.domain) {
     errors.push('开启 CDN 备用入口需要填写域名（cdn.domain）');
   }
@@ -66,7 +70,7 @@ export function validatePlan(
   if (sec.disablePassword && !sec.sshKeyLogin) {
     errors.push('禁用密码登录需要先开启密钥登录');
   }
-  for (const id of Object.keys(sec.sshPorts)) {
+  for (const id of Object.keys(sec.sshPorts ?? {})) {
     if (!hostIds.has(id)) errors.push(`sshPorts 里有计划之外的主机：${id}`);
   }
   if (!sec.sshKeyLogin && [...hostIds].some((id) => sshPortFor(sec, id) !== 22)) {
@@ -76,7 +80,7 @@ export function validatePlan(
   // 每台机器上的端口（SSH + 节点）互不相同
   let resolved: Record<string, string> = { ...plan.inputs };
   try {
-    resolved = resolveInputs(scheme, plan.inputs);
+    resolved = resolvePlanInputs(plan, scheme, plan.inputs);
   } catch {
     // 缺值 / 非法值在下面单独报告；这里用已有的值尽量检查
   }
@@ -96,8 +100,9 @@ export function validatePlan(
     }
   }
   if (plan.features.cdn && 'cdnPort' in scheme.def.inputs) {
-    const n = Number((resolved.cdnPort ?? '').trim());
-    if (Number.isInteger(n) && !CLOUDFLARE_HTTPS_PORTS.includes(n)) {
+    const raw = (resolved.cdnPort ?? '').trim();
+    const n = Number(raw);
+    if (raw && Number.isInteger(n) && !CLOUDFLARE_HTTPS_PORTS.includes(n)) {
       errors.push(
         `CDN 回源端口 ${n} 不是 Cloudflare 支持的 HTTPS 端口（${CLOUDFLARE_HTTPS_PORTS.join(' / ')}）`,
       );
@@ -108,7 +113,7 @@ export function validatePlan(
     if (!(k in scheme.def.inputs)) errors.push(`方案没有这个输入：${k}`);
   }
   try {
-    resolveInputs(scheme, plan.inputs);
+    resolvePlanInputs(plan, scheme, plan.inputs);
   } catch (e) {
     errors.push((e as Error).message);
   }

@@ -1,12 +1,12 @@
 import type { Conflict } from '../plan/conflicts.js';
 import { type Entry, entriesFor, openPorts } from '../plan/entries.js';
+import { resolvePlanInputs } from '../plan/ports.js';
 import {
   featuresTemplateValues,
   type Plan,
   securityTemplateValues,
   sshPortFor,
 } from '../plan/types.js';
-import { resolveInputs } from '../playbook/inputs.js';
 import { isTruthy, resolveTemplate, type TemplateContext } from '../playbook/template.js';
 import type { LoadedScheme, ResolvedStage, ResolvedStep, Risk } from '../playbook/types.js';
 import type { HostRecord } from '../store/hosts.js';
@@ -118,7 +118,7 @@ export function buildOverview(
   const roles = scheme.def.hosts;
   let inputs: Record<string, string>;
   try {
-    inputs = resolveInputs(scheme, plan.inputs);
+    inputs = resolvePlanInputs(plan, scheme, plan.inputs);
   } catch {
     inputs = { ...plan.inputs };
   }
@@ -185,7 +185,7 @@ export function buildOverview(
   if (hostIds.some((id) => plan.systemState[id] === 'existing')) {
     userActions.push('已做加强备份；reset 只撤销本工具的改动');
   }
-  if (plan.features.cdn) {
+  if (plan.features.cdn && scheme.def.capabilities.features.includes('cdn')) {
     userActions.push(
       `CDN 备用入口需要 Cloudflare：域名 ${plan.cdn?.domain ?? '（未填）'} 要托管在 Cloudflare，` +
         '并在本机保存 API Token（权限：Zone:Read、DNS:Edit、SSL and Certificates:Edit、Zone Settings:Read）',
@@ -193,7 +193,7 @@ export function buildOverview(
   }
 
   const addressOf = (role: string) => hosts[plan.hosts[role] as string]?.address ?? '';
-  const entries: OverviewEntry[] = entriesFor(plan).map((e) => {
+  const entries: OverviewEntry[] = entriesFor(plan, scheme.def.capabilities.protocols).map((e) => {
     const cdn = e.connectRole === 'cdn';
     return {
       id: e.id,
@@ -209,7 +209,7 @@ export function buildOverview(
       originPort: cdn ? inputs[e.portInput] : undefined,
     };
   });
-  const open = openPorts(plan, inputs);
+  const open = openPorts(plan, inputs, scheme.def.capabilities.protocols);
   const openList: OverviewOpenPorts[] = roles.map((role) => ({
     role,
     hostId: plan.hosts[role] as string,

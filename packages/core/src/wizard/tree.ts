@@ -64,6 +64,8 @@ export interface WizardContext {
   existingPlanNames: string[];
   /** 该主机同方案上次部署状态里的 SSH 端口（没有则 undefined） */
   previousSshPort?(hostId: string, schemeId: string): number | undefined;
+  /** 该主机同方案上次部署状态里的输入（端口沿用它，不重新随机）；没有则 undefined */
+  previousInputs?(hostId: string, schemeId: string): Record<string, string> | undefined;
 }
 
 interface NodeBase {
@@ -195,12 +197,24 @@ function planOfDraft(draft: Draft): Plan {
   };
 }
 
+/** 草稿里主机上次部署的输入（任意一台主机有就用）。 */
+function previousInputsOf(draft: Draft, ctx: Pick<WizardContext, 'previousInputs'>) {
+  if (!draft.scheme) return undefined;
+  for (const id of Object.values(draft.hosts)) {
+    const prev = ctx.previousInputs?.(id, draft.scheme);
+    if (prev) return prev;
+  }
+  return undefined;
+}
+
 /** 草稿里还没填的随机端口，按当前草稿分配的结果（名称 → 端口）。纯函数：同一草稿总是同一结果。 */
 export function suggestedPorts(draft: Draft, ctx: WizardContext): Record<string, string> {
   const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
   if (!scheme) return {};
-  return allocatePorts(planOfDraft(draft), scheme, { random: seededRandom(draft.portSeed) })
-    .allocated;
+  return allocatePorts(planOfDraft(draft), scheme, {
+    random: seededRandom(draft.portSeed),
+    previous: previousInputsOf(draft, ctx),
+  }).allocated;
 }
 
 /** 可选方案：排除 reset（它不是用户部署的方案）。 */
@@ -353,7 +367,8 @@ function checkPortInput(
   const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
   if (!scheme) return undefined;
   const plan = planOfDraft(draft);
-  const inputs = { ...suggestedPorts(draft, ctx), ...draft.inputs, [name]: value };
+  const inputs = { ...draft.inputs, [name]: value };
+  // 只和已确定的值（草稿里已填的端口、SSH 端口）比较；后面端口的建议值会在这个值确定后重新计算
   const mine = nodePortUses(plan, scheme, inputs).find((u) => u.input === name);
   if (!mine) return undefined;
   if (sshPortFor(plan.security, mine.hostId) === n) return '不能与这台机器的 SSH 端口相同';
@@ -439,36 +454,49 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
   }
 
   // 可选配置：入口按配置自动添加，用户不直接选入口
-  tree.push({
-    kind: 'confirm',
-    id: 'features:cdn:single',
-    question: '加 Cloudflare CDN 备用入口？（IP 被墙时用，需要托管在 Cloudflare 的域名）',
-    when: (draft) => draft.topology === 'single',
-    initial: () => false,
+  // 方案的剧本还没实现的可选配置：选项禁用并提示“下一版提供”
+  const featureNode = (
+    id: string,
+    question: string,
+    feature: keyof Features,
+    topology: Topology,
+  ): WizardNode => ({
+    kind: 'select',
+    id,
+    question,
+    when: (draft) => draft.topology === topology,
+    options: (draft, c) => {
+      const scheme = c.schemes.find((x) => x.def.id === draft.scheme);
+      const supported = scheme?.def.capabilities.features.includes(feature) ?? false;
+      return [
+        { value: 'false', label: '否', recommended: true },
+        { value: 'true', label: '是', disabled: supported ? undefined : '下一版提供' },
+      ];
+    },
     apply: (draft, v) => {
-      draft.features.cdn = v;
+      draft.features[feature] = v === 'true';
     },
   });
-  tree.push({
-    kind: 'confirm',
-    id: 'features:relayOwnNode',
-    question: '中转机也提供自己的节点？（出口 IP 是中转机本身）',
-    when: (draft) => draft.topology === 'relay',
-    initial: () => false,
-    apply: (draft, v) => {
-      draft.features.relayOwnNode = v;
-    },
-  });
-  tree.push({
-    kind: 'confirm',
-    id: 'features:cdn:relay',
-    question: '落地机加 Cloudflare CDN 备用入口？（不经中转；需要托管在 Cloudflare 的域名）',
-    when: (draft) => draft.topology === 'relay',
-    initial: () => false,
-    apply: (draft, v) => {
-      draft.features.cdn = v;
-    },
-  });
+  tree.push(
+    featureNode(
+      'features:cdn:single',
+      '加 Cloudflare CDN 备用入口？（IP 被墙时用，需要托管在 Cloudflare 的域名）',
+      'cdn',
+      'single',
+    ),
+    featureNode(
+      'features:relayOwnNode',
+      '中转机也提供自己的节点？（出口 IP 是中转机本身）',
+      'relayOwnNode',
+      'relay',
+    ),
+    featureNode(
+      'features:cdn:relay',
+      '落地机加 Cloudflare CDN 备用入口？（不经中转；需要托管在 Cloudflare 的域名）',
+      'cdn',
+      'relay',
+    ),
+  );
   tree.push({
     kind: 'text',
     id: 'cdn:domain',
@@ -685,7 +713,10 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
  * 草稿 → 部署计划（经 PlanSchema 校验）。
  * 没有填写的随机端口在这里分配（allocatePorts，用草稿的种子，结果与向导里显示的默认值一致）。
  */
-export function draftToPlan(draft: Draft, ctx: Pick<WizardContext, 'schemes'>): Plan {
+export function draftToPlan(
+  draft: Draft,
+  ctx: Pick<WizardContext, 'schemes' | 'previousInputs'>,
+): Plan {
   if (!draft.scheme) throw new Error('向导没有选择方案');
   if (!draft.name) throw new Error('向导没有填写计划名称');
   if (!draft.topology) throw new Error('向导没有选择拓扑');
@@ -704,5 +735,8 @@ export function draftToPlan(draft: Draft, ctx: Pick<WizardContext, 'schemes'>): 
   });
   const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
   if (!scheme) return plan;
-  return allocatePorts(plan, scheme, { random: seededRandom(draft.portSeed) }).plan;
+  return allocatePorts(plan, scheme, {
+    random: seededRandom(draft.portSeed),
+    previous: previousInputsOf(draft, ctx),
+  }).plan;
 }

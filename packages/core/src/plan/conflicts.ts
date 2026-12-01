@@ -1,6 +1,5 @@
-import { resolveInputs } from '../playbook/inputs.js';
 import type { LoadedScheme } from '../playbook/types.js';
-import { nodePortUses } from './ports.js';
+import { nodePortUses, resolvePlanInputs } from './ports.js';
 import { type Plan, sshPortFor } from './types.js';
 
 export interface Conflict {
@@ -53,7 +52,7 @@ export function detectConflicts(
   const out: Conflict[] = [];
   let inputs: Record<string, string>;
   try {
-    inputs = resolveInputs(scheme, plan.inputs);
+    inputs = resolvePlanInputs(plan, scheme, plan.inputs);
   } catch {
     inputs = { ...plan.inputs };
   }

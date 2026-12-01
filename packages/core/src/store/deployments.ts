@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { LEGACY_SECURITY, type Plan, type Security } from '../plan/types.js';
+import { LEGACY_SECURITY, type Plan, type Security, SecuritySchema } from '../plan/types.js';
 import type { StepStatus } from '../playbook/output.js';
 import type { LoadedScheme } from '../playbook/types.js';
 import { readJson, writeJson } from './json-file.js';
@@ -52,7 +52,10 @@ interface DeploymentStateV1 {
 }
 
 export function migrateState(raw: DeploymentStateV1 | DeploymentState): DeploymentState {
-  if (raw.version === 2) return raw;
+  // 旧状态的 security 可能缺 sshPorts 等字段：统一规范化（缺失则补默认值）
+  if (raw.version === 2) {
+    return { ...raw, security: SecuritySchema.parse(raw.security ?? LEGACY_SECURITY) };
+  }
   const { hostId, facts, steps, ...rest } = raw;
   return {
     ...rest,

@@ -2,12 +2,14 @@ import { randomBytes } from 'node:crypto';
 import { recoverStep } from '../agent/recovery.js';
 import type { AgentEvent, AgentRuntime } from '../agent/runtime.js';
 import type { IncidentBook } from '../incidents/book.js';
+import { resolvePlanInputs } from '../plan/ports.js';
 import { defaultSshPort, portInputValues } from '../plan/ssh-port.js';
 import {
   featuresTemplateValues,
   type Plan,
   recommendedSecurity,
   type Security,
+  SecuritySchema,
   securityTemplateValues,
 } from '../plan/types.js';
 import { validatePlan } from '../plan/validate.js';
@@ -315,7 +317,8 @@ export class Orchestrator {
     inputs: Record<string, string>,
   ): Security {
     const previous = this.deps.deployments.load(opts.hostId, opts.schemeId);
-    if ((opts.resume || opts.from || opts.only) && previous) return { ...previous.security };
+    if ((opts.resume || opts.from || opts.only) && previous)
+      return SecuritySchema.parse(previous.security);
     const sec = recommendedSecurity();
     sec.sshPort = defaultSshPort({
       hostPorts: [this.deps.hosts.get(opts.hostId)?.sshPort ?? 22],
@@ -331,7 +334,13 @@ export class Orchestrator {
     const scheme = this.plan(opts.schemeId);
     // 兼容层宽松处理：丢掉方案没有的输入并提示（plan 路径由 validatePlan 严格校验）
     const inputs: Record<string, string> = {};
-    for (const [k, v] of Object.entries(opts.inputs)) {
+    // 续跑沿用上次的输入（旧状态里的端口等），调用方给的优先
+    const prev = this.deps.deployments.load(opts.hostId, opts.schemeId);
+    const given =
+      (opts.resume || opts.from || opts.only) && prev
+        ? { ...prev.inputs, ...opts.inputs }
+        : opts.inputs;
+    for (const [k, v] of Object.entries(given)) {
       if (k in scheme.def.inputs) inputs[k] = v;
       else this.deps.ui.warn(`方案 ${scheme.def.id} 没有输入 ${k}，已忽略`);
     }
@@ -380,7 +389,10 @@ export class Orchestrator {
         `上次的部署记录属于方案 ${previous.schemeId}，与当前方案 ${scheme.def.id} 不一致，请用 --fresh 重新开始`,
       );
     }
-    const inputs = resolveInputs(scheme, { ...(reuse ? previous.inputs : {}), ...plan.inputs });
+    const inputs = resolvePlanInputs(plan, scheme, {
+      ...(reuse ? previous.inputs : {}),
+      ...plan.inputs,
+    });
     const now = new Date().toISOString();
     const state: DeploymentState = reuse
       ? { ...previous, inputs }
@@ -895,7 +907,7 @@ export class Orchestrator {
       schemeId: scheme.def.id,
       schemeVersion: scheme.def.version,
       hosts: { ...plan.hosts },
-      inputs: resolveInputs(scheme, plan.inputs),
+      inputs: resolvePlanInputs(plan, scheme, plan.inputs),
       security: plan.security,
       facts: {},
       steps: {},

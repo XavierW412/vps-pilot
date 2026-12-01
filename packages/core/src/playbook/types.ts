@@ -139,6 +139,15 @@ export type PipelineStep = z.infer<typeof PipelineStepSchema>;
 export type PipelineUse = z.infer<typeof PipelineUseSchema>;
 export type Stage = z.infer<typeof StageSchema>;
 
+/** 方案当前的剧本真正实现了哪些可选配置与协议（P3/P4 加剧本时再打开）。 */
+export const CapabilitiesSchema = z
+  .object({
+    features: z.array(z.enum(['cdn', 'relayOwnNode'])).default([]),
+    protocols: z.array(z.enum(['reality', 'hysteria2', 'cdn-xhttp'])).default([]),
+  })
+  .strict();
+export type Capabilities = z.infer<typeof CapabilitiesSchema>;
+
 export const SchemeSchema = z.object({
   id: z.string().regex(kebab),
   version: z.string(),
@@ -149,6 +158,7 @@ export const SchemeSchema = z.object({
     .min(1)
     .refine((h) => !h.includes('local'), { message: 'local 是保留名，不能作为角色名' })
     .refine((h) => new Set(h).size === h.length, { message: '角色名不能重复' }),
+  capabilities: CapabilitiesSchema.prefault({}),
   inputs: z.record(z.string(), InputDefSchema).default({}),
   secrets: z.record(z.string(), SecretDefSchema).default({}),
   pipeline: z

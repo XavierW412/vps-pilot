@@ -11,6 +11,12 @@ description: |
   客户端连接中转机，Reality 握手在客户端和落地机之间完成，中转机不解密、没有节点密钥。
 hosts: [relay, landing]
 
+# 这个方案的剧本目前真正实现了什么；入口、向导选项、总览都按它过滤。
+# 剧本加入 Hysteria2 / CDN 时，把对应项加进来。
+capabilities:
+  features: []
+  protocols: [reality]
+
 inputs:
   relayPort:
     type: port

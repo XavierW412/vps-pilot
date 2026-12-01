@@ -3,17 +3,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
-import { relayEnabledRoot } from '../engine/test-helpers.js';
+import { relayEnabledRoot, withAllCapabilities } from '../engine/test-helpers.js';
 import { resolveInputs } from '../playbook/inputs.js';
 import { loadScheme } from '../playbook/loader.js';
 import { resolveTemplate } from '../playbook/template.js';
-import { InputDefSchema } from '../playbook/types.js';
+import { CapabilitiesSchema, InputDefSchema } from '../playbook/types.js';
+import { migrateState } from '../store/deployments.js';
 import type { HostRecord } from '../store/hosts.js';
 import { entriesFor, openPorts } from './entries.js';
-import { allocatePorts, missingPortInputs } from './ports.js';
+import { allocatePorts, missingPortInputs, resolvePlanInputs } from './ports.js';
 import { PlanStore } from './store.js';
 import {
   featuresTemplateValues,
+  LEGACY_SECURITY,
+  migratePlan,
   type Plan,
   PlanSchema,
   schemeForTopology,
@@ -22,8 +25,11 @@ import {
 } from './types.js';
 import { validatePlan } from './validate.js';
 
-const single = loadScheme('single-3xui');
-const relay = loadScheme('relay-landing', relayEnabledRoot());
+const realSingle = loadScheme('single-3xui');
+const realRelay = loadScheme('relay-landing', relayEnabledRoot());
+// 真实方案的剧本还没实现 cdn / hysteria2：这里用声明了全部能力的拷贝覆盖这些分支
+const single = withAllCapabilities(realSingle);
+const relay = withAllCapabilities(realRelay);
 const known = new Set(['h1', 'h2', 'h3']);
 const hosts = { get: (id: string) => (known.has(id) ? ({ id } as HostRecord) : undefined) };
 
@@ -188,6 +194,141 @@ describe('InputDef random / choices 与 resolveInputs', () => {
   });
 });
 
+describe('只要求当前会用到的端口（旧部署缺 cdnPort 也能续跑）', () => {
+  it('resolvePlanInputs：没开 cdn 时缺 cdnPort 不报错；开了才要求', () => {
+    const p = singlePlan({ inputs: { inboundPort: '443' } });
+    expect(resolvePlanInputs(p, single, p.inputs)).toEqual(
+      expect.objectContaining({ inboundPort: '443' }),
+    );
+    expect(resolvePlanInputs(p, single, p.inputs).cdnPort).toBeUndefined();
+    const cdn = singlePlan({ inputs: { inboundPort: '443' }, features: { cdn: true } });
+    expect(() => resolvePlanInputs(cdn, single, cdn.inputs)).toThrow(/缺少端口.*cdnPort/);
+    expect(missingPortInputs(p, single)).toEqual([]);
+    expect(missingPortInputs(cdn, single)).toEqual(['cdnPort']);
+  });
+
+  it('validatePlan：缺 cdnPort 且没开 cdn 通过；开了 cdn 缺 cdnPort 只报缺少端口（不多报 0 不是 CF 端口）', () => {
+    const base = singlePlan({ inputs: { inboundPort: '443' } });
+    expect(validatePlan(base, single, hosts)).toEqual([]);
+    const cdn = singlePlan({
+      inputs: { inboundPort: '443' },
+      features: { cdn: true },
+      cdn: { domain: 'example.com' },
+    });
+    const errors = validatePlan(cdn, single, hosts);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/缺少端口/);
+  });
+
+  it('allocatePorts 只给适用的端口分配', () => {
+    const r = allocatePorts(singlePlan({ inputs: { inboundPort: '443' } }), single);
+    expect(r.allocated).toEqual({});
+    const rel = allocatePorts(relayPlan(), relay, { random: seq(20000, 20000) });
+    expect(Object.keys(rel.allocated).sort()).toEqual(['landingPort', 'relayPort']);
+  });
+
+  it('allocatePorts：沿用上次部署的端口（只填缺的，用户值优先），没有才随机', () => {
+    const p = singlePlan({ security: { sshPort: 12345 } });
+    const kept = allocatePorts(p, single, { previous: { inboundPort: '443' }, random: seq(25000) });
+    expect(kept.plan.inputs.inboundPort).toBe('443');
+    const user = allocatePorts(singlePlan({ inputs: { inboundPort: '8443' } }), single, {
+      previous: { inboundPort: '443' },
+    });
+    expect(user.plan.inputs.inboundPort).toBe('8443');
+    expect(user.allocated).toEqual({});
+    // 上次的端口是不适用（没开 cdn）的 cdnPort：忽略
+    const ignored = allocatePorts(p, single, {
+      previous: { inboundPort: '443', cdnPort: '2053' },
+    });
+    expect(ignored.plan.inputs.cdnPort).toBeUndefined();
+    // 上次的端口与本机 SSH 端口冲突：不沿用，重新随机
+    const clash = allocatePorts(singlePlan({ security: { sshPort: 443 } }), single, {
+      previous: { inboundPort: '443' },
+      random: seq(25000),
+    });
+    expect(clash.plan.inputs.inboundPort).toBe('25000');
+  });
+});
+
+describe('能力声明 capabilities', () => {
+  it('loader 解析：真实方案目前只声明 reality、没有 features；省略时默认空', () => {
+    expect(realSingle.def.capabilities).toEqual({ features: [], protocols: ['reality'] });
+    expect(realRelay.def.capabilities).toEqual({ features: [], protocols: ['reality'] });
+    expect(CapabilitiesSchema.parse({})).toEqual({ features: [], protocols: [] });
+    expect(CapabilitiesSchema.safeParse({ protocols: ['nope'] }).success).toBe(false);
+  });
+
+  it('entriesFor 只生成方案声明的协议', () => {
+    const p = singlePlan({ features: { cdn: true } });
+    expect(entriesFor(p, ['reality']).map((e) => e.protocol)).toEqual(['reality']);
+    expect(entriesFor(p, ['reality', 'hysteria2']).map((e) => e.protocol)).toEqual([
+      'reality',
+      'hysteria2',
+    ]);
+    expect(entriesFor(p).map((e) => e.protocol)).toHaveLength(3);
+    const open = openPorts(p, { inboundPort: '23456', cdnPort: '2053' }, ['reality']);
+    expect(open.main?.udp).toEqual([]);
+    expect(open.main?.tcp).toEqual([22, 23456]);
+  });
+
+  it('validatePlan：方案没声明的可选配置被拒绝', () => {
+    const p = singlePlan({
+      inputs: { inboundPort: '443', cdnPort: '2053' },
+      features: { cdn: true },
+      cdn: { domain: 'example.com' },
+    });
+    expect(validatePlan(p, realSingle, hosts).join()).toMatch(/暂不支持可选配置 cdn/);
+    expect(validatePlan(p, single, hosts)).toEqual([]);
+  });
+});
+
+describe('v1 计划迁移：single-3xui 省略 inboundPort 补回旧默认 443', () => {
+  it('migratePlan', () => {
+    const v1 = {
+      schemaVersion: 1,
+      name: 'x',
+      scheme: 'single-3xui',
+      hosts: { main: 'h1' },
+      systemState: { h1: 'fresh' },
+    };
+    expect((migratePlan(v1) as { inputs: object }).inputs).toEqual({ inboundPort: '443' });
+    const keep = migratePlan({ ...v1, inputs: { inboundPort: '8443', remark: 'a' } }) as {
+      inputs: object;
+    };
+    expect(keep.inputs).toEqual({ inboundPort: '8443', remark: 'a' });
+    const other = migratePlan({ ...v1, scheme: 'reset' }) as { inputs?: object };
+    expect(other.inputs).toBeUndefined();
+  });
+});
+
+describe('旧部署状态', () => {
+  it('v2 状态的 security 没有 sshPorts：规范化后补 {}', () => {
+    const st = migrateState({
+      version: 2,
+      planName: 'a',
+      schemeId: 'single-3xui',
+      schemeVersion: '1',
+      hosts: { main: 'h1' },
+      inputs: { inboundPort: '443' },
+      security: {
+        sshKeyLogin: true,
+        disablePassword: true,
+        sshPort: 2222,
+        fail2ban: true,
+        firewall: false,
+      },
+      facts: {},
+      steps: {},
+      secretNames: [],
+      startedAt: '',
+      updatedAt: '',
+    } as never);
+    expect(st.security.sshPorts).toEqual({});
+    expect(st.security.sshPort).toBe(2222);
+    expect(migrateState({ ...st, security: undefined } as never).security).toEqual(LEGACY_SECURITY);
+  });
+});
+
 describe('entriesFor', () => {
   const ids = (p: Plan) => entriesFor(p).map((e) => e.id);
 
@@ -280,11 +421,9 @@ describe('openPorts', () => {
 describe('allocatePorts', () => {
   it('补齐缺失的端口：random 在范围内，choices 在候选里；返回 allocated', () => {
     const { plan, allocated } = allocatePorts(
-      singlePlan({ security: { sshPort: 12345 } }),
+      singlePlan({ security: { sshPort: 12345 }, features: { cdn: true } }),
       single,
-      {
-        random: seq(25000, 2),
-      },
+      { random: seq(25000, 2) },
     );
     expect(plan.inputs).toEqual({ inboundPort: '25000', cdnPort: '2087' });
     expect(allocated).toEqual(plan.inputs);
@@ -292,11 +431,11 @@ describe('allocatePorts', () => {
   });
 
   it('用户已填的端口保留，只补缺的；没有缺失时不改动', () => {
-    const p = singlePlan({ inputs: { inboundPort: '443' } });
+    const p = singlePlan({ inputs: { inboundPort: '443' }, features: { cdn: true } });
     const r = allocatePorts(p, single, { random: seq(0) });
     expect(r.plan.inputs.inboundPort).toBe('443');
     expect(Object.keys(r.allocated)).toEqual(['cdnPort']);
-    const full = singlePlan({ inputs: { inboundPort: '443', cdnPort: '2053' } });
+    const full = singlePlan({ inputs: { inboundPort: '443' } });
     expect(allocatePorts(full, single).allocated).toEqual({});
   });
 
@@ -307,9 +446,13 @@ describe('allocatePorts', () => {
     });
     expect(a.plan.inputs.inboundPort).toBe('20001');
     // 用户填了 cdnPort 2053，choices 第一个就是 2053 → 顺延到 2083
-    const b = allocatePorts(singlePlan({ inputs: { cdnPort: '2053' } }), single, {
-      random: seq(25000, 0),
-    });
+    const b = allocatePorts(
+      singlePlan({ inputs: { cdnPort: '2053' }, features: { cdn: true } }),
+      single,
+      {
+        random: seq(25000, 0),
+      },
+    );
     expect(b.plan.inputs.cdnPort).toBe('2053');
     // 回绕：29999 被占用 → 回到 20000
     const c = allocatePorts(singlePlan({ security: { sshPort: 29999 } }), single, {
@@ -319,7 +462,10 @@ describe('allocatePorts', () => {
   });
 
   it('relay：同一台中转机上的 relayPort 与 relayOwnPort 不同；不同机器不互相避让', () => {
-    const p = relayPlan({ security: { sshPort: 10001, sshPorts: { h1: 10001, h2: 10002 } } });
+    const p = relayPlan({
+      security: { sshPort: 10001, sshPorts: { h1: 10001, h2: 10002 } },
+      features: { cdn: true, relayOwnNode: true },
+    });
     // relayPort=20500, landingPort=20500（另一台机器，可以相同）, relayOwnPort 撞上 20500 → 20501, cdnPort
     const r = allocatePorts(p, relay, { random: seq(20500, 20500, 20500, 1) });
     expect(r.plan.inputs).toMatchObject({
@@ -331,7 +477,7 @@ describe('allocatePorts', () => {
   });
 
   it('CDN choices：全部候选都被占用时报错', () => {
-    const p = singlePlan({ inputs: { inboundPort: '2053' } });
+    const p = singlePlan({ inputs: { inboundPort: '2053' }, features: { cdn: true } });
     const only = {
       ...single,
       def: {
@@ -349,7 +495,10 @@ describe('allocatePorts', () => {
     const run = () => allocatePorts(singlePlan(), single, { random: seq(23456, 3) }).plan.inputs;
     expect(run()).toEqual(run());
     for (let i = 0; i < 50; i++) {
-      const { plan } = allocatePorts(singlePlan({ security: { sshPort: 12000 } }), single);
+      const { plan } = allocatePorts(
+        singlePlan({ security: { sshPort: 12000 }, features: { cdn: true } }),
+        single,
+      );
       const n = Number(plan.inputs.inboundPort);
       expect(n).toBeGreaterThanOrEqual(20000);
       expect(n).toBeLessThanOrEqual(29999);

@@ -2,7 +2,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { relayEnabledRoot } from '../engine/test-helpers.js';
+import { relayEnabledRoot, withAllCapabilities } from '../engine/test-helpers.js';
 import { schemeForTopology } from '../plan/types.js';
 import { validatePlan } from '../plan/validate.js';
 import { listSchemes, loadScheme } from '../playbook/loader.js';
@@ -21,9 +21,11 @@ import {
   type WizardNode,
 } from './tree.js';
 
-const single = loadScheme('single-3xui');
+const realSingle = loadScheme('single-3xui');
+// 真实方案的剧本还没实现 cdn / hysteria2；测试用声明全部能力的拷贝覆盖这些分支
+const single = withAllCapabilities(realSingle);
 const reset = loadScheme('reset');
-const relay = loadScheme('relay-landing', relayEnabledRoot());
+const relay = withAllCapabilities(loadScheme('relay-landing', relayEnabledRoot()));
 
 function makeHosts(): { store: HostStore; records: HostRecord[] } {
   const store = new HostStore(mkdtempSync(join(tmpdir(), 'vp-wiz-')));
@@ -47,6 +49,25 @@ function ctxOf(over: Partial<WizardContext> = {}): WizardContext {
     existingPlanNames: [],
     ...over,
   };
+}
+
+/**
+ * 测试里的 runWizard：固定端口种子；同一个节点连续被重问太多次说明脚本化答案不被接受
+ * （例如答案用完或校验永远失败），直接抛错而不是死循环。
+ */
+function run(tree: WizardNode[], io: WizardIO, ctx: WizardContext, initial: Partial<Draft> = {}) {
+  let last = '';
+  let n = 0;
+  const guarded: WizardIO = {
+    ...io,
+    async ask(node, draft, c) {
+      n = node.id === last ? n + 1 : 0;
+      last = node.id;
+      if (n > 20) throw new Error(`节点 ${node.id} 被连续重问 ${n} 次，脚本化答案不被接受`);
+      return io.ask(node, draft, c);
+    },
+  };
+  return runWizard(tree, guarded, ctx, { portSeed: 12345, ...initial });
 }
 
 type Answer = { value: string | boolean } | { back: true };
@@ -105,7 +126,7 @@ describe('向导：枚举所有路径', () => {
     while (pending.length) {
       const prefix = pending.pop() as number[];
       const log: Array<{ node: string; n: number }> = [];
-      const plan = await runWizard(tree, replayIo(prefix, log), ctx);
+      const plan = await run(tree, replayIo(prefix, log), ctx);
       paths++;
       const scheme = byId.get(plan.scheme) as LoadedScheme;
       expect(validatePlan(plan, scheme, store)).toEqual([]);
@@ -147,7 +168,7 @@ describe('向导：枚举所有路径', () => {
 
   it('推荐路径：推荐安全配置、默认输入、默认计划名', async () => {
     const ctx = ctxOf();
-    const plan = await runWizard(buildTree(ctx), replayIo([], []), ctx);
+    const plan = await run(buildTree(ctx), replayIo([], []), ctx);
     expect(plan.name).toBe('h1-single-3xui');
     expect(plan.scheme).toBe('single-3xui');
     expect(plan.security).toEqual({
@@ -169,7 +190,8 @@ describe('向导：枚举所有路径', () => {
     expect(inbound).toBeGreaterThanOrEqual(20000);
     expect(inbound).toBeLessThanOrEqual(29999);
     expect(inbound).not.toBe(plan.security.sshPort);
-    expect([2053, 2083, 2087, 2096, 8443]).toContain(Number(plan.inputs.cdnPort));
+    // 没开 cdn：不分配 cdnPort
+    expect(plan.inputs.cdnPort).toBeUndefined();
   });
 
   it('推荐配置的 hint 显示实际端口；自定义的端口默认值是同一个端口，可改为 22', () => {
@@ -203,7 +225,7 @@ describe('向导：枚举所有路径', () => {
         return replayIo([], []).ask(node, draft, c);
       },
     };
-    const plan = await runWizard(buildTree(ctx), io, ctx);
+    const plan = await run(buildTree(ctx), io, ctx);
     expect(plan.security).toMatchObject({
       sshPort: 2222,
       disablePassword: false,
@@ -219,7 +241,7 @@ describe('向导：枚举所有路径', () => {
         return replayIo([], []).ask(node, draft, c);
       },
     };
-    const plan2 = await runWizard(buildTree(ctx), io2, ctx);
+    const plan2 = await run(buildTree(ctx), io2, ctx);
     expect(asked).not.toContain('security:sshPort');
     expect(asked).not.toContain('security:disablePassword');
     expect(plan2.security).toMatchObject({
@@ -238,7 +260,7 @@ describe('向导：枚举所有路径', () => {
       },
     };
     const ctx = ctxOf();
-    const plan = await runWizard(buildTree(ctx), io, ctx);
+    const plan = await run(buildTree(ctx), io, ctx);
     expect(asked).not.toContain('scheme');
     expect(plan.scheme).toBe('single-3xui');
   });
@@ -263,7 +285,7 @@ describe('向导：枚举所有路径', () => {
         return replayIo([], []).ask(node, draft, c);
       },
     };
-    const plan = await runWizard(buildTree(ctx), io, ctx);
+    const plan = await run(buildTree(ctx), io, ctx);
     expect(plan.inputs.realityTarget).toBe('example.org');
   });
 });
@@ -281,7 +303,7 @@ describe('向导：SSH 端口默认值', () => {
     const records = makeHosts().records.map((r) => ({ ...r, sshPort: 12345 }));
     const ctx = ctxOf({ hosts: records });
     expect(suggestSshPort(draftFor(), ctx)).toEqual({ port: 12345, random: false });
-    const plan = await runWizard(buildTree(ctx), replayIo([], []), ctx);
+    const plan = await run(buildTree(ctx), replayIo([], []), ctx);
     expect(plan.security.sshPort).toBe(12345);
   });
 
@@ -325,7 +347,7 @@ describe('向导：返回上一步', () => {
         return replayIo([], []).ask(node, draft, c);
       },
     };
-    const plan = await runWizard(buildTree(ctx), io, ctx);
+    const plan = await run(buildTree(ctx), io, ctx);
     expect(ports).toHaveLength(2);
     expect(new Set(ports).size).toBe(1);
     expect(plan.security.sshPort).toBe(ports[0]);
@@ -359,7 +381,7 @@ describe('向导：返回上一步', () => {
         return replayIo([], []).ask(node, draft, c);
       },
     };
-    const plan = await runWizard(buildTree(ctx), io, ctx);
+    const plan = await run(buildTree(ctx), io, ctx);
     expect(plan.security.disablePassword).toBe(true);
     // 退回后重新问了 disablePassword，并继续往下
     const idx = asked.indexOf('security:sshPort');
@@ -386,7 +408,7 @@ describe('向导：返回上一步', () => {
         return replayIo([], []).ask(node, draft, c);
       },
     };
-    const plan = await runWizard(buildTree(ctx), io2, ctx);
+    const plan = await run(buildTree(ctx), io2, ctx);
     expect(plan.security.disablePassword).toBe(true);
     expect(asked.filter((n) => n === 'securityMode')).toHaveLength(2);
     expect(asked).not.toContain('security:firewall');
@@ -408,7 +430,7 @@ describe('向导：拒绝不合法的回答', () => {
       },
       notify: (m) => notes.push(m),
     };
-    const plan = await runWizard(buildTree(ctx), io, ctx);
+    const plan = await run(buildTree(ctx), io, ctx);
     expect(notes).toHaveLength(1);
     expect(notes[0]).toContain('下一版提供');
     expect(plan.scheme).toBe('single-3xui');
@@ -425,7 +447,7 @@ describe('向导：拒绝不合法的回答', () => {
       },
       notify: (m) => notes.push(m),
     };
-    const plan = await runWizard(buildTree(ctx), io, ctx);
+    const plan = await run(buildTree(ctx), io, ctx);
     expect(plan.name).toBe('my-plan');
     expect(notes).toHaveLength(2);
   });
@@ -441,7 +463,7 @@ describe('向导：拒绝不合法的回答', () => {
       async ask(node, draft, c) {
         if (node.id === 'securityMode') return { value: 'custom' };
         if (node.id === 'security:sshPort') return { value: '12345' };
-        if (node.id === 'features:cdn:single') return { value: true };
+        if (node.id === 'features:cdn:single') return { value: 'true' };
         if (node.id === 'ports:custom') return { value: true };
         const list = answers[node.id];
         if (list) return { value: list.shift() as string };
@@ -449,7 +471,7 @@ describe('向导：拒绝不合法的回答', () => {
       },
       notify: (m) => notes.push(m),
     };
-    const plan = await runWizard(buildTree(ctx), io, ctx);
+    const plan = await run(buildTree(ctx), io, ctx);
     expect(plan.inputs.inboundPort).toBe('8443');
     expect(plan.inputs.cdnPort).toBe('2087');
     expect(plan.security.sshPort).toBe(12345);
@@ -474,7 +496,7 @@ describe('向导：拒绝不合法的回答', () => {
         return replayIo([], []).ask(node, draft, c);
       },
     };
-    const plan = await runWizard(buildTree(ctx), io, ctx);
+    const plan = await run(buildTree(ctx), io, ctx);
     expect(shown).toMatch(/^2\d{4}$/);
     expect(plan.inputs.inboundPort).toBe(shown);
   });
@@ -488,7 +510,7 @@ describe('向导：拒绝不合法的回答', () => {
         return replayIo([], []).ask(node, draft, c);
       },
     };
-    await runWizard(buildTree(ctx), io, ctx);
+    await run(buildTree(ctx), io, ctx);
     expect(asked.some((n) => n.startsWith('ports:'))).toBe(false);
     const domain = buildTree(ctx).find((n) => n.id === 'cdn:domain');
     expect(domain?.kind === 'text' && domain.validate?.('not a domain', newDraft(), ctx)).toBe(
@@ -515,7 +537,7 @@ describe('listSchemes 兼容', () => {
   it('reset 不出现在可选方案里', async () => {
     expect(listSchemes().some((s) => s.id === 'reset')).toBe(true);
     const ctx = ctxOf();
-    const plan = await runWizard(buildTree(ctx), replayIo([], []), ctx);
+    const plan = await run(buildTree(ctx), replayIo([], []), ctx);
     expect(plan.scheme).not.toBe('reset');
   });
 });
@@ -543,14 +565,14 @@ describe('向导：中转 + 落地', () => {
         return replayIo([], []).ask(node, draft, c);
       },
     };
-    const plan = await runWizard(buildTree(ctx), io, ctx);
+    const plan = await run(buildTree(ctx), io, ctx);
     return { plan, asked };
   }
 
   it('依次选中转机、落地机；问可选配置；cdn 开启后问域名', async () => {
     const { plan, asked } = await runRelay({
-      'features:relayOwnNode': true,
-      'features:cdn:relay': true,
+      'features:relayOwnNode': 'true',
+      'features:cdn:relay': 'true',
       'cdn:domain': 'Example.COM',
     });
     expect(plan.topology).toBe('relay');
@@ -625,6 +647,73 @@ describe('向导：中转 + 落地', () => {
     });
     expect(plan.security.sshPorts).toEqual({});
     expect(plan.security.sshPort).toBe(22);
+  });
+});
+
+describe('向导：方案没实现的可选配置', () => {
+  it('真实方案目前没有声明 cdn：选项“是”被禁用并提示下一版提供', () => {
+    const ctx = ctxOf({ schemes: [realSingle, reset] });
+    const node = buildTree(ctx).find((n) => n.id === 'features:cdn:single') as Extract<
+      WizardNode,
+      { kind: 'select' }
+    >;
+    const draft = { ...newDraft(), topology: 'single' as const, scheme: 'single-3xui' };
+    const opts = node.options(draft, ctx);
+    expect(opts.find((o) => o.value === 'true')?.disabled).toBe('下一版提供');
+    expect(opts.find((o) => o.value === 'false')?.disabled).toBeUndefined();
+  });
+
+  it('声明了 cdn 的方案：选项可选', () => {
+    const ctx = ctxOf();
+    const node = buildTree(ctx).find((n) => n.id === 'features:cdn:single') as Extract<
+      WizardNode,
+      { kind: 'select' }
+    >;
+    const draft = { ...newDraft(), topology: 'single' as const, scheme: 'single-3xui' };
+    expect(node.options(draft, ctx).every((o) => o.disabled === undefined)).toBe(true);
+  });
+});
+
+describe('向导：端口沿用上次部署', () => {
+  it('previousInputs 里的端口被沿用，不随机（含推荐路径）', async () => {
+    const ctx = ctxOf({
+      previousInputs: (hostId) => (hostId === 'h1' ? { inboundPort: '443' } : undefined),
+    });
+    const plan = await run(buildTree(ctx), replayIo([], []), ctx);
+    expect(plan.inputs.inboundPort).toBe('443');
+  });
+
+  it('自定义端口节点的默认值就是上次的端口', () => {
+    const ctx = ctxOf({ previousInputs: () => ({ inboundPort: '443' }) });
+    const node = buildTree(ctx).find((n) => n.id === 'ports:input:single-3xui:inboundPort');
+    const draft: Draft = {
+      ...newDraft(),
+      topology: 'single',
+      scheme: 'single-3xui',
+      hosts: { main: 'h1' },
+    };
+    expect(node?.kind === 'text' && node.initial?.(draft, ctx)).toBe('443');
+  });
+});
+
+describe('向导：自定义端口校验只比较已确定的值', () => {
+  it('不会因为后面端口的建议值而拒绝合法值（多种子都通过）', () => {
+    const ctx = ctxOf();
+    const node = buildTree(ctx).find((n) => n.id === 'ports:input:single-3xui:cdnPort');
+    for (let seed = 1; seed <= 200; seed++) {
+      const d: Draft = {
+        ...newDraft(),
+        topology: 'single',
+        scheme: 'single-3xui',
+        hosts: { main: 'h1' },
+        features: { cdn: true, relayOwnNode: false },
+        portSeed: seed,
+      };
+      // inboundPort 还没确定：cdnPort 填任何 CF 端口都合法
+      for (const v of ['2053', '2083', '2087', '2096', '8443']) {
+        expect(node?.kind === 'text' && node.validate?.(v, d, ctx)).toBeFalsy();
+      }
+    }
   });
 });
 

@@ -23,7 +23,15 @@ export interface Entry {
   label: string;
 }
 
-export function entriesFor(plan: Pick<Plan, 'topology' | 'features' | 'hosts'>): Entry[] {
+export function entriesFor(
+  plan: Pick<Plan, 'topology' | 'features' | 'hosts'>,
+  /** 方案声明支持的协议（scheme.capabilities.protocols）；不传表示不过滤 */
+  protocols?: readonly Entry['protocol'][],
+): Entry[] {
+  return allEntries(plan).filter((e) => !protocols || protocols.includes(e.protocol));
+}
+
+function allEntries(plan: Pick<Plan, 'topology' | 'features' | 'hosts'>): Entry[] {
   const out: Entry[] = [];
   if (plan.topology === 'relay') {
     out.push(
@@ -133,6 +141,7 @@ export interface RolePorts {
 export function openPorts(
   plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'security'>,
   inputs: Record<string, string>,
+  protocols?: readonly Entry['protocol'][],
 ): Record<string, RolePorts> {
   const out: Record<string, { tcp: Set<number>; udp: Set<number>; cf: Set<number> }> = {};
   for (const role of Object.keys(plan.hosts)) {
@@ -150,7 +159,7 @@ export function openPorts(
     set[transport].add(p);
     if (cf) set.cf.add(p);
   };
-  for (const e of entriesFor(plan)) {
+  for (const e of entriesFor(plan, protocols)) {
     const cdn = e.connectRole === 'cdn';
     // 出口机上实际监听的端口
     add(e.exitRole, e.transport, port(e.serverPortInput ?? e.portInput), cdn);
