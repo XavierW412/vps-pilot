@@ -4,6 +4,7 @@ import {
   allocateDeployPorts,
   failureSummary,
   parseSshPort,
+  recoverySummaryLines,
   resolveSecurity,
   securityArgs,
   securityFromOptions,
@@ -244,5 +245,19 @@ describe('sshLoginNotice：多主机端口', () => {
       { id: 'h2', auth: 'vault-key', sshPort: 3333 },
     );
     expect(n).toContain('3333');
+  });
+});
+
+describe('recoverySummaryLines', () => {
+  it('没有排错时为空，有排错时每个角色一行', () => {
+    expect(recoverySummaryLines(undefined)).toEqual([]);
+    const lines = recoverySummaryLines([
+      { role: 'relay', step: 'a/b', errorCode: 'E_X', verdict: 'fixed', summary: '原因' },
+      { role: 'landing', step: 'a/b', errorCode: 'E_X', verdict: 'needs_user', summary: '' },
+    ]);
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toContain('[relay]');
+    expect(lines[1]).toContain('已修复');
+    expect(lines[2]).toContain('需要用户处理');
   });
 });

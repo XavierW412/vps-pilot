@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import * as p from '@clack/prompts';
-import { APP_NAME, HostKeyMismatchError } from '@vps-pilot/core';
+import { APP_NAME, APP_VERSION, HostKeyMismatchError } from '@vps-pilot/core';
 import { Command } from 'commander';
 import pc from 'picocolors';
 import { deployInteractive, printOutputs, registerDeployCommands } from './commands/deploy.js';
 import { registerExecCommand } from './commands/exec.js';
 import { addHostInteractive, registerHostCommands } from './commands/host.js';
-import { registerIncidentCommands } from './commands/incidents.js';
+import { registerIncidentCommands, registerTelemetryCommands } from './commands/incidents.js';
 import { newInteractive, registerPlanCommands } from './commands/plan.js';
 import { addProviderInteractive, registerProviderCommands } from './commands/provider.js';
 import { openTunnel, registerTunnelCommand } from './commands/tunnel.js';
@@ -86,7 +86,7 @@ async function mainMenu(): Promise<void> {
 const program = new Command()
   .name(APP_NAME)
   .description('选择方案，自动在 VPS 上完成代理节点搭建；失败时由 agent 排错')
-  .version('0.1.0')
+  .version(APP_VERSION)
   .enablePositionalOptions()
   .action(mainMenu);
 
@@ -96,6 +96,7 @@ registerHostCommands(program, getEnv);
 registerProviderCommands(program, getEnv);
 registerTunnelCommand(program, getEnv);
 registerIncidentCommands(program, getEnv);
+registerTelemetryCommands(program, getEnv);
 registerExecCommand(program, getEnv);
 
 program.parseAsync(process.argv).catch((err: unknown) => {

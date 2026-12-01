@@ -1,13 +1,15 @@
 export { PiRuntime, testProvider } from './agent/pi-runtime.js';
 export type { AgentEvent, AgentRuntime } from './agent/runtime.js';
 export { checkCommand } from './agent/safety.js';
-export { APP_NAME, dataDir, knowledgeDir, playbooksDir } from './app.js';
+export { APP_NAME, APP_VERSION, dataDir, knowledgeDir, playbooksDir } from './app.js';
 export type { RunContext } from './engine/context.js';
 export {
   type DeployOptions,
   type DeployResult,
   ensureSchemeSecrets,
   Orchestrator,
+  type RecoveryEntry,
+  type RecoveryVerdict,
   type RunOptions,
   type RunResult,
   resolveInputs,
@@ -15,6 +17,17 @@ export {
 export { SilentUi, type Ui } from './engine/ui.js';
 export * from './export/reality.js';
 export { type Incident, IncidentBook } from './incidents/book.js';
+export {
+  type BundleOptions,
+  buildIncidentBundle,
+  collectPlaybookVersions,
+  type IncidentBundle,
+  loadOrCreateInstallId,
+  previewBundle,
+  rescrub,
+  writeBundleFile,
+} from './incidents/export.js';
+export { type TelemetrySettings, TelemetryStore } from './incidents/telemetry.js';
 export {
   type Conflict,
   type ConflictOptions,

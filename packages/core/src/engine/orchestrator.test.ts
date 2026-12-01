@@ -410,6 +410,49 @@ describe('两角色并行', () => {
     expect(calls).toBe(1);
   });
 
+  it('两角色同一步骤同一错误码同时失败：agent 串行，后一个拿到前一个记录的错题', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const prompts: string[] = [];
+    let hh: Awaited<ReturnType<typeof harness>> | undefined;
+    const runtime: AgentRuntime = {
+      name: 'fake',
+      async run(opts) {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        prompts.push(opts.userPrompt);
+        await sleep(40);
+        // 第一个排错者“修好”环境：后续重跑都通过
+        if (hh) {
+          hh.net.rules['h-relay/tmod/probe/probe'] = {};
+          hh.net.rules['h-landing/tmod/probe/probe'] = {};
+        }
+        const tool = (n: string) => opts.tools.find((t) => t.name === n);
+        await tool('rerun_step')?.execute({});
+        await tool('record_incident')?.execute({
+          root_cause: 'ROOT-CAUSE-XYZ',
+          fix_commands: ['echo fixed-it'],
+        });
+        await sleep(20);
+        active--;
+        return { stopReason: 'terminated', turns: 1 };
+      },
+    };
+    const h = await harness(async () => runtime);
+    hh = h;
+    h.net.rules['h-landing/duo/expose'] = { out: ['::fact::public_ipv4=1.2.3.4', '::result::ok'] };
+    h.net.rules['h-relay/tmod/probe/probe'] = FAIL;
+    h.net.rules['h-landing/tmod/probe/probe'] = FAIL;
+    const res = await h.orch.run(duoPlan());
+    expect(maxActive).toBe(1);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).not.toContain('ROOT-CAUSE-XYZ');
+    expect(prompts[1]).toContain('ROOT-CAUSE-XYZ');
+    expect(prompts[1]).toContain('echo fixed-it');
+    expect(res.recoveries?.map((r) => r.verdict)).toEqual(['fixed', 'fixed']);
+    expect(res.recoveries?.map((r) => r.role).sort()).toEqual(['landing', 'relay']);
+  });
+
   it('resume：第二次只跑失败的角色，已成功的步骤跳过', async () => {
     const h = await harness();
     h.net.rules['h-landing/duo/expose'] = { out: ['::fact::public_ipv4=1.2.3.4', '::result::ok'] };

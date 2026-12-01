@@ -85,8 +85,31 @@ export interface RunResult {
   /** 失败是剧本缺陷（需要修剧本，而不是在服务器上处理） */
   playbookBug?: boolean;
   aborted?: boolean;
+  /** 本次运行中每个角色的排错结果（没有启动过 agent 时为空） */
+  recoveries?: RecoveryEntry[];
   outputsDir: string;
   logFile?: string;
+}
+
+/** 排错结果：fixed 已修复 / failed 未能修复 / playbook_bug 判定为剧本缺陷 / needs_user 需要用户处理 */
+export type RecoveryVerdict = 'fixed' | 'failed' | 'playbook_bug' | 'needs_user';
+
+export interface RecoveryEntry {
+  role: string;
+  step: string;
+  errorCode: string;
+  verdict: RecoveryVerdict;
+  summary: string;
+}
+
+export function recoveryVerdict(res: {
+  fixed: boolean;
+  category?: 'environment' | 'playbook_bug' | 'needs_user' | 'unknown';
+}): RecoveryVerdict {
+  if (res.fixed) return 'fixed';
+  if (res.category === 'playbook_bug') return 'playbook_bug';
+  if (res.category === 'needs_user') return 'needs_user';
+  return 'failed';
 }
 
 export type DeployResult = RunResult;
@@ -631,7 +654,14 @@ export class Orchestrator {
       recorder.event({ type: 'run_end', ok: res.ok, message: res.message });
       recorder.text(`# end ok=${res.ok} ${res.message ?? ''}`);
       deployments.save(state);
-      return { ...res, state, outputsDir, logFile: recorder.paths.log };
+      const recoveries = this.takeRecoveries(runId);
+      return {
+        ...res,
+        ...(recoveries.length ? { recoveries } : {}),
+        state,
+        outputsDir,
+        logFile: recorder.paths.log,
+      };
     };
 
     const selected = (e: Entry): boolean => {
@@ -1117,7 +1147,47 @@ export class Orchestrator {
     return this.recordIncident(ctx, step, failure);
   }
 
-  private async tryRecover(
+  /** 每次运行一把 agent 互斥锁 + 排错结果表（多角色同时失败时排错串行，后一个能复用前一个的错题） */
+  private readonly agentLocks = new Map<string, Promise<unknown>>();
+  private readonly recoveryLog = new Map<string, RecoveryEntry[]>();
+
+  private takeRecoveries(runId: string): RecoveryEntry[] {
+    const list = this.recoveryLog.get(runId) ?? [];
+    this.recoveryLog.delete(runId);
+    this.agentLocks.delete(runId);
+    return list;
+  }
+
+  private tryRecover(
+    ctx: RunContext,
+    step: ResolvedStep,
+    failure: StepOutcome,
+    incidentId: string | undefined,
+  ) {
+    const prev = this.agentLocks.get(ctx.runId) ?? Promise.resolve();
+    const run = prev.then(async () => {
+      const res = await this.tryRecoverLocked(ctx, step, failure, incidentId);
+      if (res) {
+        const list = this.recoveryLog.get(ctx.runId) ?? [];
+        list.push({
+          role: ctx.role,
+          step: step.key,
+          errorCode: failure.error?.code ?? 'E_UNKNOWN',
+          verdict: recoveryVerdict(res),
+          summary: scrubForIncident(res.rootCause ?? res.summary, ctx.redactor),
+        });
+        this.recoveryLog.set(ctx.runId, list);
+      }
+      return res;
+    });
+    this.agentLocks.set(
+      ctx.runId,
+      run.catch(() => undefined),
+    );
+    return run;
+  }
+
+  private async tryRecoverLocked(
     ctx: RunContext,
     step: ResolvedStep,
     failure: StepOutcome,
