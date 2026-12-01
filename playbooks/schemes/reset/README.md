@@ -25,6 +25,7 @@ vps-pilot reset <主机>
 3. 关闭并删除 `/swapfile-vps-pilot`，从 `/etc/fstab` 去掉；
 4. 删除本工具写入的配置：`/etc/sysctl.d/90-vps-pilot-*`、needrestart、journald、fail2ban 的配置文件，
    以及基线里没有的 `/etc/apt/apt.conf.d/20auto-upgrades`；
+   4b. 撤销出口指纹（[common/exit-fingerprint](../../common/exit-fingerprint/README.md)）：停止并禁用 `vps-pilot-exit-fingerprint` 服务、删除 nftables 表 `inet vps_pilot_exit`、删除规则文件和服务文件，并执行 `sysctl -w net.ipv4.tcp_timestamps=1`；
 5. 删除 sshd-harden 写入的 `/etc/ssh/sshd_config.d/01-vps-pilot.conf` 并重载 sshd，**恢复密码登录**；
 6. 重新加载 sysctl、journald、fail2ban；
 7. 恢复基线时区；

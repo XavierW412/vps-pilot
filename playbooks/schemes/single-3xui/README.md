@@ -30,7 +30,7 @@ SSH 与防火墙相关的选项由部署计划的 `security` 提供（模板 `${
 | `security.sshPortChanged`  | `common/ssh-port`（新端口 `security.sshPort`；需要你去云厂商安全组放行新端口）              | 默认随机 10000–19999（已改过端口的主机沿用；可指定，含 22；手写计划省略时为 22） |
 | `security.firewall`        | `common/firewall`（ufw，带自动回滚）；测试中发现会断开已建立的 SSH 连接，原因查明前默认关闭 | 关闭                                                                             |
 
-执行顺序：fail2ban → ssh-key → sshd-harden → ssh-port，之后才安装 3x-ui，防火墙（若开启）放行的 SSH 端口是改后的端口。
+执行顺序：fail2ban → exit-fingerprint → ssh-key → sshd-harden → ssh-port，之后才安装 3x-ui，防火墙（若开启）放行的 SSH 端口是改后的端口。
 原来的输入 `enableFirewall` 已删除（方案 0.3.0），改由 `security.firewall` 控制。
 
 ## 工具自动生成的（保存在本地加密库，不会发给大模型）
@@ -48,23 +48,25 @@ SSH 与防火墙相关的选项由部署计划的 `security` 提供（模板 `${
 
 ## 完整流程
 
-| #     | 步骤               | 在哪执行   | 做什么                                                                                                                      |
-| ----- | ------------------ | ---------- | --------------------------------------------------------------------------------------------------------------------------- |
-| 1–2   | common/probe       | VPS        | 探测系统、网络（[说明](../../common/probe/README.md)）                                                                      |
-| 3     | common/baseline    | VPS        | 记录系统原始状态（[说明](../../common/baseline/README.md)）                                                                 |
-| 4–12  | common/init        | VPS + 本机 | 软件源、系统升级、必要时重启、基础工具、时区、时间同步、swap、日志上限、自动安全更新（[说明](../../common/init/README.md)） |
-| 13    | common/optimize    | VPS        | BBR（[说明](../../common/optimize/README.md)）                                                                              |
-| 14    | common/security    | VPS        | fail2ban，`security.fail2ban` 为真时（[说明](../../common/security/README.md)）                                             |
-| 15–17 | common/ssh-key     | VPS + 本机 | 生成并安装公钥、切换为密钥登录，`security.sshKeyLogin` 为真时（[说明](../../common/ssh-key/README.md)）                     |
-| 18–20 | common/sshd-harden | VPS + 本机 | 关闭密码登录（带自动回滚），`security.disablePassword` 为真时（[说明](../../common/sshd-harden/README.md)）                 |
-| 21–25 | common/ssh-port    | VPS + 本机 | 修改 SSH 端口（带自动回滚），`security.sshPortChanged` 为真时（[说明](../../common/ssh-port/README.md)）                    |
-| 26    | install-3xui       | VPS        | 安装 3x-ui                                                                                                                  |
-| 27    | panel-lockdown     | VPS        | 面板只监听 127.0.0.1                                                                                                        |
-| 28    | reality-target     | VPS        | 检测伪装目标                                                                                                                |
-| 29    | add-inbound        | VPS        | 创建入站                                                                                                                    |
-| 30–32 | common/firewall    | VPS + 本机 | `security.firewall` 为真时（[说明](../../common/firewall/README.md)）                                                       |
-| 33    | client-probe       | 本机       | 从你的电脑验证节点                                                                                                          |
-| 34    | export             | 本机       | 生成客户端配置                                                                                                              |
+| #     | 步骤                    | 在哪执行   | 做什么                                                                                                                      |
+| ----- | ----------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------- |
+| 1–2   | common/probe            | VPS        | 探测系统、网络（[说明](../../common/probe/README.md)）                                                                      |
+| 3     | common/baseline         | VPS        | 记录系统原始状态（[说明](../../common/baseline/README.md)）                                                                 |
+| 4–12  | common/init             | VPS + 本机 | 软件源、系统升级、必要时重启、基础工具、时区、时间同步、swap、日志上限、自动安全更新（[说明](../../common/init/README.md)） |
+| 13    | common/optimize         | VPS        | BBR（[说明](../../common/optimize/README.md)）                                                                              |
+| 14    | common/security         | VPS        | fail2ban，`security.fail2ban` 为真时（[说明](../../common/security/README.md)）                                             |
+| 15    | common/exit-fingerprint | VPS        | 出口 TTL 128、关闭 TCP 时间戳（[说明](../../common/exit-fingerprint/README.md)）                                            |
+| 16–18 | common/ssh-key          | VPS + 本机 | 生成并安装公钥、切换为密钥登录，`security.sshKeyLogin` 为真时（[说明](../../common/ssh-key/README.md)）                     |
+| 19–21 | common/sshd-harden      | VPS + 本机 | 关闭密码登录（带自动回滚），`security.disablePassword` 为真时（[说明](../../common/sshd-harden/README.md)）                 |
+| 22–26 | common/ssh-port         | VPS + 本机 | 修改 SSH 端口（带自动回滚），`security.sshPortChanged` 为真时（[说明](../../common/ssh-port/README.md)）                    |
+| 27    | install-3xui            | VPS        | 安装 3x-ui                                                                                                                  |
+| 28    | panel-lockdown          | VPS        | 面板只监听 127.0.0.1                                                                                                        |
+| 29    | reality-target          | VPS        | 检测伪装目标                                                                                                                |
+| 30    | add-inbound             | VPS        | 创建入站                                                                                                                    |
+| 31    | xray-hardening          | VPS        | 加固 xray 出站（屏蔽 BT / 邮件端口、仅 IPv4）                                                                               |
+| 32–34 | common/firewall         | VPS + 本机 | `security.firewall` 为真时（[说明](../../common/firewall/README.md)）                                                       |
+| 35    | client-probe            | 本机       | 从你的电脑验证节点                                                                                                          |
+| 36    | export                  | 本机       | 生成客户端配置                                                                                                              |
 
 序号按全部模块都启用时计算；未启用的模块整段跳过。
 
@@ -139,6 +141,32 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 嗅探   开启（http / tls / quic / fakedns）
 ```
 
+### xray-hardening：安全出站
+
+出口机的流量会被滥用（BT 下载、发垃圾邮件、扫描内网），这些会给 VPS 带来滥用投诉甚至封机。本步骤通过面板 API 修改 xray 配置模板（不直接改数据库）：
+
+- 读取：`POST /panel/api/xray/`（返回的 `obj` 是 JSON 字符串，要解析两次，取 `xraySetting`）；打补丁后写回：`POST /panel/api/xray/update`（表单字段 `xraySetting`，面板校验并自动重启 xray）。鉴权与 add-inbound 相同（专用 Token）。步骤脚本不能互相 source，所以 token / API 的最小实现各保留一份。
+- 补丁内容（保留模板里其他内容，重复执行结果相同）：
+
+| 项                                | 做什么                                                                                                                       | 为什么                                                           |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `log`                             | `loglevel=warning`、`access=none`                                                                                            | 不记录访问日志（隐私，也省磁盘）                                 |
+| 路由 `geoip:private` → blocked    | 缺则加（`ruleTag: vps-pilot-private`）；模板里已有等价规则就不重复加                                                         | 防止通过节点访问 VPS 所在内网 / 本机回环                         |
+| 路由 bittorrent → blocked         | 缺则加（`ruleTag: vps-pilot-bittorrent`）；依赖入站嗅探（本方案已开）                                                        | BT 流量是滥用投诉的主要来源                                      |
+| 路由 tcp 25 / 465 / 587 → blocked | `ruleTag: vps-pilot-smtp`                                                                                                    | 防止被用来发垃圾邮件                                             |
+| `direct` 出站（freedom）          | `streamSettings.sockopt.domainStrategy=UseIPv4`；`settings.finalRules` 追加 25 / 465 / 587 的 block（保留原有 private 规则） | 出站只用 IPv4，避免 v4 / v6 出口不一致；屏蔽邮件端口的第二道保险 |
+| `direct.sendThrough`              | 设为本机默认网卡上的 IPv4（事实 `local_ipv4`；没有就不设置并警告）。不用公网地址：NAT 机上公网地址不在网卡上，绑定会失败     | 多地址网卡上固定出口地址                                         |
+| `blocked` 出站（blackhole）       | 不存在则添加                                                                                                                 | 路由规则的去向                                                   |
+
+- **check**：模板里以上各项都满足，`/usr/local/x-ui/bin/config.json`（实际生效的配置）里有 25 端口的 block 和 `UseIPv4`，xray 在入站端口监听。
+- **apply**：读模板 → jq 打补丁 → 写回（面板里原有的出站测试地址保留）。模板里没有 tag 为 `direct` 的 freedom 出站时不擅自添加，直接失败。
+- **verify**：重新读取模板确认各项存在；等待面板重启 xray（最多 90 秒）并确认 `config.json` 已更新；xray 仍在节点端口监听。
+- **错误码**：`E_XUI_API_TOKEN`、`E_XUI_API`、`E_XRAY_TEMPLATE`（模板读不出来或结构不符合预期）、`E_XRAY_HARDENING_MISSING`（verify 发现缺项，消息里列出缺什么）、`E_XRAY_NOT_LISTENING`
+- **输出的事实**：`xray_hardened`、`xray_send_through`
+
+怎么看：面板「Xray 设置」里的完整配置（模板）；或在 VPS 上 `jq '.routing.rules, .outbounds' /usr/local/x-ui/bin/config.json`。
+这些规则只在 3x-ui 里，随 3x-ui 卸载一起消失；在面板里手动改模板后重新部署，本步骤会再次补齐缺项。
+
 ### client-probe：从你的电脑验证（本地）
 
 1. **TCP 连接** `<VPS 地址>:<入站端口>`（8 秒超时）
@@ -173,20 +201,22 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 
 ## VPS 上会留下什么
 
-| 位置                                                            | 内容                                                                            |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `/usr/local/x-ui/`、`/etc/x-ui/`                                | 3x-ui 程序和数据库                                                              |
-| `/var/backups/vps-pilot/baseline/`                              | 基线记录（reset 用，不会被 reset 删除）                                         |
-| `/var/lib/vps-pilot/`                                           | 标记文件（apt 刷新时间、安装标记）                                              |
-| `/etc/sysctl.d/90-vps-pilot-net.conf`、`90-vps-pilot-swap.conf` | BBR、swappiness                                                                 |
-| `/etc/needrestart/conf.d/90-vps-pilot.conf`                     | 关闭 needrestart 弹窗                                                           |
-| `/etc/systemd/journald.conf.d/90-vps-pilot.conf`                | 日志上限                                                                        |
-| `/etc/fail2ban/jail.d/90-vps-pilot-sshd.local`                  | fail2ban sshd                                                                   |
-| `/etc/ssh/sshd_config.d/01-vps-pilot.conf`                      | 关闭密码登录（reset 会删除）                                                    |
-| `~/.ssh/authorized_keys`                                        | vps-pilot 公钥一行（reset 保留）                                                |
-| `/etc/ssh/sshd_config.d/00-vps-pilot-port.conf` 等              | 修改过的 SSH 端口（reset 保留，见 [ssh-port](../../common/ssh-port/README.md)） |
-| `/etc/apt/apt.conf.d/20auto-upgrades`                           | 自动安全更新                                                                    |
-| `/swapfile-vps-pilot`                                           | swap（需要时）                                                                  |
-| ufw 规则                                                        | 仅开启防火墙时                                                                  |
+| 位置                                                                                            | 内容                                                                            |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `/usr/local/x-ui/`、`/etc/x-ui/`                                                                | 3x-ui 程序和数据库                                                              |
+| `/var/backups/vps-pilot/baseline/`                                                              | 基线记录（reset 用，不会被 reset 删除）                                         |
+| `/var/lib/vps-pilot/`                                                                           | 标记文件（apt 刷新时间、安装标记）                                              |
+| `/etc/sysctl.d/90-vps-pilot-net.conf`、`90-vps-pilot-swap.conf`                                 | BBR、swappiness                                                                 |
+| `/etc/sysctl.d/90-vps-pilot-exit.conf`                                                          | 关闭 TCP 时间戳（reset 会删除并恢复）                                           |
+| `/etc/vps-pilot/exit-fingerprint.nft`、`/etc/systemd/system/vps-pilot-exit-fingerprint.service` | 出口 TTL 128 的 nftables 规则和开机加载服务（reset 会删除）                     |
+| `/etc/needrestart/conf.d/90-vps-pilot.conf`                                                     | 关闭 needrestart 弹窗                                                           |
+| `/etc/systemd/journald.conf.d/90-vps-pilot.conf`                                                | 日志上限                                                                        |
+| `/etc/fail2ban/jail.d/90-vps-pilot-sshd.local`                                                  | fail2ban sshd                                                                   |
+| `/etc/ssh/sshd_config.d/01-vps-pilot.conf`                                                      | 关闭密码登录（reset 会删除）                                                    |
+| `~/.ssh/authorized_keys`                                                                        | vps-pilot 公钥一行（reset 保留）                                                |
+| `/etc/ssh/sshd_config.d/00-vps-pilot-port.conf` 等                                              | 修改过的 SSH 端口（reset 保留，见 [ssh-port](../../common/ssh-port/README.md)） |
+| `/etc/apt/apt.conf.d/20auto-upgrades`                                                           | 自动安全更新                                                                    |
+| `/swapfile-vps-pilot`                                                                           | swap（需要时）                                                                  |
+| ufw 规则                                                                                        | 仅开启防火墙时                                                                  |
 
 撤销这些改动：`vps-pilot reset <主机>`（见 [reset 方案](../reset/README.md)）。

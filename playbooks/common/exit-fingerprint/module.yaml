@@ -1,0 +1,11 @@
+id: common/exit-fingerprint
+version: 1.0.0
+title: 出口机指纹
+description: 让出口机自己发出的包 TTL / hop limit 为 128 并关闭 TCP 时间戳，减少“代理出口是 Linux”的特征。只用于出口机（落地机），不用于中转机。
+steps:
+  - id: apply
+    title: 设置出口 TTL 和 TCP 时间戳
+    script: apply.sh
+    risk: normal
+    timeoutSec: 300
+    estimateSec: 5

@@ -14,6 +14,10 @@ OUR_FILES=(
   /etc/needrestart/conf.d/90-vps-pilot.conf
   /etc/systemd/journald.conf.d/90-vps-pilot.conf
   /etc/fail2ban/jail.d/90-vps-pilot-sshd.local
+  # common/exit-fingerprint：sysctl、nft 规则文件、systemd 服务
+  /etc/sysctl.d/90-vps-pilot-exit.conf
+  /etc/vps-pilot/exit-fingerprint.nft
+  /etc/systemd/system/vps-pilot-exit-fingerprint.service
   # sshd-harden 的加固配置：删除后恢复密码登录。
   # 注意：不删公钥（authorized_keys）和 ssh-port 改过的端口（00-vps-pilot-port.conf、
   # ssh.socket drop-in、vps-pilot-sshd-port.local），否则 reset 后可能失联。
@@ -59,6 +63,21 @@ reset__uninstall_xui() {
   # 3x-ui 自带的 fail2ban jail 和过滤器
   rm -f /etc/fail2ban/jail.d/3x-ipl.conf /etc/fail2ban/filter.d/3x-ipl.conf /etc/fail2ban/action.d/3x-ipl.conf
   systemctl daemon-reload
+}
+
+# 撤销 common/exit-fingerprint：停止并禁用服务、删除表，TCP 时间戳恢复为内核默认（开启）。文件由 OUR_FILES 统一删除。
+reset__exit_fingerprint() {
+  local unit=vps-pilot-exit-fingerprint
+  if [[ -e "/etc/systemd/system/${unit}.service" ]]; then
+    vp_log "撤销出口指纹：停止服务、删除 nftables 表、恢复 TCP 时间戳"
+    systemctl disable --now "$unit" >/dev/null 2>&1 || true
+  fi
+  if vp_have nft; then
+    nft delete table inet vps_pilot_exit >/dev/null 2>&1 </dev/null || true
+  fi
+  if [[ -e /etc/sysctl.d/90-vps-pilot-exit.conf ]]; then
+    sysctl -w net.ipv4.tcp_timestamps=1 >/dev/null 2>&1 || true
+  fi
 }
 
 reset__swap() {
@@ -118,7 +137,7 @@ reset__firewall() {
 
 # 本工具可能安装的软件包。只卸载其中“基线里没有”的，避免误删系统升级带进来的依赖。
 OUR_PACKAGES=(curl ca-certificates openssl tar socat cron tzdata jq iproute2 procps
-  systemd-timesyncd unattended-upgrades fail2ban python3-systemd ufw)
+  systemd-timesyncd unattended-upgrades fail2ban python3-systemd ufw nftables)
 
 reset__purge_new_packages() {
   [[ "${IN_PURGE_PACKAGES:-true}" == "true" && -s "${BASELINE_DIR}/packages.txt" ]] || return 0
@@ -155,6 +174,7 @@ step_apply() {
   fi
   reset__firewall
   reset__swap
+  reset__exit_fingerprint
   if [[ -e /etc/fail2ban/jail.d/90-vps-pilot-sshd.local ]]; then
     had_f2b=1
   fi
@@ -162,6 +182,8 @@ step_apply() {
     had_harden=1
   fi
   rm -f "${OUR_FILES[@]}"
+  rmdir /etc/vps-pilot 2>/dev/null || true
+  systemctl daemon-reload >/dev/null 2>&1 || true
   if ((had_harden == 1)); then
     vp_log "已删除 SSH 加固配置，重载 sshd 以恢复密码登录"
     os_ssh_reload_config || vp_warn "sshd 重载失败，密码登录可能还没有恢复"
