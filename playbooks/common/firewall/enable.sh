@@ -37,6 +37,9 @@ step_apply() {
     # shellcheck disable=SC2046
     vp_schedule_rollback firewall "${WITH_ROLLBACK_SEC:-300}" $(fw_disable_cmd)
     fw_enable
+    # 标记：防火墙是本工具开启的（reset 据此决定是否清空 ufw 规则）
+    mkdir -p "$VP_STATE_DIR"
+    : >"${VP_STATE_DIR}/firewall-enabled-by-us"
   fi
 }
 

@@ -57,6 +57,20 @@ describe('detectConflicts', () => {
     expect(c[0]?.message).toContain('代理');
   });
 
+  it('代理进程名按前缀匹配（ss 里是截断的 comm，如 xray-linux-amd6）', () => {
+    const facts = { inv_tcp_ports: '443', inv_tcp_owners: '443:xray-linux-amd6' };
+    const c = detectConflicts(plan(), single, { main: facts });
+    expect(c.map((x) => x.code)).toEqual(['E_PORT_IN_USE']);
+    expect(c[0]?.message).toContain('已有的代理服务');
+    expect(
+      detectConflicts(plan(), single, { main: facts }, { deployedByUs: { main: true } }),
+    ).toEqual([]);
+    const arm = { inv_tcp_ports: '443', inv_tcp_owners: '443:xray-linux-arm6' };
+    expect(
+      detectConflicts(plan(), single, { main: arm }, { deployedByUs: { main: true } }),
+    ).toEqual([]);
+  });
+
   it('relay-landing：按角色检查各自的端口', () => {
     const p = plan({ scheme: 'relay-landing', hosts: { relay: 'h1', landing: 'h2' } });
     const c = detectConflicts(p, relay, {
@@ -133,7 +147,11 @@ describe('detectConflicts', () => {
   });
 
   it('W_UFW_ACTIVE：ufw 开启且不管理防火墙', () => {
-    expect(codes(plan(), { inv_ufw: 'active' })).toEqual(['W_UFW_ACTIVE']);
+    const c = detectConflicts(plan(), single, { main: { inv_ufw: 'active' } });
+    expect(c.map((x) => x.code)).toEqual(['W_UFW_ACTIVE']);
+    expect(c[0]?.message).toBe(
+      'ufw 已开启，本工具不会关闭它；会为节点端口和新的 SSH 端口添加放行规则',
+    );
     expect(codes(plan({ security: { firewall: true } }), { inv_ufw: 'active' })).toEqual([]);
     expect(codes(plan(), { inv_ufw: 'inactive' })).toEqual([]);
   });

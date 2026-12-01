@@ -60,8 +60,6 @@ export interface RunOptions {
   from?: string;
   only?: string;
   noAgent?: boolean;
-  /** 调用方已经预检（preflight + detectConflicts）并让用户确认过冲突 */
-  conflictsChecked?: boolean;
   signal?: AbortSignal;
 }
 
@@ -839,6 +837,8 @@ export class Orchestrator {
   /**
    * 预检（现状盘点）：只读地执行 common/probe 的步骤，返回每个角色的事实。
    * 不读写部署状态、不生成方案密钥、不记错题、不调用 agent；连接或步骤失败进入 failures。
+   * 副作用（不是零痕迹）：远端 runtime 会创建空目录 /var/lib/vps-pilot（VP_STATE_DIR）；
+   * 本地会在主机库里记录首次连接的主机指纹（rememberHostKey）。
    */
   async preflight(
     plan: Plan,

@@ -161,15 +161,16 @@ export async function makeHarness(opts: {
   }
   const net = new FakeNet(Object.fromEntries(Object.entries(opts.hosts).map(([id, a]) => [a, id])));
   const deployments = new DeploymentStore(dir);
+  const incidents = new IncidentBook(join(dir, 'incidents'));
   const orch = new Orchestrator({
     vault,
     hosts,
     deployments,
-    incidents: new IncidentBook(join(dir, 'incidents')),
+    incidents,
     ui,
     agent: opts.agent ?? (async () => null),
     connect: net.connect,
     playbooksRoot: opts.root,
   });
-  return { dir, root: opts.root, hosts, vault, net, ui, deployments, orch };
+  return { dir, root: opts.root, hosts, vault, net, ui, deployments, incidents, orch };
 }

@@ -11,7 +11,8 @@ xui__version() {
 }
 
 step_check() {
-  [[ -x "$XUI_BIN" ]] && [[ "$(xui__version)" == "${WITH_VERSION#v}" ]] &&
+  # 必须有本工具的安装标记：外来的同版本 3x-ui 要走到 apply 里的 E_XUI_FOREIGN 检查
+  [[ -f "$XUI_MARK" ]] && [[ -x "$XUI_BIN" ]] && [[ "$(xui__version)" == "${WITH_VERSION#v}" ]] &&
     systemctl is-active --quiet x-ui
 }
 

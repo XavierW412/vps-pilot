@@ -32,7 +32,7 @@ ssh-recheck  在你本机新开一条 SSH 连接
   1. 安装 ufw；
   2. 放行 SSH 端口（事实 `ssh_port`：来自 probe；如果前面执行过 common/ssh-port，则是改后的新端口）和 `openTcpPorts`；
   3. 如果 ufw 还没开启：用 `systemd-run` 安排一个定时任务 `vps-pilot-rollback-firewall`，`rollbackSec` 秒后执行 `ufw --force disable`；
-  4. 默认拒绝入站、允许出站，开启 ufw。
+  4. 默认拒绝入站、允许出站，开启 ufw，并写下标记文件 `/var/lib/vps-pilot/firewall-enabled-by-us`（reset 据此判断防火墙是不是本工具开的）。
 - **verify**：ufw 已开启，每个端口都已放行。
 - **输出的事实**：`firewall`、`rollback_unit_firewall`
 - **错误码**：`E_FW_BAD_PORT`、`E_FW_NOT_ACTIVE`、`E_FW_RULE_MISSING`

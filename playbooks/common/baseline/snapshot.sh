@@ -18,9 +18,10 @@ BASELINE_EXTRA_PATHS=(
 baseline__write_inventory() {
   local out="$1" name
   : >"$out"
-  while IFS= read -r name; do
+  # 不用 compgen | sort：没有 FACT_INV_* 时 compgen 返回 1，在 set -E 下会触发 ERR trap
+  for name in ${!FACT_INV_@}; do
     printf '%s=%s\n' "$name" "${!name}" >>"$out"
-  done < <(compgen -A variable FACT_INV_ | sort)
+  done
 }
 
 # 额外备份到 existing/，用 cp -a --parents 保持目录结构和权限

@@ -73,7 +73,7 @@ SSH 与防火墙相关的选项由部署计划的 `security` 提供（模板 `${
 
 版本固定为 `versions.lock.yaml` 里的 **v3.12.0**。
 
-- **check**：`/usr/local/x-ui/x-ui` 存在、版本一致、`x-ui` 服务在运行。
+- **check**：本工具的安装标记 `/var/lib/vps-pilot/xui-installed` 存在、`/usr/local/x-ui/x-ui` 存在、版本一致、`x-ui` 服务在运行（没有标记的外来 3x-ui 一定走到 apply，由 `E_XUI_FOREIGN` 拦下）。
 - **apply**：
   1. 已经有 3x-ui 但不是本工具装的（没有标记文件）→ 失败，要求重装系统；
   2. 面板端口被占用 → 失败；
@@ -117,12 +117,14 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 
 - 获取面板 API Token：`x-ui setting -getApiToken -tokenName vps-pilot`。这是一个名为 vps-pilot 的专用 Token，每次获取都会轮换，不影响你自己在面板里创建的 Token。
 - 面板 API 地址：`http://127.0.0.1:<面板端口>/<路径>/panel/api/inbounds/...`，请求头带 `Authorization: Bearer <token>`。
-- **check**：已存在 tag 为 `vps-pilot-<端口>` 的入站，已启用，并且 xray 正在该端口监听。
+- **check**：已存在 tag 为 `vps-pilot-<端口>` 的入站，已启用，xray 正在该端口监听；并且 ufw 若已开启，节点端口已放行。
 - **apply**：
   1. 端口被面板里的其他入站或其他程序占用 → `E_PORT_IN_USE`；
   2. 之前创建过同 tag 的入站（断点续跑）→ 先删除再重建，保证和本地保存的密钥一致；
-  3. `POST /inbounds/add`，返回 `success` 不为 true → `E_XUI_ADD_INBOUND`。
+  3. `POST /inbounds/add`，返回 `success` 不为 true → `E_XUI_ADD_INBOUND`；
+  4. ufw 已开启时（即使 `security.firewall` 为假，例如现状模式下原本就开着）通过适配层放行节点端口，并把端口记到 `/var/lib/vps-pilot/fw-inbound-port`（原来就有的规则不记录；reset 据此撤销）。
 - **verify**：入站存在且已启用；面板在后台重启 xray，最多等 90 秒直到 xray 在入站端口监听。
+- **错误码**：`E_PORT_IN_USE`、`E_XUI_API_TOKEN`、`E_XUI_API`、`E_XUI_ADD_INBOUND`、`E_XUI_INBOUND_MISSING`、`E_XUI_INBOUND_DISABLED`、`E_XRAY_NOT_LISTENING`、`E_FW_RULE_MISSING`（ufw 已开启但节点端口没放行）
 - **输出的事实**：`inbound_id`、`inbound_tag`
 - **错误码**：`E_XUI_API_TOKEN`、`E_XUI_API`、`E_PORT_IN_USE`、`E_XUI_ADD_INBOUND`、`E_XUI_INBOUND_MISSING`、`E_XUI_INBOUND_DISABLED`、`E_XRAY_NOT_LISTENING`
 

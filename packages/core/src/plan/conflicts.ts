@@ -20,7 +20,10 @@ const SCHEME_PORTS: Record<string, Array<{ role: string; input: string }>> = {
   ],
 };
 
-const PROXY_OWNERS = new Set(['xray', 'x-ui', 'sing-box']);
+/** ss 里的进程名是内核截断的 comm（例如 3x-ui 的 xray 显示为 xray-linux-amd6），所以按前缀匹配 */
+const PROXY_OWNER_RE = /^(xray|x-ui|sing-box)/;
+const isProxyOwner = (owner: string | undefined): boolean =>
+  owner !== undefined && PROXY_OWNER_RE.test(owner);
 
 function parseOwners(raw: string | undefined): Map<string, string> {
   const m = new Map<string, string>();
@@ -78,9 +81,9 @@ export function detectConflicts(
       const port = inputs[input];
       if (!port || !ports.has(port)) continue;
       const owner = owners.get(port);
-      if (ours && owner && PROXY_OWNERS.has(owner)) continue;
+      if (ours && isProxyOwner(owner)) continue;
       const who = owner && owner !== '?' ? `（占用者：${owner}）` : '';
-      const proxy = owner && PROXY_OWNERS.has(owner) ? '，它看起来是已有的代理服务' : '';
+      const proxy = isProxyOwner(owner) ? '，它看起来是已有的代理服务' : '';
       add({
         severity: 'error',
         code: 'E_PORT_IN_USE',
@@ -140,7 +143,7 @@ export function detectConflicts(
       add({
         severity: 'warn',
         code: 'W_UFW_ACTIVE',
-        message: 'ufw 防火墙已经开启。本工具不会关闭它，会为节点端口和 SSH 新端口添加放行规则',
+        message: 'ufw 已开启，本工具不会关闭它；会为节点端口和新的 SSH 端口添加放行规则',
       });
     }
 

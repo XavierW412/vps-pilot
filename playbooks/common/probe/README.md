@@ -45,16 +45,16 @@
 只读，不写任何文件、不启动或停止服务。不加载系统适配层，只用 `ss`、`systemctl`、`ufw`、`nft` 等；命令不存在时降级为空值 / 0。
 没有 check：每次都重新采集；verify 确认取值合法（`inv_ufw` 为三选一，其余开关为 0/1）。
 
-| 事实             | 取值                               | 说明                                                                                 |
-| ---------------- | ---------------------------------- | ------------------------------------------------------------------------------------ |
-| `inv_tcp_ports`  | 逗号分隔、升序去重，如 `22,80,443` | 非回环地址上监听的 TCP 端口（排除 127.0.0.0/8 与 ::1）                               |
-| `inv_tcp_owners` | `端口:进程名` 逗号连接             | `ss -ltnpH` 取得，拿不到写 `?`；socket 激活的 sshd 进程名可能是 systemd              |
-| `inv_3xui`       | `1` / `0`                          | 存在 x-ui 服务单元或 `/usr/local/x-ui`                                               |
-| `inv_xray`       | `1` / `0`                          | 存在独立的 xray：xray 服务单元，或 PATH 中有 xray                                    |
-| `inv_singbox`    | `1` / `0`                          | sing-box 服务单元或二进制                                                            |
-| `inv_web`        | 逗号分隔                           | `nginx`、`caddy`、`apache2`、`httpd` 中正在运行（`systemctl is-active`）的，没有则空 |
-| `inv_docker`     | `1` / `0`                          | docker 服务 active                                                                   |
-| `inv_ufw`        | `active` / `inactive` / `absent`   | ufw 状态                                                                             |
-| `inv_nftables`   | `1` / `0`                          | `nft list ruleset` 里有 rule（不只是空表）；没有 nft 命令为 0                        |
+| 事实             | 取值                               | 说明                                                                                                                                                            |
+| ---------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `inv_tcp_ports`  | 逗号分隔、升序去重，如 `22,80,443` | 非回环地址上监听的 TCP 端口（排除 127.0.0.0/8、::1、::ffff:127.*）                                                                                              |
+| `inv_tcp_owners` | `端口:进程名` 逗号连接             | `ss -ltnpH` 取得，拿不到写 `?`；进程名含空格时保留整段（逗号换成空格）；ss 里是内核截断的 comm（如 `xray-linux-amd6`）；socket 激活的 sshd 进程名可能是 systemd |
+| `inv_3xui`       | `1` / `0`                          | 存在 x-ui 服务单元或 `/usr/local/x-ui`                                                                                                                          |
+| `inv_xray`       | `1` / `0`                          | 存在独立的 xray：xray 服务单元，或 PATH 中有 xray                                                                                                               |
+| `inv_singbox`    | `1` / `0`                          | sing-box 服务单元或二进制                                                                                                                                       |
+| `inv_web`        | 逗号分隔                           | `nginx`、`caddy`、`apache2`、`httpd` 中正在运行（`systemctl is-active`）的，没有则空                                                                            |
+| `inv_docker`     | `1` / `0`                          | docker 服务 active                                                                                                                                              |
+| `inv_ufw`        | `active` / `inactive` / `absent`   | ufw 状态                                                                                                                                                        |
+| `inv_nftables`   | `1` / `0`                          | `nft list ruleset` 里有 rule（不只是空表）；没有 nft 命令为 0                                                                                                   |
 
 **错误码**：`E_INVENTORY`（取值异常，正常不会出现）

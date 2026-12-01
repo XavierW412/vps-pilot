@@ -25,7 +25,7 @@ inventory__unit_active() {
   systemctl is-active --quiet "$1" </dev/null 2>/dev/null
 }
 
-# 每行输出“端口 进程名”（非回环地址上的 TCP 监听；拿不到进程名写 ?）
+# 每行输出“端口 进程名”（进程名可含空格）（非回环地址上的 TCP 监听；拿不到进程名写 ?）
 inventory__listeners() {
   vp_have ss || return 0
   local out
@@ -40,7 +40,7 @@ inventory__listeners() {
       sub(/^.*:/, "", port)
       host = addr
       sub(/:[^:]*$/, "", host)
-      if (host ~ /^127\./ || host == "[::1]" || host == "::1") next
+      if (host ~ /^127\./ || host == "[::1]" || host == "::1" || host ~ /^\[?::ffff:127\./) next
       if (port !~ /^[0-9]+$/) next
       name = "?"
       if (match($0, /users:\(\("[^"]*"/)) {
@@ -70,7 +70,7 @@ inventory__collect() {
   lines="$(inventory__listeners || true)"
   if [[ -n "$lines" ]]; then
     INV_TCP_PORTS="$(printf '%s\n' "$lines" | awk '{print $1}' | sort -nu | paste -sd, -)"
-    INV_TCP_OWNERS="$(printf '%s\n' "$lines" | sort -n -u -k1,1 | awk '{print $1 ":" $2}' | paste -sd, -)"
+    INV_TCP_OWNERS="$(printf '%s\n' "$lines" | sort -n -u -k1,1 | awk '{p = $1; $1 = ""; sub(/^ +/, ""); gsub(/,/, " "); print p ":" $0}' | paste -sd, -)"
   fi
 
   if inventory__unit_exists x-ui || [[ -e /usr/local/x-ui ]]; then

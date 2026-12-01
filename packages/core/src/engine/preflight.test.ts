@@ -72,6 +72,7 @@ describe('Orchestrator.preflight', () => {
     expect(await h.vault.get('deploy/h-landing/pre/tok')).toBeUndefined();
     expect(readdirSync(join(dir, 'logs')).some((f) => f.startsWith('preflight-'))).toBe(true);
     expect(h.net.connects).toBe(2);
+    expect(h.incidents.list()).toEqual([]);
   });
 
   it('某角色连接失败进入 failures，不抛错，另一角色照常', async () => {
@@ -103,6 +104,7 @@ describe('Orchestrator.preflight', () => {
     expect(res.failures[0]).toMatchObject({ role: 'landing', step: 'common/probe/inventory' });
     expect(res.failures[0]?.message).toContain('E_BOOM');
     expect(agentCalls).toBe(0);
+    expect(h.incidents.list()).toEqual([]);
     expect(h.deployments.load({ planName: 'pre-plan' })).toBeNull();
   });
 
