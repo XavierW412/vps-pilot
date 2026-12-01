@@ -120,7 +120,7 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 入站 JSON 在你本机生成（包含 Reality 私钥），base64 编码后作为密钥变量传给脚本。
 
 - 获取面板 API Token：`x-ui setting -getApiToken -tokenName vps-pilot`。这是一个名为 vps-pilot 的专用 Token，每次获取都会轮换，不影响你自己在面板里创建的 Token。
-- 面板 API 地址：`http://127.0.0.1:<面板端口>/<路径>/panel/api/inbounds/...`，请求头带 `Authorization: Bearer <token>`。
+- 面板 API 地址：`http://127.0.0.1:<面板端口>/<路径>/panel/api/inbounds/...`，请求头带 `Authorization: Bearer <token>`（Token 写进 0600 临时文件，用 `curl -H @文件` 读取，用完删除，不出现在命令行参数里）。
 - **check**：已存在 tag 为 `vps-pilot-<端口>` 的入站，已启用，xray 正在该端口监听；并且 ufw 若已开启，节点端口已放行（“放行”指对任意来源放行且前面没有 DENY / REJECT；限定来源的规则如 `443/tcp ALLOW 10.0.0.0/8` 不算）。
 - **apply**：
   1. 端口被面板里的其他入站或其他程序占用 → `E_PORT_IN_USE`；
@@ -145,23 +145,30 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 
 出口机的流量会被滥用（BT 下载、发垃圾邮件、扫描内网），这些会给 VPS 带来滥用投诉甚至封机。本步骤通过面板 API 修改 xray 配置模板（不直接改数据库）：
 
-- 读取：`POST /panel/api/xray/`（返回的 `obj` 是 JSON 字符串，要解析两次，取 `xraySetting`）；打补丁后写回：`POST /panel/api/xray/update`（表单字段 `xraySetting`，面板校验并自动重启 xray）。鉴权与 add-inbound 相同（专用 Token）。步骤脚本不能互相 source，所以 token / API 的最小实现各保留一份。
+- 读取：`POST /panel/api/xray/`（返回的 `obj` 是 JSON 字符串，要解析两次，取 `xraySetting`）；打补丁后写回：`POST /panel/api/xray/update`（表单字段 `xraySetting`，保留原有 `outboundTestUrl`）；写回成功后**显式** `POST /panel/api/server/restartXrayService`（update 是否自动重启没有证实，重启幂等）。鉴权与 add-inbound 相同（专用 Token，写入 0600 临时文件用 `curl -H @文件` 传递，不进命令行参数）。步骤脚本不能互相 source，所以 token / API 的最小实现各保留一份。
 - 补丁内容（保留模板里其他内容，重复执行结果相同）：
 
-| 项                                | 做什么                                                                                                                       | 为什么                                                           |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `log`                             | `loglevel=warning`、`access=none`                                                                                            | 不记录访问日志（隐私，也省磁盘）                                 |
-| 路由 `geoip:private` → blocked    | 缺则加（`ruleTag: vps-pilot-private`）；模板里已有等价规则就不重复加                                                         | 防止通过节点访问 VPS 所在内网 / 本机回环                         |
-| 路由 bittorrent → blocked         | 缺则加（`ruleTag: vps-pilot-bittorrent`）；依赖入站嗅探（本方案已开）                                                        | BT 流量是滥用投诉的主要来源                                      |
-| 路由 tcp 25 / 465 / 587 → blocked | `ruleTag: vps-pilot-smtp`                                                                                                    | 防止被用来发垃圾邮件                                             |
-| `direct` 出站（freedom）          | `streamSettings.sockopt.domainStrategy=UseIPv4`；`settings.finalRules` 追加 25 / 465 / 587 的 block（保留原有 private 规则） | 出站只用 IPv4，避免 v4 / v6 出口不一致；屏蔽邮件端口的第二道保险 |
-| `direct.sendThrough`              | 设为本机默认网卡上的 IPv4（事实 `local_ipv4`；没有就不设置并警告）。不用公网地址：NAT 机上公网地址不在网卡上，绑定会失败     | 多地址网卡上固定出口地址                                         |
-| `blocked` 出站（blackhole）       | 不存在则添加                                                                                                                 | 路由规则的去向                                                   |
+| 项                                | 做什么                                                                                                                                                                                    | 为什么                                                         |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `log`                             | `loglevel=warning`、`access=none`                                                                                                                                                         | 不记录访问日志（隐私，也省磁盘）                               |
+| 路由 `geoip:private` → blocked    | 缺则加（`ruleTag: vps-pilot-private`）；模板里已有等价规则就不重复加                                                                                                                      | 防止通过节点访问 VPS 所在内网 / 本机回环                       |
+| 路由 bittorrent → blocked         | 缺则加（`ruleTag: vps-pilot-bittorrent`）；依赖入站嗅探（本方案已开）                                                                                                                     | BT 流量是滥用投诉的主要来源                                    |
+| 路由 tcp 25 / 465 / 587 → blocked | `ruleTag: vps-pilot-smtp`，`port` 精确为 `25,465,587`                                                                                                                                     | 防止被用来发垃圾邮件                                           |
+| 规则位置                          | 以上本工具加的规则插在开头连续的 `api` 规则之后（不是追加到末尾），先于用户的分流规则                                                                                                     | 不被前面的分流规则抢先匹配                                     |
+| `direct` 出站（freedom）          | `streamSettings.sockopt.domainStrategy=UseIPv4`；删除已废弃的 `settings.domainStrategy`；`finalRules` 最前面保证有 `{action: block, ip: [geoip:private]}`，再追加 25 / 465 / 587 的 block | 出站只用 IPv4；废弃字段会绕过 UseIPv4；SSRF 兜底（第二道保险） |
+| `direct.sendThrough`              | 设为本机默认网卡上的 IPv4（事实 `local_ipv4`；没有就不设置并警告）。不用公网地址：NAT 机上公网地址不在网卡上，绑定会失败                                                                  | 多地址网卡上固定出口地址                                       |
+| `blocked` 出站（blackhole）       | 不存在则添加                                                                                                                                                                              | 路由规则的去向                                                 |
 
-- **check**：模板里以上各项都满足，`/usr/local/x-ui/bin/config.json`（实际生效的配置）里有 25 端口的 block 和 `UseIPv4`，xray 在入站端口监听。
-- **apply**：读模板 → jq 打补丁 → 写回（面板里原有的出站测试地址保留）。模板里没有 tag 为 `direct` 的 freedom 出站时不擅自添加，直接失败。
-- **verify**：重新读取模板确认各项存在；等待面板重启 xray（最多 90 秒）并确认 `config.json` 已更新；xray 仍在节点端口监听。
-- **错误码**：`E_XUI_API_TOKEN`、`E_XUI_API`、`E_XRAY_TEMPLATE`（模板读不出来或结构不符合预期）、`E_XRAY_HARDENING_MISSING`（verify 发现缺项，消息里列出缺什么）、`E_XRAY_NOT_LISTENING`
+- **check**：模板里以上各项都满足；`/usr/local/x-ui/bin/config.json`（实际生效的配置，先确认是合法 JSON）里 SMTP 规则 `port` 精确等于 `25,465,587`、direct 的 `sendThrough` 等于本机 IPv4（有本机 IPv4 时）、`log.access` 为 `none`、direct 有 private 的 finalRule 和 `UseIPv4`；xray 在入站端口监听。
+- **apply**：
+  1. 没有本机 IPv4（`local_ipv4` 与 `public_ipv4` 都空）→ `E_NO_LOCAL_IPV4`（本工具暂不支持纯 IPv6 出口）；
+  2. 读模板 → jq 打补丁；模板里没有 tag 为 `direct` 的 freedom 出站时不擅自添加，直接失败；
+  3. 原模板首次保存到 `/var/lib/vps-pilot/xray-template.orig.json`（0600，已存在不覆盖）；
+  4. 预检：用 3x-ui 自带的 `/usr/local/x-ui/bin/xray-linux-<当前架构>` 执行 `run -test -c <新模板>`，失败 → `E_XRAY_TEMPLATE` 且**不写回**（找不到二进制时警告并跳过预检）；
+  5. 写回，`success` 不为 true → `E_XUI_API`；显式重启 xray，失败 → `E_XUI_API`；
+  6. 等待 `config.json` 生效、xray 在节点端口监听（最长 90 / 60 秒）；任一项不满足 → 写回原模板并重启，报 `E_XRAY_HARDENING_ROLLED_BACK`。
+- **verify**：重新读取模板确认各项存在；`config.json` 已更新；xray 仍在节点端口监听。
+- **错误码**：`E_XUI_API_TOKEN`、`E_XUI_API`、`E_NO_LOCAL_IPV4`、`E_XRAY_TEMPLATE`（模板读不出来、结构不符合预期或预检失败）、`E_XRAY_HARDENING_ROLLED_BACK`（加固没有生效，已回滚到原模板）、`E_XRAY_HARDENING_MISSING`（verify 发现缺项，消息里列出缺什么）、`E_XRAY_NOT_LISTENING`
 - **输出的事实**：`xray_hardened`、`xray_send_through`
 
 怎么看：面板「Xray 设置」里的完整配置（模板）；或在 VPS 上 `jq '.routing.rules, .outbounds' /usr/local/x-ui/bin/config.json`。

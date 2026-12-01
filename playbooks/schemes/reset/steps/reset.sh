@@ -65,7 +65,21 @@ reset__uninstall_xui() {
   systemctl daemon-reload
 }
 
-# 撤销 common/exit-fingerprint：停止并禁用服务、删除表，TCP 时间戳恢复为内核默认（开启）。文件由 OUR_FILES 统一删除。
+# 基线 sysctl.txt（sysctl -a 的输出，形如 "net.ipv4.tcp_timestamps = 1"）里的 tcp_timestamps 原值；读不到时输出 1
+reset__tcp_timestamps_baseline() {
+  local line v=""
+  if [[ -f "${BASELINE_DIR}/sysctl.txt" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      if [[ "$line" =~ ^net\.ipv4\.tcp_timestamps[[:space:]]*=[[:space:]]*([0-9]+)[[:space:]]*$ ]]; then
+        v="${BASH_REMATCH[1]}"
+        break
+      fi
+    done <"${BASELINE_DIR}/sysctl.txt"
+  fi
+  printf '%s' "${v:-1}"
+}
+
+# 撤销 common/exit-fingerprint：停止并禁用服务、删除表，TCP 时间戳恢复为基线原值（读不到用 1）。文件由 OUR_FILES 统一删除。
 reset__exit_fingerprint() {
   local unit=vps-pilot-exit-fingerprint
   if [[ -e "/etc/systemd/system/${unit}.service" ]]; then
@@ -76,7 +90,7 @@ reset__exit_fingerprint() {
     nft delete table inet vps_pilot_exit >/dev/null 2>&1 </dev/null || true
   fi
   if [[ -e /etc/sysctl.d/90-vps-pilot-exit.conf ]]; then
-    sysctl -w net.ipv4.tcp_timestamps=1 >/dev/null 2>&1 || true
+    sysctl -w "net.ipv4.tcp_timestamps=$(reset__tcp_timestamps_baseline)" >/dev/null 2>&1 || true
   fi
 }
 
@@ -174,6 +188,9 @@ step_apply() {
   fi
   reset__firewall
   reset__swap
+  if [[ -e /etc/sysctl.d/90-vps-pilot-exit.conf ]]; then
+    RESET_EXIT_FP=1 # 供 verify 检查 tcp_timestamps 是否恢复
+  fi
   reset__exit_fingerprint
   if [[ -e /etc/fail2ban/jail.d/90-vps-pilot-sshd.local ]]; then
     had_f2b=1
@@ -206,6 +223,16 @@ step_verify() {
   fi
   if reset__our_files_present; then
     vp_fail E_RESET_FILES "仍有本工具写入的文件残留"
+  fi
+  # 出口指纹：表已删除；tcp_timestamps 已恢复（容器等改不了内核参数的环境，当前值读不到时不判失败）
+  if vp_have nft && nft list table inet vps_pilot_exit >/dev/null 2>&1 </dev/null; then
+    vp_fail E_RESET_FILES "nftables 表 inet vps_pilot_exit 仍然存在"
+  fi
+  local ts_now ts_want
+  ts_now="$(sysctl -n net.ipv4.tcp_timestamps 2>/dev/null </dev/null || true)"
+  ts_want="$(reset__tcp_timestamps_baseline)"
+  if [[ -n "$ts_now" && "$ts_now" != "$ts_want" && "${RESET_EXIT_FP:-0}" == "1" ]]; then
+    vp_fail E_RESET_FILES "net.ipv4.tcp_timestamps 没有恢复：当前 ${ts_now}，基线 ${ts_want}"
   fi
   vp_fact reset_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }

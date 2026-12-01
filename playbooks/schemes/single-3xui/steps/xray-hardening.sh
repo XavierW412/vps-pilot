@@ -1,44 +1,63 @@
 # shellcheck shell=bash
 # 加固 xray 出站（通过面板 API 修改 xray 配置模板，不直接改数据库）：
 #   - log：loglevel=warning、access=none
-#   - 路由：geoip:private、bittorrent、25/465/587 端口 -> blocked（用 ruleTag 标记本工具加的规则）
-#   - direct（freedom）出站：sockopt.domainStrategy=UseIPv4；finalRules 追加 25/465/587 block；
+#   - 路由：geoip:private、bittorrent、25/465/587 端口 -> blocked（用 ruleTag 标记本工具加的规则；
+#     插在 api 规则之后、其他规则之前，使它们先于用户的分流规则生效）
+#   - direct（freedom）出站：sockopt.domainStrategy=UseIPv4（并删除已废弃、会绕过它的 settings.domainStrategy）；
+#     finalRules 最前面是 geoip:private 的 block（SSRF 兜底），再追加 25/465/587 block；
 #     sendThrough = 本机默认网卡上的 IPv4（FACT_LOCAL_IPV4；NAT 环境下不能用公网地址）
 #   - blocked（blackhole）出站存在
-# 读：POST <api>/xray/（obj 是 JSON 字符串，要解析两次）；写：POST <api>/xray/update（表单字段 xraySetting）。
+# 读：POST <api>/xray/（obj 是 JSON 字符串，要解析两次）；写：POST <api>/xray/update（表单字段 xraySetting），
+# 写回后显式 POST <api>/server/restartXrayService（update 是否自动重启没有证实，重启本身幂等）。
+# 安全网：原模板首次保存到 ${VP_STATE_DIR}/xray-template.orig.json；写回前用 3x-ui 自带的 xray 预检；
+# 写回并重启后 xray 不监听节点端口、或 config.json 没有生效，就写回原模板并重启，然后报 E_XRAY_HARDENING_ROLLED_BACK。
+# 面板 Token 不进命令行参数：请求头写入 0600 临时文件，用 curl -H @文件 读取，用完删除。
 # 步骤脚本是逐个拼接执行的，不能 source 其他文件，所以 token / API 的最小实现在这里保留一份（add-inbound.sh 里还有一份）。
-# 输入：IN_INBOUND_PORT、SECRET_PANEL_PORT、SECRET_PANEL_BASE_PATH；事实 FACT_LOCAL_IPV4
+# 输入：IN_INBOUND_PORT、SECRET_PANEL_PORT、SECRET_PANEL_BASE_PATH；事实 FACT_LOCAL_IPV4、FACT_PUBLIC_IPV4
 
 XUI_BIN=/usr/local/x-ui/x-ui
+XH_BIN_DIR=/usr/local/x-ui/bin
 XH_CONFIG=/usr/local/x-ui/bin/config.json
 XH_SMTP_PORTS="25,465,587"
+XH_ORIG_FILE="${VP_STATE_DIR}/xray-template.orig.json"
 
-# 补丁：输入完整的 xray 模板（JSON），输出补丁后的模板。--arg st <sendThrough 或空>
+# 补丁：输入完整的 xray 模板（JSON），输出补丁后的模板。--arg st <sendThrough 或空> --arg ports
 # shellcheck disable=SC2016  # $ 是 jq 变量，不是 shell 变量
 XH_JQ_PATCH='
 def blocks_private: any(.[]?; .outboundTag == "blocked" and ((.ip // []) | index("geoip:private")) != null);
 def blocks_bt: any(.[]?; .outboundTag == "blocked" and ((.protocol // []) | index("bittorrent")) != null);
-if ([.outbounds[]? | select(.tag == "direct" and .protocol == "freedom")] | length) == 0
-then error("模板里没有 tag 为 direct 的 freedom 出站")
-else . end
+def is_priv_final: .action == "block" and ((.ip // []) | index("geoip:private")) != null;
+# 开头连续的 api 规则的个数（本工具的规则插在它们之后）
+def lead_api: . as $r | ([range(0; ($r | length))] | map(select(($r[.].outboundTag // "") != "api")) | first) // ($r | length);
+{type: "field", ruleTag: "vps-pilot-smtp", network: "tcp", port: $ports, outboundTag: "blocked"} as $smtp
+| if ([.outbounds[]? | select(.tag == "direct" and .protocol == "freedom")] | length) == 0
+  then error("模板里没有 tag 为 direct 的 freedom 出站")
+  else . end
 | .log = ((.log // {}) + {loglevel: "warning", access: "none"})
 | .routing = (.routing // {})
 | .routing.rules = (.routing.rules // [])
-| (if (.routing.rules | blocks_private) then .
-   else .routing.rules += [{type: "field", ruleTag: "vps-pilot-private", ip: ["geoip:private"], outboundTag: "blocked"}] end)
-| (if (.routing.rules | blocks_bt) then .
-   else .routing.rules += [{type: "field", ruleTag: "vps-pilot-bittorrent", protocol: ["bittorrent"], outboundTag: "blocked"}] end)
-| .routing.rules = ([.routing.rules[] | select(.ruleTag != "vps-pilot-smtp")]
-    + [{type: "field", ruleTag: "vps-pilot-smtp", network: "tcp", port: $ports, outboundTag: "blocked"}])
+| .routing.rules |= (
+    lead_api as $i
+    | ([ (if blocks_private then empty
+          else {type: "field", ruleTag: "vps-pilot-private", ip: ["geoip:private"], outboundTag: "blocked"} end),
+         (if blocks_bt then empty
+          else {type: "field", ruleTag: "vps-pilot-bittorrent", protocol: ["bittorrent"], outboundTag: "blocked"} end),
+         (if any(.[]; . == $smtp) then empty else $smtp end) ]) as $add
+    | map(select((.ruleTag // "") != "vps-pilot-smtp" or . == $smtp))
+    | .[:$i] + $add + .[$i:])
 | .outbounds = (.outbounds // [])
 | (if any(.outbounds[]; .tag == "blocked") then .
    else .outbounds += [{tag: "blocked", protocol: "blackhole", settings: {}}] end)
 | .outbounds |= map(
     if .tag == "direct" and .protocol == "freedom" then
       .streamSettings = ((.streamSettings // {}) | .sockopt = ((.sockopt // {}) + {domainStrategy: "UseIPv4"}))
-      | .settings = ((.settings // {}) | .finalRules = ((.finalRules // [])
-          | if any(.[]; .action == "block" and .port == $ports) then .
-            else . + [{action: "block", network: "tcp", port: $ports}] end))
+      | .settings = ((.settings // {})
+          | del(.domainStrategy)
+          | .finalRules = ((.finalRules // [])
+              | (if length > 0 and (.[0] | is_priv_final) then .
+                 else [{action: "block", ip: ["geoip:private"]}] + . end)
+              | (if any(.[]; .action == "block" and .port == $ports) then .
+                 else . + [{action: "block", network: "tcp", port: $ports}] end)))
       | (if $st != "" then .sendThrough = $st else . end)
     else . end)
 '
@@ -47,6 +66,7 @@ else . end
 # shellcheck disable=SC2016
 XH_JQ_MISSING='
 def direct: [.outbounds[]? | select(.tag == "direct" and .protocol == "freedom")] | first // {};
+def is_priv_final: .action == "block" and ((.ip // []) | index("geoip:private")) != null;
 (if .log.loglevel == "warning" then empty else "log.loglevel=warning" end),
 (if .log.access == "none" then empty else "log.access=none" end),
 (if any(.routing.rules[]?; .outboundTag == "blocked" and ((.ip // []) | index("geoip:private")) != null)
@@ -59,20 +79,31 @@ def direct: [.outbounds[]? | select(.tag == "direct" and .protocol == "freedom")
  then empty else "出站：blocked（blackhole）" end),
 (if (direct | .streamSettings.sockopt.domainStrategy) == "UseIPv4"
  then empty else "direct：sockopt.domainStrategy=UseIPv4" end),
+(if (direct | .settings | has("domainStrategy") // false) then "direct：settings.domainStrategy（已废弃，应删除）" else empty end),
+(if ((direct | .settings.finalRules[0]?) // null) as $f | $f != null and ($f | is_priv_final)
+ then empty else "direct：finalRules 最前面应是 geoip:private 的 block" end),
 (if any(direct | .settings.finalRules[]?; .action == "block" and .port == $ports)
  then empty else "direct：finalRules 屏蔽端口 \($ports)" end),
 (if $st == "" or (direct | .sendThrough) == $st
  then empty else "direct：sendThrough=\($st)" end)
 '
 
-# 实际生效的 config.json 检查（3x-ui 重启 xray 时由模板生成）。输出缺失项，没有输出表示全部满足。
+# 实际生效的 config.json 检查（3x-ui 重启 xray 时由模板生成）。--arg st / --arg ports。输出缺失项，没有输出表示全部满足。
 # shellcheck disable=SC2016
 XH_JQ_LIVE_MISSING='
-(if any(.outbounds[]?; .tag == "direct" and .streamSettings.sockopt.domainStrategy == "UseIPv4")
+def direct: [.outbounds[]? | select(.tag == "direct")] | first // {};
+def is_priv_final: .action == "block" and ((.ip // []) | index("geoip:private")) != null;
+(if .log.access == "none" then empty else "config.json：log.access 不是 none" end),
+(if (direct | .streamSettings.sockopt.domainStrategy) == "UseIPv4"
  then empty else "config.json：direct 缺少 UseIPv4" end),
-(if (any(.routing.rules[]?; .outboundTag == "blocked" and ((.port // "") | tostring | contains("25")))
-      or any(.outbounds[]?; .tag == "direct" and any(.settings.finalRules[]?; .action == "block" and ((.port // "") | tostring | contains("25")))))
- then empty else "config.json：缺少 25 端口的 block" end)
+(if any(.routing.rules[]?; .outboundTag == "blocked" and .port == $ports)
+ then empty else "config.json：缺少 port 精确等于 \($ports) 的 block 路由规则" end),
+(if any(direct | .settings.finalRules[]?; is_priv_final)
+ then empty else "config.json：direct finalRules 缺少 geoip:private 的 block" end),
+(if any(direct | .settings.finalRules[]?; .action == "block" and .port == $ports)
+ then empty else "config.json：direct finalRules 缺少端口 \($ports) 的 block" end),
+(if $st == "" or (direct | .sendThrough) == $st
+ then empty else "config.json：direct 的 sendThrough 不是 \($st)" end)
 '
 
 xh__api_base() {
@@ -86,10 +117,16 @@ xh__token() {
 }
 
 # xh__post <path> [curl 额外参数...]
+# Token 写进 0600 临时文件，用 -H @文件 传给 curl（不出现在进程参数里），用完立即删除
 xh__post() {
-  local path="$1"
+  local path="$1" hdr rc=0
   shift
-  curl -fsS --max-time 30 -X POST -H "Authorization: Bearer ${XH_TOKEN}" "$@" "$(xh__api_base)${path}"
+  hdr="$(mktemp)"
+  chmod 600 "$hdr"
+  printf 'Authorization: Bearer %s\n' "$XH_TOKEN" >"$hdr"
+  curl -fsS --max-time 30 -X POST -H "@${hdr}" "$@" "$(xh__api_base)${path}" || rc=$?
+  rm -f "$hdr"
+  return "$rc"
 }
 
 # 模板里要写入的 sendThrough：本机默认网卡的 IPv4；没有则为空
@@ -109,21 +146,67 @@ xh__fetch() {
   jq -e 'type == "object"' "$out" >/dev/null 2>&1 || return 2
 }
 
+# xh__put <模板文件>：写回模板（保留面板里原有的出站测试地址 XH_TEST_URL）。失败时消息在 XH_PUT_MSG
+xh__put() {
+  local file="$1" resp args
+  args=(--data-urlencode "xraySetting@${file}")
+  if [[ -n "${XH_TEST_URL:-}" ]]; then
+    args+=(--data-urlencode "outboundTestUrl=${XH_TEST_URL}")
+  fi
+  resp="$(xh__post /xray/update "${args[@]}" </dev/null || true)"
+  XH_PUT_MSG="$(jq -r '.msg // empty' <<<"$resp" 2>/dev/null || true)"
+  [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" == "true" ]]
+}
+
+# 重启 xray（幂等）。失败时消息在 XH_PUT_MSG
+xh__restart() {
+  local resp
+  resp="$(xh__post /server/restartXrayService </dev/null || true)"
+  XH_PUT_MSG="$(jq -r '.msg // empty' <<<"$resp" 2>/dev/null || true)"
+  [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" == "true" ]]
+}
+
 # 输出模板的缺失项（每行一个）
 xh__missing() {
   jq -r --arg st "$(xh__send_through)" --arg ports "$XH_SMTP_PORTS" "$XH_JQ_MISSING" "$1"
 }
 
 xh__live_missing() {
-  [[ -f "$XH_CONFIG" ]] || {
+  if [[ ! -f "$XH_CONFIG" ]]; then
     echo "config.json 不存在：${XH_CONFIG}"
     return 0
-  }
-  jq -r "$XH_JQ_LIVE_MISSING" "$XH_CONFIG"
+  fi
+  if ! jq -e . "$XH_CONFIG" >/dev/null 2>&1 </dev/null; then
+    echo "config.json 不是合法的 JSON：${XH_CONFIG}"
+    return 0
+  fi
+  jq -r --arg st "$(xh__send_through)" --arg ports "$XH_SMTP_PORTS" "$XH_JQ_LIVE_MISSING" "$XH_CONFIG"
+}
+
+xh__live_ok() {
+  [[ -z "$(xh__live_missing)" ]]
 }
 
 xh__xray_listening() {
   ss -Hltnp "sport = :${IN_INBOUND_PORT}" | grep xray >/dev/null
+}
+
+# 3x-ui 自带的 xray 二进制（匹配当前架构）；找不到返回 1
+xh__xray_bin() {
+  local arch bin
+  case "$(uname -m)" in
+    x86_64 | amd64) arch=amd64 ;;
+    aarch64 | arm64) arch=arm64 ;;
+    armv7l | armv7) arch=armv7 ;;
+    armv6l) arch=armv6 ;;
+    i386 | i686) arch=386 ;;
+    s390x) arch=s390x ;;
+    *) arch="" ;;
+  esac
+  [[ -n "$arch" ]] || return 1
+  bin="${XH_BIN_DIR}/xray-linux-${arch}"
+  [[ -x "$bin" ]] || return 1
+  printf '%s' "$bin"
 }
 
 # 全部满足（模板 + 实际配置 + xray 监听）
@@ -144,17 +227,39 @@ xh__all_ok() {
   xh__xray_listening
 }
 
+# 写回原模板并重启 xray，然后以 E_XRAY_HARDENING_ROLLED_BACK 失败。参数：原因
+xh__rollback() {
+  local why="$1"
+  vp_warn "加固没有生效（${why}），写回原 xray 模板并重启"
+  if [[ ! -s "$XH_ORIG_FILE" ]]; then
+    vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；找不到原模板备份 ${XH_ORIG_FILE}，无法自动回滚，请在面板「Xray 设置」里手动检查"
+  fi
+  if ! xh__put "$XH_ORIG_FILE"; then
+    vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；写回原模板失败（${XH_PUT_MSG:-无响应}）。恢复方法见 AGENT.md：用 ${XH_ORIG_FILE} 恢复面板里的 xray 模板"
+  fi
+  if ! xh__restart; then
+    vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；原模板已写回但重启 xray 失败（${XH_PUT_MSG:-无响应}），查看：journalctl -u x-ui -n 100"
+  fi
+  if vp_wait_until 60 3 xh__xray_listening; then
+    vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；已写回原 xray 模板并重启，xray 已恢复监听 ${IN_INBOUND_PORT}。原模板备份：${XH_ORIG_FILE}"
+  fi
+  vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；已写回原 xray 模板，但 xray 仍没有在 ${IN_INBOUND_PORT} 监听，查看：journalctl -u x-ui -n 100；恢复方法见 AGENT.md"
+}
+
 step_check() {
-  XH_TOKEN="$(xh__token)"
+  XH_TOKEN="$(xh__token || true)"
   [[ -n "$XH_TOKEN" ]] || return 1
   xh__all_ok
 }
 
 step_apply() {
-  XH_TOKEN="$(xh__token)"
+  XH_TOKEN="$(xh__token || true)"
   [[ -n "$XH_TOKEN" ]] || vp_fail E_XUI_API_TOKEN "无法获取面板 API Token"
   local st
   st="$(xh__send_through)"
+  if [[ -z "$st" && -z "${FACT_PUBLIC_IPV4:-}" ]]; then
+    vp_fail E_NO_LOCAL_IPV4 "没有探测到本机的 IPv4（local_ipv4 和 public_ipv4 都为空）。本工具暂不支持纯 IPv6 出口"
+  fi
   if [[ -z "$st" ]]; then
     vp_warn "没有探测到本机默认网卡的 IPv4（local_ipv4），不设置 sendThrough"
   fi
@@ -177,22 +282,49 @@ step_apply() {
     vp_fail E_XRAY_TEMPLATE "无法给 xray 模板打补丁（模板结构不符合预期，例如没有 tag 为 direct 的 freedom 出站）"
   fi
 
-  # 保留面板里原有的出站测试地址（update 接口缺省时会重置为默认值）
-  local test_url resp args
-  test_url="$(jq -r '.obj | (if type == "string" then fromjson else . end) | .outboundTestUrl // empty' "${tpl}.raw" 2>/dev/null || true)"
-  args=(--data-urlencode "xraySetting@${new}")
-  if [[ -n "$test_url" ]]; then
-    args+=(--data-urlencode "outboundTestUrl=${test_url}")
+  # 备份原模板（只在第一次保存，已存在不覆盖，避免把已加固的模板当成“原模板”）
+  if [[ ! -s "$XH_ORIG_FILE" ]]; then
+    mkdir -p "$VP_STATE_DIR"
+    (umask 077 && cp "$tpl" "$XH_ORIG_FILE")
+    chmod 600 "$XH_ORIG_FILE"
   fi
-  resp="$(xh__post /xray/update "${args[@]}" </dev/null || true)"
+
+  # 预检：用 3x-ui 自带的 xray 校验新模板，失败就不写回
+  local bin out
+  if bin="$(xh__xray_bin)"; then
+    if ! out="$(XRAY_LOCATION_ASSET="$XH_BIN_DIR" "$bin" run -test -c "$new" </dev/null 2>&1)"; then
+      rm -f "$tpl" "${tpl}.raw" "$new"
+      vp_fail E_XRAY_TEMPLATE "xray 预检没有通过，没有写回模板：$(printf '%s' "$out" | tail -n 5)"
+    fi
+  else
+    vp_warn "没有找到 ${XH_BIN_DIR}/xray-linux-* 里匹配当前架构的 xray，跳过预检（写回失败时仍会回滚）"
+  fi
+
+  # 保留面板里原有的出站测试地址（update 接口缺省时会重置为默认值）
+  XH_TEST_URL="$(jq -r '.obj | (if type == "string" then fromjson else . end) | .outboundTestUrl // empty' "${tpl}.raw" 2>/dev/null || true)"
+  if ! xh__put "$new"; then
+    rm -f "$tpl" "${tpl}.raw" "$new"
+    vp_fail E_XUI_API "写回 xray 模板失败：${XH_PUT_MSG:-无响应}"
+  fi
   rm -f "$tpl" "${tpl}.raw" "$new"
-  if [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" != "true" ]]; then
-    vp_fail E_XUI_API "写回 xray 模板失败：$(jq -r '.msg // empty' <<<"$resp" 2>/dev/null || echo "$resp")"
+
+  # update 接口是否自动重启 xray 没有证实，显式重启一次（幂等）
+  if ! xh__restart; then
+    vp_fail E_XUI_API "模板已写回，但重启 xray 失败：${XH_PUT_MSG:-无响应}。原模板备份：${XH_ORIG_FILE}"
+  fi
+
+  # 等 config.json 重新生成、xray 重新监听；任何一项不满足就回滚到原模板
+  if ! vp_wait_until 90 3 xh__live_ok; then
+    xh__rollback "实际生效的配置缺少：$(xh__live_missing | tr '\n' ';')"
+  fi
+  if ! vp_wait_until 60 3 xh__xray_listening; then
+    xh__rollback "xray 没有在 ${IN_INBOUND_PORT} 端口监听"
   fi
 }
 
 step_verify() {
-  XH_TOKEN="${XH_TOKEN:-$(xh__token)}"
+  XH_TOKEN="${XH_TOKEN:-$(xh__token || true)}"
+  [[ -n "$XH_TOKEN" ]] || vp_fail E_XUI_API_TOKEN "无法获取面板 API Token"
   local tpl missing rc=0
   tpl="$(mktemp)"
   chmod 600 "$tpl"
@@ -222,8 +354,4 @@ step_verify() {
   fi
   vp_fact xray_hardened 1
   vp_fact xray_send_through "$(xh__send_through)"
-}
-
-xh__live_ok() {
-  [[ -z "$(xh__live_missing)" ]]
 }

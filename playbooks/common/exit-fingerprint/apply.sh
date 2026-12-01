@@ -3,7 +3,10 @@
 #   - /etc/sysctl.d/90-vps-pilot-exit.conf：net.ipv4.tcp_timestamps = 0（同时作用于 IPv6 TCP）
 #   - nftables 独立表 inet vps_pilot_exit（output 链 mangle 优先级），由 systemd 服务开机加载；
 #     不改 /etc/nftables.conf，只作用于本机发出的包，转发包不受影响。
+#     只改写 TCP / UDP 里 TTL / hop limit 等于系统默认值（64）的包：NDP / MLD 等 ICMPv6 的 hop limit 必须是 255，
+#     不能改写，否则 IPv6 邻居发现失败会失联。
 # 只用于出口机；中转机不要用（中转机转发的包 TTL 由内核递减，不应改写）。
+# 参数：WITH_EXIT_HOST（默认 true）；为 false 时不适用（供中转机传入）。
 
 EFP_SYSCTL_FILE=/etc/sysctl.d/90-vps-pilot-exit.conf
 EFP_NFT_FILE=/etc/vps-pilot/exit-fingerprint.nft
@@ -26,8 +29,8 @@ efp__nft_content() {
     'table inet vps_pilot_exit {' \
     '  chain output {' \
     '    type filter hook output priority mangle; policy accept;' \
-    '    ip ttl set 128' \
-    '    ip6 hoplimit set 128' \
+    '    meta l4proto { tcp, udp } ip ttl 64 ip ttl set 128' \
+    '    meta l4proto { tcp, udp } ip6 hoplimit 64 ip6 hoplimit set 128' \
     '  }' \
     '}'
 }
@@ -59,7 +62,16 @@ efp__file_is() {
 efp__table_loaded() {
   local out
   out="$(nft list table inet "$EFP_TABLE" 2>/dev/null </dev/null)" || return 1
-  grep 'ip ttl set 128' <<<"$out" >/dev/null && grep 'ip6 hoplimit set 128' <<<"$out" >/dev/null
+  # 只改写默认值 64 的 TCP / UDP 包（无条件改写 hop limit 会破坏 NDP）
+  grep 'ip ttl 64' <<<"$out" >/dev/null && grep 'ip ttl set 128' <<<"$out" >/dev/null &&
+    grep 'ip6 hoplimit 64' <<<"$out" >/dev/null && grep 'ip6 hoplimit set 128' <<<"$out" >/dev/null
+}
+
+# 不是出口机（exitHost=false，例如中转机）时不适用
+efp__guard() {
+  if [[ "${WITH_EXIT_HOST:-true}" == "false" ]]; then
+    vp_not_applicable "这台主机不是出口机（exitHost=false），出口指纹只用于出口机，跳过"
+  fi
 }
 
 efp__sysctl_live() {
@@ -67,6 +79,7 @@ efp__sysctl_live() {
 }
 
 step_check() {
+  efp__guard
   vp_have nft &&
     efp__file_is "$EFP_SYSCTL_FILE" "$(efp__sysctl_content)" &&
     efp__file_is "$EFP_NFT_FILE" "$(efp__nft_content)" &&
@@ -76,6 +89,7 @@ step_check() {
 }
 
 step_apply() {
+  efp__guard
   if [[ "${FACT_VIRT_CONTAINER:-0}" == "1" ]]; then
     vp_not_applicable "容器虚拟化（${FACT_VIRT:-unknown}）通常无法修改内核参数和 nftables，跳过出口指纹"
   fi
@@ -96,6 +110,7 @@ step_apply() {
 }
 
 step_verify() {
+  efp__guard
   if ! efp__table_loaded; then
     vp_fail E_EXIT_FP_NFT "nftables 表 inet ${EFP_TABLE} 没有加载（或缺少 TTL / hop limit 规则）"
   fi
