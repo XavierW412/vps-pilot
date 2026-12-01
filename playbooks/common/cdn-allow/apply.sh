@@ -17,7 +17,7 @@ cdn__items() {
   local item
   local -a arr
   IFS=',' read -r -a arr <<<"$1"
-  for item in "${arr[@]}"; do
+  for item in ${arr[@]+"${arr[@]}"}; do
     item="${item//[[:space:]]/}"
     if [[ -n "$item" ]]; then
       printf '%s\n' "$item"

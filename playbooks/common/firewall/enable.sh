@@ -34,9 +34,9 @@ fw__cdn_rules() {
   local -a ports cidrs
   IFS=',' read -ra ports <<<"${WITH_CDN_PORTS:-}"
   IFS=',' read -ra cidrs <<<"${WITH_CDN_CIDRS:-}"
-  for p in "${ports[@]}"; do
+  for p in ${ports[@]+"${ports[@]}"}; do
     p="${p//[[:space:]]/}"
-    for c in "${cidrs[@]}"; do
+    for c in ${cidrs[@]+"${cidrs[@]}"}; do
       c="${c//[[:space:]]/}"
       if [[ -n "$p" && -n "$c" ]]; then
         printf '%s %s\n' "$p" "$c"
