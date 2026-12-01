@@ -1,7 +1,7 @@
 # 方案 relay-landing：中转 + 落地
 
-> 版本 0.2.0（正式方案，入口：Reality；可选配置 `relayOwnNode`）。设计见 [docs/specs/next-phase.md](../../../docs/specs/next-phase.md)、[docs/specs/schemes.md](../../../docs/specs/schemes.md)。
-> Hysteria2（P3）、CDN（P4）还没有；但转发 / 放行规则已经同时覆盖 TCP 和 UDP。
+> 版本 0.3.0（正式方案，入口：Reality + Hysteria2；可选配置 `relayOwnNode`）。设计见 [docs/specs/next-phase.md](../../../docs/specs/next-phase.md)、[docs/specs/schemes.md](../../../docs/specs/schemes.md)。
+> CDN（P4）还没有；转发 / 放行规则同时覆盖 TCP 和 UDP，Hysteria2 与 Reality 同端口号（UDP）。
 
 ## 结构
 
@@ -22,17 +22,18 @@
 3. 选择安全选项（默认：密钥登录、关闭密码登录、SSH 端口随机 10000–19999、已改过端口的主机沿用现有端口，可指定（含 22 = 不改））和节点参数。
 4. 总览页确认一次，之后**无人值守**执行：
 
-| 阶段      | 在哪   | 内容                                                                                                    | 并行            |
-| --------- | ------ | ------------------------------------------------------------------------------------------------------- | --------------- |
-| prepare   | 两台   | 探测、基线备份、初始化、BBR、fail2ban、密钥登录、关闭密码登录、改 SSH 端口（与 single-3xui 同序同条件） | ✅ 两台同时进行 |
-| landing   | 落地机 | 出口指纹、安装 3x-ui、面板锁定、检测伪装目标、创建入站（landingPort）、xray 出站加固                    |                 |
-| relay-own | 中转机 | 仅 `relayOwnNode`：同上（出口指纹 + 3x-ui + 入站 relayOwnPort + 加固），用中转机自己的密钥              |                 |
-| relay     | 中转机 | nftables 转发 relayPort（TCP + UDP）到落地机（先检查中转机能连上落地机）                                |                 |
-| lockdown  | 落地机 | 节点端口（TCP + UDP）只接受中转机（固定执行，不可关闭）                                                 |                 |
-| finish    | 本机   | 经中转机做 TLS 握手验证（relayOwnNode 时再测自有节点）；导出客户端配置                                  |                 |
+| 阶段      | 在哪   | 内容                                                                                                           | 并行            |
+| --------- | ------ | -------------------------------------------------------------------------------------------------------------- | --------------- |
+| prepare   | 两台   | 探测、基线备份、初始化、BBR、fail2ban、密钥登录、关闭密码登录、改 SSH 端口（与 single-3xui 同序同条件）        | ✅ 两台同时进行 |
+| landing   | 落地机 | 出口指纹、安装 3x-ui、面板锁定、检测伪装目标、创建 Reality 入站和 Hysteria2 入站（landingPort）、xray 出站加固 |                 |
+| relay-own | 中转机 | 仅 `relayOwnNode`：同上（出口指纹 + 3x-ui + Reality / Hysteria2 入站 relayOwnPort + 加固），用中转机自己的密钥 |                 |
+| relay     | 中转机 | nftables 转发 relayPort（TCP + UDP）到落地机（先检查中转机能连上落地机）                                       |                 |
+| lockdown  | 落地机 | 节点端口（TCP + UDP）只接受中转机（固定执行，不可关闭）                                                        |                 |
+| finish    | 本机   | 经中转机做 TLS 握手验证（relayOwnNode 时再测自有节点）；导出客户端配置                                         |                 |
 
 - **密钥**：面板与 Reality 密钥 `on: [relay, landing]`，每台机器各一份（名字相同、值不同，各存各的主机键，只注入该机的脚本）。中转机上永远没有落地机的密钥；本地的 finish 阶段通过 `secretsOfRole` 读取落地机的公钥等生成客户端配置。
-- **导出**：`share-link.txt` 是经中转的节点；开启 relayOwnNode 时多出 `share-links.txt`（每行一个）、`sing-box-outbounds.json`，`mihomo.yaml` 含两个节点（第二个名称带 `-own`）。
+- **Hysteria2 入口**：落地机（以及 relayOwnNode 时的中转机）用 single-3xui 的 `add-hysteria2` 步骤创建 UDP 入站，端口号与 Reality 相同；客户端连中转机的 `relayPort`（UDP），由中转机的 nftables 转发到落地机 `landingPort`。证书自签、客户端指纹钉扎、masquerade 反代伪装目标、不开混淆，详见 [single-3xui README](../single-3xui/README.md)。密钥 `hy2Password` 同样 `on: [relay, landing]`，每台机器一份，中转机脚本里没有落地机的密码。**中转机和落地机的云安全组都要放行对应端口的 UDP**（落地机端口只对中转机开放）。
+- **导出**：`share-link.txt` 是经中转的 Reality 节点；`share-links.txt`（每行一个）、`sing-box-outbounds.json`、`mihomo.yaml` 依次包含 Reality 节点、再是 Hysteria2 节点（名称带 `-hy2`，地址端口与对应 Reality 节点相同）；开启 relayOwnNode 时再多出中转机自己的节点（名称带 `-own`）。
 - **firewall 选项**：本方案 0.2.0 不执行 `common/firewall`（该模块只放行 TCP，且中转机还要处理 FORWARD）；`security.firewall` 对本方案暂无效果。
 
 5. 完成后显示分享链接 / 二维码 / Mihomo 配置，地址是**中转机**。

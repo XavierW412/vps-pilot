@@ -83,7 +83,7 @@ export async function runStep(
     const hooks = schemeHooks.get(step.origin.id);
     const secrets = {
       ...ctx.secrets,
-      ...(hooks?.extraSecrets?.({ ...ctx, secretsByRole: undefined }, withParams) ?? {}),
+      ...(hooks?.extraSecrets?.({ ...ctx, secretsByRole: undefined }, withParams, step) ?? {}),
     };
     const script = composeScript(
       step,

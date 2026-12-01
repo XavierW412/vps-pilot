@@ -195,6 +195,7 @@ describe('真实剧本', () => {
       'single-3xui/panel-lockdown',
       'single-3xui/reality-target',
       'single-3xui/add-inbound',
+      'single-3xui/add-hysteria2',
       'single-3xui/xray-hardening',
       'common/firewall/enable',
       'common/firewall/ssh-recheck',

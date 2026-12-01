@@ -1,15 +1,30 @@
 # shellcheck shell=bash
-# 开启防火墙并放行 SSH 端口 + WITH_OPEN_TCP_PORTS。
+# 开启防火墙并放行 SSH 端口 + WITH_OPEN_TCP_PORTS（TCP）+ WITH_OPEN_UDP_PORTS（UDP，可为空，例如 Hysteria2）。
 # 防失联：先安排 WITH_ROLLBACK_SEC 秒后自动关闭防火墙，由 confirm 步骤取消。
 
 fw__ports() {
   local ports=("${FACT_SSH_PORT:-22}") p
   IFS=',' read -ra extra <<<"${WITH_OPEN_TCP_PORTS:-}"
-  for p in "${extra[@]}"; do
+  for p in ${extra[@]+"${extra[@]}"}; do
     p="${p//[[:space:]]/}"
     [[ -n "$p" ]] && ports+=("$p")
   done
-  printf '%s\n' "${ports[@]}" | sort -un
+  printf '%s\n' ${ports[@]+"${ports[@]}"} | sort -un
+}
+
+# UDP 端口列表（逗号分隔，可为空）；每行一个，去重升序
+fw__udp_ports() {
+  local p udp=()
+  IFS=',' read -ra extra <<<"${WITH_OPEN_UDP_PORTS:-}"
+  for p in ${extra[@]+"${extra[@]}"}; do
+    p="${p//[[:space:]]/}"
+    if [[ -n "$p" ]]; then
+      udp+=("$p")
+    fi
+  done
+  if ((${#udp[@]} > 0)); then
+    printf '%s\n' ${udp[@]+"${udp[@]}"} | sort -un
+  fi
 }
 
 fw__all_allowed() {
@@ -17,6 +32,9 @@ fw__all_allowed() {
   while read -r p; do
     fw_allows_tcp_anywhere "$p" || return 1
   done < <(fw__ports)
+  while read -r p; do
+    fw_allows_udp_anywhere "$p" || return 1
+  done < <(fw__udp_ports)
 }
 
 step_check() {
@@ -32,6 +50,12 @@ step_apply() {
     fi
     fw_allow_tcp "$p"
   done < <(fw__ports)
+  while read -r p; do
+    if ! [[ "$p" =~ ^[0-9]+$ ]] || ((p < 1 || p > 65535)); then
+      vp_fail E_FW_BAD_PORT "非法 UDP 端口：${p}"
+    fi
+    fw_allow_udp "$p"
+  done < <(fw__udp_ports)
 
   if ! fw_is_active; then
     # shellcheck disable=SC2046
@@ -49,5 +73,8 @@ step_verify() {
   while read -r p; do
     fw_allows_tcp_anywhere "$p" || vp_fail E_FW_RULE_MISSING "端口 ${p}/tcp 未放行"
   done < <(fw__ports)
+  while read -r p; do
+    fw_allows_udp_anywhere "$p" || vp_fail E_FW_RULE_MISSING "端口 ${p}/udp 未放行"
+  done < <(fw__udp_ports)
   vp_fact firewall ufw
 }

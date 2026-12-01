@@ -1,11 +1,12 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import { playbooksDir } from '../app.js';
 import { registerLocalAction } from '../engine/runner.js';
 import { makeHarness } from '../engine/test-helpers.js';
 import { PlanSchema } from '../plan/types.js';
-import { exportNodes, realityNode } from './single-3xui.js';
+import { exportNodes, realityNode, udpProbeNote } from './single-3xui.js';
 
 // single-3xui：参数化之后单机行为不变（端口来自 with.inboundPort，导出格式不变）。
 
@@ -68,5 +69,127 @@ describe('single-3xui（假 SSH）', () => {
     });
     expect(exportNodes(ctx, { inboundPort: '1234' })).toHaveLength(1);
     expect(() => exportNodes(ctx, { inboundPort: '1234', ownEnabled: 'true' })).toThrow(/ownRole/);
+  });
+});
+
+// Hysteria2：钩子生成入站 JSON、导出节点集合
+const PIN = ('ab'.repeat(32).toUpperCase().match(/../g) as string[]).join(':');
+const PEM = '-----BEGIN CERTIFICATE-----\nMIIBsolo\n-----END CERTIFICATE-----\n';
+const hy2Facts = [
+  `::fact::hy2_pin_sha256=${PIN}`,
+  `::fact::hy2_cert_b64=${Buffer.from(PEM).toString('base64')}`,
+  '::fact::hy2_sni=www.microsoft.com',
+  '::result::ok',
+];
+
+function soloPlan() {
+  return PlanSchema.parse({
+    schemaVersion: 2,
+    name: 'solo-plan',
+    topology: 'single',
+    scheme: 'single-3xui',
+    hosts: { main: 'solo' },
+    systemState: { solo: 'fresh' },
+    security: { sshKeyLogin: false, disablePassword: false, sshPort: 22 },
+    inputs: { inboundPort: '24680' },
+    options: { agent: false },
+  });
+}
+
+describe('single-3xui：Hysteria2', () => {
+  it('add-hysteria2：with.inboundPort、hy2 入站 JSON（含 hy2 密码、不含 Reality 私钥）；add-inbound 不带 hy2 JSON', async () => {
+    const h = await makeHarness({ root: playbooksDir(), hosts: { solo: '10.0.0.9' } });
+    h.net.rules['solo/common/probe/system'] = { out: ['::fact::os_family=apt', '::result::ok'] };
+    h.net.rules['solo/single-3xui/add-hysteria2'] = { out: hy2Facts };
+    const res = await h.orch.run(soloPlan());
+    expect(res.ok, res.message).toBe(true);
+
+    const script = (id: string) => h.net.scripts.find((x) => x.stepId === id)?.stdin ?? '';
+    const hy2 = script('single-3xui/add-hysteria2');
+    expect(hy2).toMatch(/export WITH_INBOUND_PORT=24680\n/);
+    const b64 = /export SECRET_HY2_INBOUND_JSON_B64=(\S+)/.exec(hy2)?.[1] ?? '';
+    const inbound = JSON.parse(Buffer.from(b64.replace(/'/g, ''), 'base64').toString('utf8'));
+    expect(inbound).toMatchObject({
+      protocol: 'hysteria',
+      port: 24680,
+      tag: 'vps-pilot-hy2-24680',
+    });
+    const password = (await h.vault.get('deploy/solo/single-3xui/hy2Password')) as string;
+    expect(password).toMatch(/^[A-Za-z0-9]{32}$/);
+    expect(JSON.parse(inbound.settings).clients[0].auth).toBe(password);
+    expect(JSON.parse(inbound.streamSettings).hysteriaSettings.masquerade.url).toBe(
+      'https://www.microsoft.com',
+    );
+    // hy2 步骤里不带 Reality 入站 JSON；Reality 的 add-inbound 里不带 hy2 JSON
+    expect(hy2).not.toContain('SECRET_INBOUND_JSON_B64');
+    expect(script('single-3xui/add-inbound')).not.toContain('SECRET_HY2_INBOUND_JSON_B64');
+    // 顺序：add-inbound -> add-hysteria2 -> xray-hardening
+    const ev = h.net.events;
+    expect(ev.indexOf('end solo/single-3xui/add-inbound')).toBeLessThan(
+      ev.indexOf('start solo/single-3xui/add-hysteria2'),
+    );
+    expect(ev.indexOf('end solo/single-3xui/add-hysteria2')).toBeLessThan(
+      ev.indexOf('start solo/single-3xui/xray-hardening'),
+    );
+  });
+
+  it('导出：Reality + Hysteria2 都在 share-links / mihomo / sing-box 里；share-link.txt 仍是 Reality', async () => {
+    const h = await makeHarness({ root: playbooksDir(), hosts: { solo: '10.0.0.9' } });
+    h.net.rules['solo/common/probe/system'] = { out: ['::fact::os_family=apt', '::result::ok'] };
+    h.net.rules['solo/single-3xui/add-hysteria2'] = { out: hy2Facts };
+    const res = await h.orch.run(soloPlan());
+    expect(res.ok, res.message).toBe(true);
+    const password = (await h.vault.get('deploy/solo/single-3xui/hy2Password')) as string;
+
+    const links = readFileSync(join(res.outputsDir, 'share-links.txt'), 'utf8').trim().split('\n');
+    expect(links).toHaveLength(2);
+    expect(links[0]?.startsWith('vless://')).toBe(true);
+    expect(links[1]).toBe(
+      `hysteria2://${password}@10.0.0.9:24680/?sni=www.microsoft.com&insecure=0&pinSHA256=${PIN}#vps-pilot-reality-hy2`,
+    );
+    expect(readFileSync(join(res.outputsDir, 'share-link.txt'), 'utf8').trim()).toBe(links[0]);
+
+    const mihomo = parse(readFileSync(join(res.outputsDir, 'mihomo.yaml'), 'utf8')) as {
+      proxies: Array<Record<string, unknown>>;
+    };
+    expect(mihomo.proxies.map((p) => `${p.name}:${p.type}:${p.server}:${p.port}`)).toEqual([
+      'vps-pilot-reality:vless:10.0.0.9:24680',
+      'vps-pilot-reality-hy2:hysteria2:10.0.0.9:24680',
+    ]);
+    expect(mihomo.proxies[1]).toMatchObject({
+      fingerprint: 'ab'.repeat(32),
+      'skip-cert-verify': false,
+      password,
+    });
+    const outs = JSON.parse(
+      readFileSync(join(res.outputsDir, 'sing-box-outbounds.json'), 'utf8'),
+    ) as Array<{ type: string; tls: { certificate?: string } }>;
+    expect(outs.map((o) => o.type)).toEqual(['vless', 'hysteria2']);
+    expect(outs[1]?.tls.certificate).toBe(PEM);
+    // 单节点文件仍只含 Reality
+    expect(
+      JSON.parse(readFileSync(join(res.outputsDir, 'sing-box-outbound.json'), 'utf8')).type,
+    ).toBe('vless');
+  });
+
+  it('缺 Hysteria2 事实：只导出 Reality，并给出警告（不失败）', async () => {
+    const h = await makeHarness({ root: playbooksDir(), hosts: { solo: '10.0.0.9' } });
+    h.net.rules['solo/common/probe/system'] = { out: ['::fact::os_family=apt', '::result::ok'] };
+    const res = await h.orch.run(soloPlan());
+    expect(res.ok, res.message).toBe(true);
+    expect(existsSync(join(res.outputsDir, 'share-links.txt'))).toBe(false);
+    const mihomo = parse(readFileSync(join(res.outputsDir, 'mihomo.yaml'), 'utf8')) as {
+      proxies: unknown[];
+    };
+    expect(mihomo.proxies).toHaveLength(1);
+  });
+
+  it('client-probe 日志注明 Hysteria2（UDP）未从本机探测', async () => {
+    const ctx = (protocols: string[]) =>
+      ({ scheme: { def: { capabilities: { protocols } } } }) as never;
+    expect(udpProbeNote(ctx(['reality', 'hysteria2']))).toEqual([
+      'Hysteria2（UDP）未从本机探测，服务端已确认在监听',
+    ]);
+    expect(udpProbeNote(ctx(['reality']))).toEqual([]);
   });
 });

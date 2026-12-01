@@ -76,7 +76,12 @@ export interface SchemeHooks {
    * 额外注入为 SECRET_* 的值（例如由密钥拼出的入站 JSON）。
    * withParams 是当前步骤解析后的 with 参数（例如入站端口 inboundPort）。
    */
-  extraSecrets?(ctx: RunContext, withParams: Record<string, string>): Record<string, string>;
+  extraSecrets?(
+    ctx: RunContext,
+    withParams: Record<string, string>,
+    /** 当前步骤（用 key 区分同一方案里需要不同额外密钥的步骤） */
+    step: Pick<ResolvedStep, 'key'>,
+  ): Record<string, string>;
 }
 
 /**

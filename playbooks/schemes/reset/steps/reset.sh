@@ -10,6 +10,8 @@ BASELINE_DIR=/var/backups/vps-pilot/baseline
 # relay-landing 创建的服务与 sysctl 文件的位置（单独成变量，便于测试时指向临时目录）
 RESET_UNIT_DIR=/etc/systemd/system
 RESET_FORWARD_SYSCTL=/etc/sysctl.d/90-vps-pilot-forward.conf
+# add-hysteria2 的自签证书目录（入站随 3x-ui 卸载消失，证书目录单独删除）
+RESET_HY2_DIR=/etc/x-ui/vps-pilot-hy2
 
 OUR_FILES=(
   /etc/sysctl.d/90-vps-pilot-net.conf
@@ -58,7 +60,7 @@ reset__xui_ours() {
 
 reset__our_files_present() {
   local f
-  for f in "${OUR_FILES[@]}" /swapfile-vps-pilot /var/lib/vps-pilot; do
+  for f in ${OUR_FILES[@]+"${OUR_FILES[@]}"} "$RESET_HY2_DIR" /swapfile-vps-pilot /var/lib/vps-pilot; do
     [[ -e "$f" ]] && return 0
   done
   return 1
@@ -195,9 +197,21 @@ reset__fw_inbound() {
   done <"$f"
 }
 
+# 删除 add-hysteria2 记录的 UDP 端口放行规则（规则同 reset__fw_inbound）。
+reset__fw_inbound_udp() {
+  local f="${VP_STATE_DIR}/fw-inbound-udp-port" port
+  [[ -f "$f" ]] || return 0
+  while IFS= read -r port || [[ -n "$port" ]]; do
+    if [[ "$port" =~ ^[0-9]+$ ]]; then
+      fw_delete_allow_udp "$port"
+    fi
+  done <"$f"
+}
+
 reset__firewall() {
   command -v ufw >/dev/null 2>&1 || return 0
   reset__fw_inbound
+  reset__fw_inbound_udp
   if [[ "$(reset__inv UFW)" == "active" ]]; then
     vp_log "防火墙原本就是开启的，保留；本工具为节点端口加的放行规则已删除"
   elif grep -E 'inactive|not installed' "${BASELINE_DIR}/ufw.txt" >/dev/null 2>&1; then
@@ -220,14 +234,14 @@ OUR_PACKAGES=(curl ca-certificates openssl tar socat cron tzdata jq iproute2 pro
 reset__purge_new_packages() {
   [[ "${IN_PURGE_PACKAGES:-true}" == "true" && -s "${BASELINE_DIR}/packages.txt" ]] || return 0
   local p purge=()
-  for p in "${OUR_PACKAGES[@]}"; do
+  for p in ${OUR_PACKAGES[@]+"${OUR_PACKAGES[@]}"}; do
     if pkg_installed "$p" && ! grep -Fx "$p" "${BASELINE_DIR}/packages.txt" >/dev/null; then
       purge+=("$p")
     fi
   done
   if ((${#purge[@]} > 0)); then
     vp_log "卸载基线之后由本工具安装的软件包：${purge[*]}"
-    apt-get "${VP_APT_OPTS[@]}" -y purge "${purge[@]}" || vp_warn "部分软件包卸载失败"
+    apt-get "${VP_APT_OPTS[@]}" -y purge ${purge[@]+"${purge[@]}"} || vp_warn "部分软件包卸载失败"
   fi
 }
 
@@ -251,6 +265,7 @@ step_apply() {
     vp_log "保留原有服务：web=${web:-无} docker=${docker:-0}（本工具不会停止或卸载它们）"
   fi
   reset__firewall
+  rm -rf "$RESET_HY2_DIR"
   reset__swap
   if [[ -e /etc/sysctl.d/90-vps-pilot-exit.conf ]]; then
     RESET_EXIT_FP=1 # 供 verify 检查 tcp_timestamps 是否恢复
@@ -263,7 +278,7 @@ step_apply() {
   if [[ -e /etc/ssh/sshd_config.d/01-vps-pilot.conf ]]; then
     had_harden=1
   fi
-  rm -f "${OUR_FILES[@]}"
+  rm -f ${OUR_FILES[@]+"${OUR_FILES[@]}"}
   rmdir /etc/vps-pilot 2>/dev/null || true
   systemctl daemon-reload >/dev/null 2>&1 || true
   if ((had_harden == 1)); then

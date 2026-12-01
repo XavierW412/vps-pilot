@@ -1,5 +1,5 @@
 id: reset
-version: 0.5.0
+version: 0.6.0
 title: 还原（撤销本工具的改动）
 description: |
   按基线记录撤销本工具做过的改动：卸载 3x-ui、撤销中转转发 / 落地放行规则（服务、nftables 表、规则文件，ip_forward 恢复为基线值）、删除写入的配置、关闭创建的 swap、恢复时区、

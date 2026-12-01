@@ -21,7 +21,7 @@ vps-pilot reset <主机>
 ### reset 做了什么
 
 1. 停止并删除 3x-ui：`/usr/local/x-ui`、`/etc/x-ui`、`/var/log/x-ui`、服务文件、`/usr/bin/x-ui`、它带的 fail2ban jail；
-2. 防火墙：如果基线里是关闭的，就清空规则并关闭（现状模式下只有本工具开启过防火墙——`/var/lib/vps-pilot/firewall-enabled-by-us` 标记存在——才清空，否则保留用户原有的 ufw 规则）；如果基线时 ufw 就是开启的，保留用户的 ufw；无论走哪个分支，都会先删除 add-inbound 为节点端口加的放行规则（记录在 `/var/lib/vps-pilot/fw-inbound-port`，ufw 只删完全相同的规则，ufw 命令不存在则跳过），这一步在删除 `/var/lib/vps-pilot` 之前完成；停止残留的回滚定时器；
+2. 防火墙：如果基线里是关闭的，就清空规则并关闭（现状模式下只有本工具开启过防火墙——`/var/lib/vps-pilot/firewall-enabled-by-us` 标记存在——才清空，否则保留用户原有的 ufw 规则）；如果基线时 ufw 就是开启的，保留用户的 ufw；无论走哪个分支，都会先删除 add-inbound 为节点端口加的放行规则（记录在 `/var/lib/vps-pilot/fw-inbound-port`，ufw 只删完全相同的规则，ufw 命令不存在则跳过），这一步在删除 `/var/lib/vps-pilot` 之前完成；add-hysteria2 记录的 UDP 放行规则（`fw-inbound-udp-port`）同样删除，Hysteria2 自签证书目录 `/etc/x-ui/vps-pilot-hy2` 也一并删除（verify 检查它已不存在）；停止残留的回滚定时器；
 3. 关闭并删除 `/swapfile-vps-pilot`，从 `/etc/fstab` 去掉；
 4. 删除本工具写入的配置：`/etc/sysctl.d/90-vps-pilot-*`、needrestart、journald、fail2ban 的配置文件，
    以及基线里没有的 `/etc/apt/apt.conf.d/20auto-upgrades`；

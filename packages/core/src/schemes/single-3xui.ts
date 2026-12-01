@@ -5,6 +5,13 @@ import { checkServerIdentity, connect as tlsConnect } from 'node:tls';
 import { failed, outcome, type RunContext, secretsOfRole } from '../engine/context.js';
 import { registerLocalAction, registerSchemeHooks } from '../engine/runner.js';
 import {
+  buildXuiHysteria2Inbound,
+  type Hysteria2Node,
+  hysteria2ShareLink,
+  mihomoHysteria2Proxy,
+  singBoxHysteria2Outbound,
+} from '../export/hysteria2.js';
+import {
   buildXuiRealityInbound,
   mihomoConfig,
   type RealityNode,
@@ -90,11 +97,27 @@ export function realityNode(
   };
 }
 
+/** 方案是否声明支持 Hysteria2（capabilities.protocols）。 */
+function hasHysteria2(ctx: RunContext): boolean {
+  return ctx.scheme.def.capabilities.protocols.includes('hysteria2');
+}
+
 registerSchemeHooks(SCHEME_ID, {
-  extraSecrets(ctx, withParams): Record<string, string> {
+  extraSecrets(ctx, withParams, step): Record<string, string> {
     // 入站端口来自步骤的 with.inboundPort；方案没有任何端口信息的步骤（例如 install-3xui）不需要入站 JSON
     const port = inboundPortOf(ctx, withParams);
     if (port === undefined) return {};
+    // Hysteria2 入站：只有 add-hysteria2 步骤需要（含 hy2 密码，不带 Reality 私钥）
+    if (step.key === `${SCHEME_ID}/add-hysteria2`) {
+      const hy2 = buildXuiHysteria2Inbound({
+        port,
+        remark: `${ctx.state.inputs.remark || 'vps-pilot-reality'}-hy2`,
+        password: secret(ctx, 'hy2Password'),
+        email: `vps-pilot-hy2-${port}`,
+        target: ctx.state.inputs.realityTarget ?? '',
+      });
+      return { hy2InboundJsonB64: Buffer.from(JSON.stringify(hy2)).toString('base64') };
+    }
     const inbound = buildXuiRealityInbound({
       port,
       remark: ctx.state.inputs.remark || 'vps-pilot-reality',
@@ -161,6 +184,11 @@ function tlsProbe(
   });
 }
 
+/** Node 没有 QUIC 客户端，Hysteria2（UDP）无法从本机探测；在探测日志里写明。 */
+export function udpProbeNote(ctx: RunContext): string[] {
+  return hasHysteria2(ctx) ? ['Hysteria2（UDP）未从本机探测，服务端已确认在监听'] : [];
+}
+
 registerLocalAction('client-probe', async (ctx, _step, withParams) => {
   const node = realityNode(ctx, withParams);
   if (!Number.isInteger(node.port) || node.port <= 0) {
@@ -179,7 +207,7 @@ registerLocalAction('client-probe', async (ctx, _step, withParams) => {
   }
   const tls = await tlsProbe(node.server, node.port, node.sni, 10_000);
   if (!tls.ok) return failed('E_CLIENT_TLS_FAIL', tls.detail);
-  return outcome('ok', { facts: { client_probe: 'ok' }, log: [tls.detail] });
+  return outcome('ok', { facts: { client_probe: 'ok' }, log: [tls.detail, ...udpProbeNote(ctx)] });
 });
 
 /** export-reality 要导出的节点：主节点 + （可选）中转机自己的节点。 */
@@ -209,23 +237,71 @@ export function exportNodes(ctx: RunContext, withParams: Record<string, string>)
   return nodes;
 }
 
+/**
+ * 一个出口的 Hysteria2 节点：端口与对应的 Reality 节点相同（UDP），名字加 -hy2 后缀。
+ * 密码取自出口角色的密钥，证书指纹 / PEM / SNI 取自出口角色的事实（add-hysteria2 输出）；缺任何一项返回 undefined。
+ */
+export function hysteria2NodeFor(ctx: RunContext, reality: RealityNode, exitRole: string) {
+  const facts = ctx.state.facts[exitRole] ?? {};
+  const pin = facts.hy2_pin_sha256;
+  const certB64 = facts.hy2_cert_b64;
+  const sni = facts.hy2_sni;
+  const password = secretsOfRole(ctx, exitRole).hy2Password;
+  if (!pin || !certB64 || !sni || !password) return undefined;
+  const node: Hysteria2Node = {
+    name: `${reality.name}-hy2`,
+    server: reality.server,
+    port: reality.port,
+    password,
+    sni,
+    pinSHA256: pin,
+    certPem: Buffer.from(certB64, 'base64').toString('utf8'),
+  };
+  return node;
+}
+
+/** 与 exportNodes 对应的 Hysteria2 节点（方案声明了 hysteria2 才导出）；缺事实的出口记入 missing。 */
+export function exportHysteria2Nodes(
+  ctx: RunContext,
+  withParams: Record<string, string>,
+): { nodes: Hysteria2Node[]; missing: string[] } {
+  const out: { nodes: Hysteria2Node[]; missing: string[] } = { nodes: [], missing: [] };
+  if (!hasHysteria2(ctx)) return out;
+  const reals = exportNodes(ctx, withParams);
+  const roles = [
+    withParams.exitRole ?? ctx.role,
+    ...(reals.length > 1 ? [withParams.ownRole as string] : []),
+  ];
+  reals.forEach((r, i) => {
+    const role = roles[i] as string;
+    const n = hysteria2NodeFor(ctx, r, role);
+    if (n) out.nodes.push(n);
+    else out.missing.push(role);
+  });
+  return out;
+}
+
 registerLocalAction('export-reality', async (ctx, _step, withParams) => {
   const nodes = exportNodes(ctx, withParams);
   const primary = nodes[0] as RealityNode;
   if (nodes.some((n) => !n.sni || !Number.isInteger(n.port) || n.port <= 0)) {
     return failed('E_EXPORT', '缺少节点参数');
   }
+  const hy2 = exportHysteria2Nodes(ctx, withParams);
   mkdirSync(ctx.outputsDir, { recursive: true });
-  const multi = nodes.length > 1;
+  // 有 Hysteria2 节点时一定走多节点文件格式
+  const multi = nodes.length > 1 || hy2.nodes.length > 0;
   const files: Record<string, string> = {
     // share-link.txt 始终是主节点（CLI 用它显示链接和二维码）
     'share-link.txt': `${vlessShareLink(primary)}\n`,
-    'mihomo.yaml': mihomoConfig(nodes),
+    'mihomo.yaml': mihomoConfig(nodes, hy2.nodes.map(mihomoHysteria2Proxy)),
     'sing-box-outbound.json': `${JSON.stringify(singBoxOutbound(primary), null, 2)}\n`,
   };
   if (multi) {
-    files['share-links.txt'] = `${nodes.map(vlessShareLink).join('\n')}\n`;
-    files['sing-box-outbounds.json'] = `${JSON.stringify(nodes.map(singBoxOutbound), null, 2)}\n`;
+    const links = [...nodes.map(vlessShareLink), ...hy2.nodes.map(hysteria2ShareLink)];
+    const outbounds = [...nodes.map(singBoxOutbound), ...hy2.nodes.map(singBoxHysteria2Outbound)];
+    files['share-links.txt'] = `${links.join('\n')}\n`;
+    files['sing-box-outbounds.json'] = `${JSON.stringify(outbounds, null, 2)}\n`;
   }
   for (const [name, content] of Object.entries(files)) {
     writeFileSync(join(ctx.outputsDir, name), content, { mode: 0o600 });
@@ -236,5 +312,8 @@ registerLocalAction('export-reality', async (ctx, _step, withParams) => {
       rmSync(join(ctx.outputsDir, name), { force: true });
     }
   }
-  return outcome('ok', { facts: { exported_at: new Date().toISOString() } });
+  const warnings = hy2.missing.map(
+    (role) => `没有找到角色 ${role} 的 Hysteria2 证书事实或密码，未导出该出口的 Hysteria2 节点`,
+  );
+  return outcome('ok', { facts: { exported_at: new Date().toISOString() }, warnings });
 });
