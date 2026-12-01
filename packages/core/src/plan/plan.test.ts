@@ -4,8 +4,16 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadScheme } from '../playbook/loader.js';
 import type { HostRecord } from '../store/hosts.js';
+import { avoidPorts, defaultSshPort } from './ssh-port.js';
 import { PlanStore } from './store.js';
-import { type Plan, PlanSchema, RECOMMENDED_SECURITY, securityTemplateValues } from './types.js';
+import {
+  LEGACY_SECURITY,
+  type Plan,
+  PlanSchema,
+  randomSshPort,
+  recommendedSecurity,
+  securityTemplateValues,
+} from './types.js';
 import { validatePlan } from './validate.js';
 
 const scheme = loadScheme('single-3xui');
@@ -27,7 +35,7 @@ const hosts = { get: (id: string) => (known.has(id) ? ({ id } as HostRecord) : u
 describe('PlanSchema', () => {
   it('省略 security / options 时得到推荐值', () => {
     const p = plan();
-    expect(p.security).toEqual(RECOMMENDED_SECURITY);
+    expect(p.security).toEqual(LEGACY_SECURITY);
     expect(p.options).toEqual({ agent: true, agentConfirm: true });
     expect(p.inputs).toEqual({});
   });
@@ -42,7 +50,7 @@ describe('PlanSchema', () => {
         hosts: {},
         security: { sshPort: 2200 },
       }).security,
-    ).toEqual({ ...RECOMMENDED_SECURITY, sshPort: 2200 });
+    ).toEqual({ ...LEGACY_SECURITY, sshPort: 2200 });
   });
 
   it('拒绝未知字段和非法 name', () => {
@@ -51,7 +59,7 @@ describe('PlanSchema', () => {
   });
 
   it('securityTemplateValues', () => {
-    expect(securityTemplateValues(RECOMMENDED_SECURITY)).toEqual({
+    expect(securityTemplateValues(LEGACY_SECURITY)).toEqual({
       sshKeyLogin: 'true',
       disablePassword: 'true',
       sshPort: '22',
@@ -59,9 +67,24 @@ describe('PlanSchema', () => {
       firewall: 'false',
       sshPortChanged: 'false',
     });
-    expect(securityTemplateValues({ ...RECOMMENDED_SECURITY, sshPort: 2222 }).sshPortChanged).toBe(
+    expect(securityTemplateValues({ ...LEGACY_SECURITY, sshPort: 2222 }).sshPortChanged).toBe(
       'true',
     );
+  });
+});
+
+describe('randomSshPort / recommendedSecurity', () => {
+  it('随机端口在 10000-19999，且不与面板端口范围重叠', () => {
+    for (let i = 0; i < 200; i++) {
+      const n = randomSshPort();
+      expect(n).toBeGreaterThanOrEqual(10000);
+      expect(n).toBeLessThanOrEqual(19999);
+    }
+  });
+  it('recommendedSecurity 除端口外与固定值一致', () => {
+    const s = recommendedSecurity();
+    expect({ ...s, sshPort: 22 }).toEqual(LEGACY_SECURITY);
+    expect(s.sshPort).toBeGreaterThanOrEqual(10000);
   });
 });
 
@@ -112,6 +135,40 @@ describe('PlanStore', () => {
   });
 });
 
+describe('validatePlan：SSH 端口与节点端口', () => {
+  const single = loadScheme('single-3xui');
+  it('SSH 端口等于 port 类型输入（含默认值 443）时报错；22 或不同端口通过', () => {
+    const mk = (security: Record<string, unknown>, inputs: Record<string, string> = {}) =>
+      PlanSchema.parse({
+        schemaVersion: 1,
+        name: 'p',
+        scheme: 'single-3xui',
+        hosts: { main: 'h1' },
+        systemState: { h1: 'fresh' },
+        security,
+        inputs,
+      });
+    expect(validatePlan(mk({ sshPort: 443 }), single, hosts).join()).toMatch(/不能与节点端口相同/);
+    expect(
+      validatePlan(mk({ sshPort: 8443 }, { inboundPort: '8443' }), single, hosts).join(),
+    ).toMatch(/不能与节点端口相同/);
+    expect(validatePlan(mk({ sshPort: 12345 }), single, hosts)).toEqual([]);
+    expect(validatePlan(mk({ sshPort: 22 }), single, hosts)).toEqual([]);
+  });
+});
+
+describe('defaultSshPort', () => {
+  it('顺序：主机现有端口 → 上次部署端口 → 随机（避开节点端口）', () => {
+    expect(defaultSshPort({ hostPorts: [12345], previousPort: 15000, random: 11000 })).toBe(12345);
+    expect(defaultSshPort({ hostPorts: [22], previousPort: 15000, random: 11000 })).toBe(15000);
+    expect(defaultSshPort({ hostPorts: [22], random: 11000 })).toBe(11000);
+    expect(defaultSshPort({ hostPorts: [22], random: 11000, taken: [11000] })).toBe(11001);
+    const r = defaultSshPort({ hostPorts: [22] });
+    expect(r).toBeGreaterThanOrEqual(10000);
+    expect(avoidPorts(19999, [19999])).toBe(10000);
+  });
+});
+
 describe('validatePlan', () => {
   it('合法计划无错误', () => {
     expect(validatePlan(plan(), scheme, hosts)).toEqual([]);
@@ -150,7 +207,7 @@ describe('validatePlan', () => {
 
   it('安全选项依赖', () => {
     const sec = (o: Partial<Plan['security']>): Plan['security'] => ({
-      ...RECOMMENDED_SECURITY,
+      ...LEGACY_SECURITY,
       ...o,
     });
     expect(

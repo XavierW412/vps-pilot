@@ -191,6 +191,7 @@ export async function newInteractive(env: Env, opts: PlanRunCliOptions = {}): Pr
     hosts: env.hosts.list(),
     hasProvider: Boolean(env.providers.active()),
     existingPlanNames: env.plans.names(),
+    previousSshPort: (hostId, schemeId) => env.deployments.load(hostId, schemeId)?.security.sshPort,
   };
   if (!selectableSchemes(ctx).length) throw new Error('没有可用的方案');
   const plan = await runWizard(buildTree(ctx), createWizardIO(env), ctx);

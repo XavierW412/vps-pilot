@@ -1,4 +1,11 @@
-import { type Plan, PlanSchema, RECOMMENDED_SECURITY, type Security } from '../plan/types.js';
+import { defaultSshPort, portInputValues } from '../plan/ssh-port.js';
+import {
+  type Plan,
+  PlanSchema,
+  randomSshPort,
+  recommendedSecurity,
+  type Security,
+} from '../plan/types.js';
 import { checkInputValue } from '../playbook/inputs.js';
 import type { InputDef, LoadedScheme } from '../playbook/types.js';
 import type { HostRecord } from '../store/hosts.js';
@@ -22,6 +29,8 @@ export interface Draft {
   /** 主机 id → 系统状态 */
   systemState: Record<string, 'fresh' | 'existing'>;
   security: Security;
+  /** 随机选好的 SSH 端口（创建草稿时生成一次；推荐配置和自定义的默认值都用它） */
+  suggestedSshPort: number;
   inputs: Record<string, string>;
   options: { agent: boolean; agentConfirm: boolean };
   securityMode?: 'recommended' | 'custom';
@@ -35,6 +44,8 @@ export interface WizardContext {
   /** 是否配置了排错用的模型供应商 */
   hasProvider: boolean;
   existingPlanNames: string[];
+  /** 该主机同方案上次部署状态里的 SSH 端口（没有则 undefined） */
+  previousSshPort?(hostId: string, schemeId: string): number | undefined;
 }
 
 interface NodeBase {
@@ -50,7 +61,7 @@ export type WizardNode =
   | (NodeBase & {
       kind: 'select';
       options(draft: Draft, ctx: WizardContext): WizardOption[];
-      apply(draft: Draft, value: string): void;
+      apply(draft: Draft, value: string, ctx: WizardContext): void;
     })
   | (NodeBase & {
       kind: 'text';
@@ -70,13 +81,43 @@ export type WizardNode =
       apply(draft: Draft, hostId: string): void;
     });
 
+/**
+ * 当前草稿下 SSH 端口的默认值：已改过端口的主机沿用现有端口，其次上次部署的端口，
+ * 否则取创建草稿时随机好的端口（撞上节点端口输入时顺延）。纯函数，返回上一步结果不变。
+ */
+export function suggestSshPort(
+  draft: Draft,
+  ctx: WizardContext,
+): { port: number; random: boolean } {
+  const ids = Object.values(draft.hosts);
+  const hostPorts = ids.map((id) => ctx.hosts.find((h) => h.id === id)?.sshPort ?? 22);
+  const previous = draft.scheme
+    ? ids
+        .map((id) => ctx.previousSshPort?.(id, draft.scheme as string))
+        .find((p) => p !== undefined)
+    : undefined;
+  const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
+  const taken = scheme ? portInputValues(scheme, draft.inputs) : [];
+  const port = defaultSshPort({
+    hostPorts,
+    previousPort: previous,
+    taken,
+    random: draft.suggestedSshPort,
+  });
+  const keep = hostPorts.some((p) => p !== 22) || previous !== undefined;
+  return { port, random: !keep };
+}
+
 export const CUSTOM_VALUE = '__custom__';
 
 export function newDraft(): Draft {
+  const port = randomSshPort();
   return {
     hosts: {},
     systemState: {},
-    security: { ...RECOMMENDED_SECURITY },
+    // 创建草稿时随机一次并保存，返回上一步不会重新随机
+    security: { ...recommendedSecurity(), sshPort: port },
+    suggestedSshPort: port,
     inputs: {},
     options: { agent: true, agentConfirm: true },
   };
@@ -297,18 +338,25 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
     kind: 'select',
     id: 'securityMode',
     question: '安全配置',
-    options: () => [
-      {
-        value: 'recommended',
-        label: '推荐配置',
-        hint: '密钥登录、关闭密码、端口 22、fail2ban；防火墙暂时关闭',
-        recommended: true,
-      },
-      { value: 'custom', label: '自定义' },
-    ],
-    apply: (draft, v) => {
+    options: (draft, ctx) => {
+      const s = suggestSshPort(draft, ctx);
+      const portText = s.random ? `SSH 端口随机（例如 ${s.port}）` : `沿用 SSH 端口 ${s.port}`;
+      return [
+        {
+          value: 'recommended',
+          label: '推荐配置',
+          hint: `密钥登录、关闭密码、${portText}、fail2ban；防火墙暂时关闭`,
+          recommended: true,
+        },
+        { value: 'custom', label: '自定义' },
+      ];
+    },
+    apply: (draft, v, ctx) => {
       draft.securityMode = v as 'recommended' | 'custom';
-      if (v === 'recommended') draft.security = { ...RECOMMENDED_SECURITY };
+      if (v === 'recommended') {
+        // 端口沿用草稿里已随机好的那个，保证返回上一步后不变
+        draft.security = { ...recommendedSecurity(), sshPort: suggestSshPort(draft, ctx).port };
+      }
     },
   });
   tree.push({
@@ -338,12 +386,18 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
   tree.push({
     kind: 'text',
     id: 'security:sshPort',
-    question: 'SSH 端口（不是 22 时需要你在云厂商安全组放行新端口）',
+    question:
+      'SSH 端口（默认随机高位端口；填 22 表示不改；不是 22 时需要在云厂商安全组放行新端口）',
     when: (draft) => isCustom(draft) && draft.security.sshKeyLogin,
-    initial: () => '22',
-    validate: (v) => {
+    initial: (draft, ctx) => String(suggestSshPort(draft, ctx).port),
+    validate: (v, draft, ctx) => {
       const n = Number(v.trim());
-      return Number.isInteger(n) && n >= 1 && n <= 65535 ? undefined : '请输入 1-65535 之间的端口';
+      if (!Number.isInteger(n) || n < 1 || n > 65535) return '请输入 1-65535 之间的端口';
+      const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
+      if (n !== 22 && scheme && portInputValues(scheme, draft.inputs).includes(n)) {
+        return 'SSH 端口不能与节点端口相同';
+      }
+      return undefined;
     },
     apply: (draft, v) => {
       draft.security.sshPort = Number(v.trim());

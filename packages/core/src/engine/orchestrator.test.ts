@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AgentRuntime } from '../agent/runtime.js';
-import { type Plan, PlanSchema } from '../plan/types.js';
+import { LEGACY_SECURITY, type Plan, PlanSchema } from '../plan/types.js';
 import { loadScheme } from '../playbook/loader.js';
 import { refFor } from '../store/deployments.js';
 import { HostStore } from '../store/hosts.js';
@@ -239,6 +239,36 @@ describe('单角色旧写法 deploy()', () => {
     expect(h.net.calls.get('solo/tmod/probe/probe')).toBeUndefined();
     expect(h.net.calls.get('solo/uno/hello')).toBe(1);
     expect(res.state.completedAt).toBeTruthy();
+  });
+});
+
+describe('deploy() 兼容层的默认 security', () => {
+  const sec = { ...LEGACY_SECURITY, sshPort: 12345 };
+
+  it('续跑且调用方没传 security：沿用上次状态里的 security', async () => {
+    const h = await harness();
+    h.net.rules['solo/uno/hello'] = FAIL;
+    const first = await h.orch.deploy({
+      hostId: 'solo',
+      schemeId: 'uno',
+      inputs: {},
+      security: sec,
+      noAgent: true,
+    });
+    expect(first.ok).toBe(false);
+    h.net.rules['solo/uno/hello'] = { code: 0, out: ['::result::ok'] };
+    const res = await h.orch.deploy({ hostId: 'solo', schemeId: 'uno', inputs: {}, resume: true });
+    expect(res.state.security.sshPort).toBe(12345);
+  });
+
+  it('新部署：随机高位端口；有上次状态时沿用上次的端口', async () => {
+    const h = await harness();
+    const first = await h.orch.deploy({ hostId: 'solo', schemeId: 'uno', inputs: {} });
+    const port = first.state.security.sshPort;
+    expect(port).toBeGreaterThanOrEqual(10000);
+    expect(port).toBeLessThanOrEqual(19999);
+    const again = await h.orch.deploy({ hostId: 'solo', schemeId: 'uno', inputs: {} });
+    expect(again.state.security.sshPort).toBe(port);
   });
 });
 

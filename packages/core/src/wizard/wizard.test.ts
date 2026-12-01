@@ -10,6 +10,8 @@ import {
   buildTree,
   type Draft,
   defaultPlanName,
+  newDraft,
+  suggestSshPort,
   type WizardContext,
   type WizardNode,
 } from './tree.js';
@@ -124,12 +126,32 @@ describe('向导：枚举所有路径', () => {
     expect(plan.security).toEqual({
       sshKeyLogin: true,
       disablePassword: true,
-      sshPort: 22,
+      sshPort: plan.security.sshPort,
       fail2ban: true,
       firewall: false,
     });
+    expect(plan.security.sshPort).toBeGreaterThanOrEqual(10000);
+    expect(plan.security.sshPort).toBeLessThanOrEqual(19999);
     expect(plan.systemState).toEqual({ h1: 'fresh' });
     expect(plan.inputs.inboundPort).toBe('443');
+  });
+
+  it('推荐配置的 hint 显示实际端口；自定义的端口默认值是同一个端口，可改为 22', () => {
+    const ctx = ctxOf();
+    const tree = buildTree(ctx);
+    const draft = newDraft();
+    const port = draft.suggestedSshPort;
+    const mode = tree.find((n) => n.id === 'securityMode');
+    const opts = mode?.kind === 'select' ? mode.options(draft, ctx) : [];
+    expect(opts[0]?.hint).toContain(String(port));
+    const portNode = tree.find((n) => n.id === 'security:sshPort');
+    expect(portNode?.kind).toBe('text');
+    if (portNode?.kind === 'text') {
+      expect(portNode.initial?.(draft, ctx)).toBe(String(port));
+      expect(portNode.validate?.('22', draft, ctx)).toBeUndefined();
+      portNode.apply(draft, '22');
+      expect(draft.security.sshPort).toBe(22);
+    }
   });
 
   it('自定义安全：改端口 + 不要密钥登录时的联动', async () => {
@@ -216,7 +238,68 @@ describe('向导：枚举所有路径', () => {
   });
 });
 
+describe('向导：SSH 端口默认值', () => {
+  const draftFor = (): Draft => ({
+    ...newDraft(),
+    scheme: 'single-3xui',
+    hosts: { main: 'h1' },
+    inputs: { inboundPort: '443' },
+  });
+
+  it('主机记录端口 ≠ 22：沿用；推荐配置落到该端口', async () => {
+    const records = makeHosts().records.map((r) => ({ ...r, sshPort: 12345 }));
+    const ctx = ctxOf({ hosts: records });
+    expect(suggestSshPort(draftFor(), ctx)).toEqual({ port: 12345, random: false });
+    const plan = await runWizard(buildTree(ctx), replayIo([], []), ctx);
+    expect(plan.security.sshPort).toBe(12345);
+  });
+
+  it('主机记录是 22 但有上次部署状态：沿用上次端口', () => {
+    const ctx = ctxOf({ previousSshPort: () => 14567 });
+    expect(suggestSshPort(draftFor(), ctx).port).toBe(14567);
+  });
+
+  it('都没有：随机端口，避开节点端口', () => {
+    const ctx = ctxOf();
+    const d = draftFor();
+    const s = suggestSshPort(d, ctx);
+    expect(s.random).toBe(true);
+    expect(s.port).toBe(d.suggestedSshPort);
+    const d2 = { ...d, suggestedSshPort: 10000, inputs: { inboundPort: '10000' } };
+    expect(suggestSshPort(d2, ctx).port).toBe(10001);
+  });
+
+  it('自定义的 sshPort 节点拒绝与节点端口相同的值', () => {
+    const ctx = ctxOf();
+    const node = buildTree(ctx).find((n) => n.id === 'security:sshPort');
+    expect(node?.kind === 'text' && node.validate?.('443', draftFor(), ctx)).toMatch(/节点端口/);
+    expect(node?.kind === 'text' && node.validate?.('22', draftFor(), ctx)).toBeUndefined();
+  });
+});
+
 describe('向导：返回上一步', () => {
+  it('退回后重选推荐配置，端口不变', async () => {
+    const ctx = ctxOf();
+    let backs = 0;
+    const ports: number[] = [];
+    const io: WizardIO = {
+      async ask(node, draft, c) {
+        if (node.id === 'securityMode') {
+          ports.push(draft.suggestedSshPort);
+        }
+        if (node.id === 'agent' && backs === 0) {
+          backs++;
+          return { back: true };
+        }
+        return replayIo([], []).ask(node, draft, c);
+      },
+    };
+    const plan = await runWizard(buildTree(ctx), io, ctx);
+    expect(ports).toHaveLength(2);
+    expect(new Set(ports).size).toBe(1);
+    expect(plan.security.sshPort).toBe(ports[0]);
+  });
+
   it('后退后草稿恢复，重新回答走另一分支', async () => {
     const ctx = ctxOf();
     const asked: string[] = [];

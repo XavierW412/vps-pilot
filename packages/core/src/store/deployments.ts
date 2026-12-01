@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { type Plan, RECOMMENDED_SECURITY, type Security } from '../plan/types.js';
+import { LEGACY_SECURITY, type Plan, type Security } from '../plan/types.js';
 import type { StepStatus } from '../playbook/output.js';
 import type { LoadedScheme } from '../playbook/types.js';
 import { readJson, writeJson } from './json-file.js';
@@ -59,7 +59,7 @@ export function migrateState(raw: DeploymentStateV1 | DeploymentState): Deployme
     version: 2,
     planName: `${hostId}-${raw.schemeId}`,
     hosts: { main: hostId },
-    security: { ...RECOMMENDED_SECURITY },
+    security: { ...LEGACY_SECURITY },
     facts: { main: facts },
     steps: Object.fromEntries(Object.entries(steps).map(([k, v]) => [`main:${k}`, v])),
   };

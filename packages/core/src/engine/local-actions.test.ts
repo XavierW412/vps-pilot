@@ -41,6 +41,7 @@ function fakeCtx(
     state: { inputs: {}, facts: { main: {} } },
     scheme: { lock: {}, def: { hosts: ['main'] } },
     security: {},
+    log: () => {},
   };
   return ctx as unknown as RunContext;
 }
@@ -182,9 +183,10 @@ describe('ssh-port-probe', () => {
   it('连不上：E_SSH_PORT_BLOCKED，提示放行安全组与 --resume，不改主机记录', async () => {
     const { h, ctx } = await keyHost();
     h.net.rejectConnect = (t) => (t.port === 2222 ? 'connect ETIMEDOUT' : undefined);
-    const r = await run(ctx, 'ssh-port-probe', { newPort: '2222' });
+    const r = await run(ctx, 'ssh-port-probe', { newPort: '2222', retryDelayMs: '0' });
     expect(r.status).toBe('failed');
     expect(r.error?.code).toBe('E_SSH_PORT_BLOCKED');
+    expect(h.net.targets.filter((t) => t.port === 2222)).toHaveLength(3);
     expect(r.error?.message).toContain('安全组');
     expect(r.error?.message).toContain('TCP 2222');
     expect(r.error?.message).toContain('--resume');
@@ -192,6 +194,27 @@ describe('ssh-port-probe', () => {
     expect(r.error?.message).not.toContain('没有失联');
     expect(h.hosts.require('solo').sshPort).toBe(22);
     expect(ctx.host.sshPort).toBe(22);
+  });
+
+  it('前两次失败、第三次成功：通过', async () => {
+    const { h, ctx } = await keyHost();
+    let n = 0;
+    h.net.rejectConnect = (t) =>
+      t.port === 2222 && ++n <= 2 ? 'Connection lost before handshake' : undefined;
+    const r = await run(ctx, 'ssh-port-probe', { newPort: '2222', retryDelayMs: '0' });
+    expect(r.status).toBe('ok');
+    expect(h.hosts.require('solo').sshPort).toBe(2222);
+  });
+
+  it('三次都中途断开：提示本机网络 / 代理，不是只说安全组', async () => {
+    const { h, ctx } = await keyHost();
+    h.net.rejectConnect = (t) => (t.port === 2222 ? 'Connection lost before handshake' : undefined);
+    const r = await run(ctx, 'ssh-port-probe', { newPort: '2222', retryDelayMs: '0' });
+    expect(r.error?.code).toBe('E_SSH_PORT_BLOCKED');
+    expect(r.error?.message).toContain('本机网络或代理');
+    expect(r.error?.message).toContain('--resume');
+    expect(r.error?.message).toContain('TCP 2222');
+    expect(h.hosts.require('solo').sshPort).toBe(22);
   });
 
   it('成功：主机记录改为新端口，ctx 同步，事实 ssh_port_verified=1，用的是密钥', async () => {
@@ -260,6 +283,7 @@ pipeline:
   - module: common/ssh-port
     with:
       newPort: "2222"
+      retryDelayMs: "0"
 `,
     [],
   );

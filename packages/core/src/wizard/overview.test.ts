@@ -123,6 +123,7 @@ describe('buildOverview', () => {
       hosts,
     );
     expect(o.userActions.join('\n')).toContain('TCP 2222');
+    expect(o.userActions.join('\n')).toContain('ssh -p 2222');
     expect(o.userActions.join('\n')).toContain('host export-key h1');
     expect(o.userActions.join('\n')).toContain('已做加强备份');
     const none = buildOverview(plan({ security: { disablePassword: false } }), single, hosts);
