@@ -1,0 +1,812 @@
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import type { AgentRuntime } from '../agent/runtime.js';
+import { playbooksDir } from '../app.js';
+import { IncidentBook } from '../incidents/book.js';
+import { type Plan, PlanSchema } from '../plan/types.js';
+import { loadScheme } from '../playbook/loader.js';
+import { MemoryMasterKey, Vault } from '../secrets/vault.js';
+import type { ExecOptions, ExecResult, SshLike } from '../ssh/client.js';
+import { DeploymentStore, refFor } from '../store/deployments.js';
+import { type HostRecord, HostStore, hostSecretKeys } from '../store/hosts.js';
+import { Orchestrator } from './orchestrator.js';
+import { registerLocalAction } from './runner.js';
+import { SilentUi } from './ui.js';
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// ---------------------------------------------------------------------------
+// 假 SSH
+// ---------------------------------------------------------------------------
+
+interface Behavior {
+  out?: string[];
+  code?: number;
+  delayMs?: number;
+  /** 本次执行时连接断开（会话变为 closed） */
+  disconnect?: boolean;
+}
+type Rule = Behavior | ((stdin: string, count: number) => Behavior);
+
+class FakeSsh implements SshLike {
+  closed = false;
+  readonly hostKey = 'fake-host-key';
+  constructor(
+    readonly hostId: string,
+    private readonly net: FakeNet,
+  ) {}
+
+  async exec(command: string, opts: ExecOptions = {}): Promise<ExecResult> {
+    if (this.closed) throw new Error('closed');
+    if (command === 'id -u') return { code: 0, stdout: '0\n', stderr: '' };
+    if (command !== 'bash -s' && command !== 'sudo -n bash -s') {
+      return { code: 1, stdout: '', stderr: `unexpected command ${command}` };
+    }
+    const stdin = opts.stdin ?? '';
+    const id = /export VP_STEP_ID=(\S+)/.exec(stdin)?.[1] ?? '?';
+    const callKey = `${this.hostId}/${id}`;
+    const count = (this.net.calls.get(callKey) ?? 0) + 1;
+    this.net.calls.set(callKey, count);
+    this.net.scripts.push({ hostId: this.hostId, stepId: id, stdin });
+    const rule = this.net.rules[callKey];
+    const b: Behavior = (typeof rule === 'function' ? rule(stdin, count) : rule) ?? {};
+    this.net.events.push(`start ${callKey}`);
+    if (b.delayMs) await sleep(b.delayMs);
+    this.net.events.push(`end ${callKey}`);
+    if (b.disconnect) {
+      this.closed = true;
+      return { code: null, stdout: '', stderr: '', disconnected: true };
+    }
+    const lines =
+      b.out ??
+      (id === 'tmod/probe/probe' ? ['::fact::os_family=apt', '::result::ok'] : ['::result::ok']);
+    const stdout = `${lines.join('\n')}\n`;
+    opts.onStdout?.(stdout);
+    return { code: b.code ?? 0, stdout, stderr: '' };
+  }
+  close(): void {
+    this.closed = true;
+  }
+  onClose(): void {}
+  forwardLocal(): Promise<never> {
+    return Promise.reject(new Error('not supported'));
+  }
+}
+
+class FakeNet {
+  rules: Record<string, Rule> = {};
+  readonly events: string[] = [];
+  readonly calls = new Map<string, number>();
+  readonly scripts: Array<{ hostId: string; stepId: string; stdin: string }> = [];
+  private readonly current = new Map<string, FakeSsh>();
+  connects = 0;
+  /** 地址 → 主机 id */
+  constructor(private readonly byAddress: Record<string, string>) {}
+
+  connect = async (target: { host: string }): Promise<SshLike> => {
+    const hostId = this.byAddress[target.host] as string;
+    const cur = this.current.get(hostId);
+    if (cur && !cur.closed) return cur;
+    this.connects++;
+    const s = new FakeSsh(hostId, this);
+    this.current.set(hostId, s);
+    return s;
+  };
+
+  scriptsOf(hostId: string): string[] {
+    return this.scripts.filter((s) => s.hostId === hostId).map((s) => s.stdin);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 测试用剧本根
+// ---------------------------------------------------------------------------
+
+const STEP = '#!/usr/bin/env bash\nstep_apply() { :; }\n';
+
+function testRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), 'vp-orch-root-'));
+  cpSync(join(playbooksDir(), 'versions.lock.yaml'), join(root, 'versions.lock.yaml'));
+  mkdirSync(join(root, 'tmod', 'probe'), { recursive: true });
+  writeFileSync(join(root, 'tmod', 'probe', 'probe.sh'), STEP);
+  writeFileSync(
+    join(root, 'tmod', 'probe', 'module.yaml'),
+    `id: tmod/probe
+version: 1.0.0
+title: probe
+osAdapter: false
+steps:
+  - { id: probe, title: 探测, script: probe.sh }
+`,
+  );
+
+  const scheme = (id: string, yaml: string, scripts: string[]) => {
+    const dir = join(root, 'schemes', id);
+    mkdirSync(join(dir, 'steps'), { recursive: true });
+    for (const s of scripts) writeFileSync(join(dir, 'steps', `${s}.sh`), STEP);
+    writeFileSync(join(dir, 'scheme.yaml'), yaml);
+  };
+
+  scheme(
+    'uno',
+    `id: uno
+version: 0.0.1
+title: 单机
+hosts: [main]
+secrets:
+  token: { generate: token, length: 12 }
+pipeline:
+  - module: tmod/probe
+  - { step: hello, title: 你好, script: steps/hello.sh }
+  - { step: danger, title: 危险, script: steps/danger.sh, risk: dangerous }
+  - { step: after, title: 之后, script: steps/after.sh }
+`,
+    ['hello', 'danger', 'after'],
+  );
+
+  scheme(
+    'duo',
+    `id: duo
+version: 0.0.1
+title: 双机
+hosts: [relay, landing]
+inputs:
+  gate: { type: boolean, title: 门, default: "false" }
+secrets:
+  landSecret: { generate: token, length: 12, on: landing }
+  relaySecret: { generate: token, length: 12, on: relay }
+pipeline:
+  - stage: prepare
+    on: [relay, landing]
+    modules:
+      - module: tmod/probe
+    steps:
+      - { step: prep, title: 准备, script: steps/prep.sh }
+      - { step: prep2, title: 准备二, script: steps/prep2.sh }
+  - stage: landing
+    on: landing
+    steps:
+      - { step: expose, title: 暴露, script: steps/expose.sh }
+  - stage: relay
+    on: relay
+    steps:
+      - step: connect
+        title: 连接
+        script: steps/connect.sh
+        with:
+          target: "\${facts.landing.public_ipv4}"
+          addr: "\${hosts.landing.address}"
+          mine: "\${host.address}"
+  - stage: gated
+    on: landing
+    when: "\${inputs.gate}"
+    steps:
+      - { step: gated-a, title: 门一, script: steps/gated-a.sh }
+      - { step: gated-b, title: 门二, script: steps/gated-b.sh }
+  - stage: finish
+    on: local
+    steps:
+      - { step: done, title: 完成, local: test-duo-done }
+`,
+    ['prep', 'prep2', 'expose', 'connect', 'gated-a', 'gated-b'],
+  );
+  scheme(
+    'whn',
+    `id: whn
+version: 0.0.1
+title: 条件
+hosts: [main]
+pipeline:
+  - stage: a
+    on: main
+    modules:
+      - module: tmod/probe
+    steps:
+      - { step: a1, title: 一, script: steps/a1.sh }
+  - stage: b
+    on: main
+    when: "\${facts.main.never}"
+    steps:
+      - { step: b1, title: 二, script: steps/b1.sh }
+`,
+    ['a1', 'b1'],
+  );
+  return root;
+}
+
+const localDone: string[] = [];
+registerLocalAction('test-duo-done', async (ctx) => {
+  localDone.push(ctx.role);
+  return { status: 'ok', facts: { done: '1' }, warnings: [], log: [] };
+});
+
+// ---------------------------------------------------------------------------
+// 测试框架
+// ---------------------------------------------------------------------------
+
+const HOSTS: Record<string, string> = {
+  'h-relay': '10.0.0.1',
+  'h-landing': '10.0.0.2',
+  solo: '10.0.0.3',
+  'h-relay2': '10.0.0.4',
+};
+
+async function harness(
+  agent: () => Promise<AgentRuntime | null> = async () => null,
+  ui: SilentUi = new SilentUi(),
+) {
+  const dir = mkdtempSync(join(tmpdir(), 'vp-orch-'));
+  const root = testRoot();
+  const hosts = new HostStore(dir);
+  const vault = new Vault(join(dir, 'vault.json'), new MemoryMasterKey());
+  for (const [id, address] of Object.entries(HOSTS)) {
+    const h: HostRecord = {
+      id,
+      address,
+      sshPort: 22,
+      username: 'root',
+      auth: 'password',
+      createdAt: '',
+    };
+    hosts.upsert(h);
+    await vault.set(hostSecretKeys.sshPassword(id), `pw-${id}-secret`);
+  }
+  const net = new FakeNet(Object.fromEntries(Object.entries(HOSTS).map(([id, a]) => [a, id])));
+  const deployments = new DeploymentStore(dir);
+  const orch = new Orchestrator({
+    vault,
+    hosts,
+    deployments,
+    incidents: new IncidentBook(join(dir, 'incidents')),
+    ui,
+    agent,
+    connect: net.connect,
+    playbooksRoot: root,
+  });
+  return { dir, root, hosts, vault, net, ui, deployments, orch };
+}
+
+function duoPlan(over: Partial<Plan> = {}): Plan {
+  return PlanSchema.parse({
+    schemaVersion: 1,
+    name: 'duo-plan',
+    scheme: 'duo',
+    hosts: { relay: 'h-relay', landing: 'h-landing' },
+    systemState: { 'h-relay': 'fresh', 'h-landing': 'existing' },
+    ...over,
+  });
+}
+
+const FAIL: Behavior = { code: 1, out: ['some log', '::error::E_BOOM::boom'] };
+
+describe('单角色旧写法 deploy()', () => {
+  it('跑通：状态 v2、键带 main:、路径为 deployments/<host>/<scheme>/', async () => {
+    const h = await harness();
+    const res = await h.orch.deploy({ hostId: 'solo', schemeId: 'uno', inputs: {} });
+    expect(res.ok).toBe(true);
+    expect(res.state.version).toBe(2);
+    expect(Object.keys(res.state.steps).sort()).toEqual([
+      'main:tmod/probe/probe',
+      'main:uno/after',
+      'main:uno/danger',
+      'main:uno/hello',
+    ]);
+    expect(res.state.completedAt).toBeTruthy();
+    expect(res.state.facts.main?.system_state).toBe('fresh');
+    expect(res.state.planName).toBe('solo-uno');
+    const file = join(h.dir, 'deployments', 'solo', 'uno', 'state.json');
+    expect(existsSync(file)).toBe(true);
+    expect(res.outputsDir).toBe(join(h.dir, 'deployments', 'solo', 'uno', 'outputs'));
+    expect(h.deployments.load('solo', 'uno')?.version).toBe(2);
+  });
+
+  it('dangerous 步骤不再逐步确认（confirm 恒为 false 也照常执行）', async () => {
+    const h = await harness();
+    const res = await h.orch.deploy({ hostId: 'solo', schemeId: 'uno', inputs: {}, yes: false });
+    expect(res.ok).toBe(true);
+    expect(h.ui.lines).toContain('start main:uno/danger');
+    expect(h.ui.lines).toContain('end main:uno/danger ok');
+  });
+
+  it('中断：第 1 步后 abort，状态已保存，结果 aborted', async () => {
+    const h = await harness();
+    const ctl = new AbortController();
+    h.net.rules['solo/tmod/probe/probe'] = () => {
+      ctl.abort();
+      return {};
+    };
+    const res = await h.orch.deploy({
+      hostId: 'solo',
+      schemeId: 'uno',
+      inputs: {},
+      signal: ctl.signal,
+    });
+    expect(res.ok).toBe(false);
+    expect(res.aborted).toBe(true);
+    const saved = h.deployments.load('solo', 'uno');
+    expect(saved?.steps['main:tmod/probe/probe']?.status).toBe('ok');
+    expect(saved?.steps['main:uno/hello']).toBeUndefined();
+    expect(saved?.completedAt).toBeUndefined();
+  });
+
+  it('v1 状态自动迁移为 v2，resume 正确跳过已完成的步骤', async () => {
+    const h = await harness();
+    const dir = join(h.dir, 'deployments', 'solo', 'uno');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, 'state.json'),
+      JSON.stringify({
+        version: 1,
+        hostId: 'solo',
+        schemeId: 'uno',
+        schemeVersion: '0.0.1',
+        inputs: {},
+        facts: { os_family: 'apt' },
+        steps: {
+          'tmod/probe/probe': { status: 'ok', at: 't' },
+          'uno/hello': { status: 'failed', at: 't', errorCode: 'E_X' },
+        },
+        secretNames: [],
+        startedAt: 's',
+        updatedAt: 'u',
+      }),
+    );
+    const loaded = h.deployments.load('solo', 'uno');
+    expect(loaded).toMatchObject({
+      version: 2,
+      planName: 'solo-uno',
+      hosts: { main: 'solo' },
+      facts: { main: { os_family: 'apt' } },
+    });
+    expect(loaded?.steps['main:tmod/probe/probe']?.status).toBe('ok');
+    expect(loaded?.security.sshPort).toBe(22);
+
+    const res = await h.orch.deploy({ hostId: 'solo', schemeId: 'uno', inputs: {}, resume: true });
+    expect(res.ok).toBe(true);
+    expect(h.net.calls.get('solo/tmod/probe/probe')).toBeUndefined();
+    expect(h.net.calls.get('solo/uno/hello')).toBe(1);
+    expect(res.state.completedAt).toBeTruthy();
+  });
+});
+
+describe('两角色并行', () => {
+  it('同一 stage 内两台机器的步骤交错执行', async () => {
+    const h = await harness();
+    h.net.rules['h-landing/duo/expose'] = { out: ['::fact::public_ipv4=1.2.3.4', '::result::ok'] };
+    h.net.rules['h-relay/tmod/probe/probe'] = {
+      delayMs: 80,
+      out: ['::fact::os_family=apt', '::result::ok'],
+    };
+    h.net.rules['h-landing/tmod/probe/probe'] = {
+      out: ['::fact::os_family=apt', '::result::ok'],
+    };
+    const res = await h.orch.run(duoPlan());
+    expect(res.ok).toBe(true);
+    const ev = h.net.events;
+    expect(ev.indexOf('start h-landing/duo/prep')).toBeGreaterThan(-1);
+    expect(ev.indexOf('start h-landing/duo/prep')).toBeLessThan(
+      ev.indexOf('end h-relay/tmod/probe/probe'),
+    );
+    // stage 之间仍是顺序：landing 的 expose 在 relay 的 prep2 结束之后
+    expect(ev.indexOf('start h-landing/duo/expose')).toBeGreaterThan(
+      ev.indexOf('end h-relay/duo/prep2'),
+    );
+    expect(localDone).toContain('relay');
+    expect(res.state.facts.relay?.done).toBe('1');
+    expect(res.state.completedAt).toBeTruthy();
+  });
+
+  it('失败传播：另一角色跑完本 stage，下一 stage 不开始', async () => {
+    const h = await harness();
+    h.net.rules['h-relay/tmod/probe/probe'] = FAIL;
+    const res = await h.orch.run(duoPlan());
+    expect(res.ok).toBe(false);
+    expect(res.failedRole).toBe('relay');
+    expect(res.failedStep?.key).toBe('tmod/probe/probe');
+    expect(res.failure?.error?.code).toBe('E_BOOM');
+    expect(h.ui.lines).toContain('start landing:duo/prep2');
+    expect(h.ui.lines).toContain('end landing:duo/prep2 ok');
+    expect(h.ui.lines.some((l) => l.startsWith('start relay:duo/prep'))).toBe(false);
+    expect(h.net.calls.get('h-landing/duo/expose')).toBeUndefined();
+    expect(res.state.steps['relay:tmod/probe/probe']?.status).toBe('failed');
+    expect(
+      h.deployments.load({ planName: 'duo-plan' })?.steps['relay:tmod/probe/probe']?.status,
+    ).toBe('failed');
+  });
+
+  it('plan.options.agent=false 或 noAgent 时不调用 agent', async () => {
+    let calls = 0;
+    const h = await harness(async () => {
+      calls++;
+      return null;
+    });
+    h.net.rules['h-relay/tmod/probe/probe'] = FAIL;
+    await h.orch.run(duoPlan({ options: { agent: false, agentConfirm: true } }));
+    await h.orch.run(duoPlan(), { noAgent: true });
+    expect(calls).toBe(0);
+    await h.orch.run(duoPlan());
+    expect(calls).toBe(1);
+  });
+
+  it('resume：第二次只跑失败的角色，已成功的步骤跳过', async () => {
+    const h = await harness();
+    h.net.rules['h-landing/duo/expose'] = { out: ['::fact::public_ipv4=1.2.3.4', '::result::ok'] };
+    h.net.rules['h-relay/tmod/probe/probe'] = FAIL;
+    const first = await h.orch.run(duoPlan());
+    expect(first.ok).toBe(false);
+    h.net.rules['h-relay/tmod/probe/probe'] = {};
+    const second = await h.orch.run(duoPlan(), { resume: true });
+    expect(second.ok).toBe(true);
+    expect(h.net.calls.get('h-landing/tmod/probe/probe')).toBe(1);
+    expect(h.net.calls.get('h-landing/duo/prep')).toBe(1);
+    expect(h.net.calls.get('h-relay/tmod/probe/probe')).toBe(2);
+    expect(h.net.calls.get('h-relay/duo/prep')).toBe(1);
+    expect(second.state.completedAt).toBeTruthy();
+  });
+
+  it('跨角色事实与主机信息：${facts.landing.x}、${hosts.landing.address}', async () => {
+    const h = await harness();
+    h.net.rules['h-landing/duo/expose'] = { out: ['::fact::public_ipv4=1.2.3.4', '::result::ok'] };
+    const res = await h.orch.run(duoPlan());
+    expect(res.ok).toBe(true);
+    const relayConnect = h.net.scripts.find(
+      (s) => s.hostId === 'h-relay' && s.stepId === 'duo/connect',
+    );
+    expect(relayConnect?.stdin).toMatch(/export WITH_TARGET='?1\.2\.3\.4'?\n/);
+    expect(relayConnect?.stdin).toMatch(/export WITH_ADDR='?10\.0\.0\.2'?\n/);
+    expect(relayConnect?.stdin).toMatch(/export WITH_MINE='?10\.0\.0\.1'?\n/);
+  });
+
+  it('跨角色事实还没有时，步骤以 E_TEMPLATE 失败', async () => {
+    const h = await harness();
+    const res = await h.orch.run(duoPlan());
+    expect(res.ok).toBe(false);
+    expect(res.failedRole).toBe('relay');
+    expect(res.failure?.error?.code).toBe('E_TEMPLATE');
+  });
+
+  it('secrets.on 隔离：relay 的脚本里没有 landing 的密钥', async () => {
+    const h = await harness();
+    h.net.rules['h-landing/duo/expose'] = (stdin) => {
+      const v = /export SECRET_LAND_SECRET=(\S+)/.exec(stdin)?.[1] ?? 'none';
+      return { out: [`echo ${v}`, '::fact::public_ipv4=1.2.3.4', '::result::ok'] };
+    };
+    const res = await h.orch.run(duoPlan());
+    expect(res.ok).toBe(true);
+    for (const stdin of h.net.scriptsOf('h-relay')) {
+      expect(stdin).not.toContain('SECRET_LAND_SECRET');
+      expect(stdin).toContain('SECRET_RELAY_SECRET');
+    }
+    for (const stdin of h.net.scriptsOf('h-landing')) {
+      expect(stdin).toContain('SECRET_LAND_SECRET');
+      expect(stdin).not.toContain('SECRET_RELAY_SECRET');
+    }
+    const keys = await h.vault.list();
+    expect(keys).toContain('deploy/h-landing/duo/landSecret');
+    expect(keys).toContain('deploy/h-relay/duo/relaySecret');
+    expect(keys).not.toContain('deploy/h-relay/duo/landSecret');
+    expect(keys).not.toContain('deploy/h-landing/duo/relaySecret');
+    // 日志是共享的：landing 的密钥即使被步骤回显，也不会明文进日志
+    const landSecret = (await h.vault.get('deploy/h-landing/duo/landSecret')) as string;
+    const log = readFileSync(res.logFile as string, 'utf8');
+    expect(log).not.toContain(landSecret);
+    expect(log).toContain('{{secret:landSecret}}');
+  });
+
+  it('stage 的 when 为假：整个 stage 记 skipped；为真则执行', async () => {
+    const h = await harness();
+    h.net.rules['h-landing/duo/expose'] = { out: ['::fact::public_ipv4=1.2.3.4', '::result::ok'] };
+    const res = await h.orch.run(duoPlan());
+    expect(res.ok).toBe(true);
+    expect(res.state.steps['landing:duo/gated-a']?.status).toBe('skipped');
+    expect(res.state.steps['landing:duo/gated-b']?.status).toBe('skipped');
+    expect(h.net.calls.get('h-landing/duo/gated-a')).toBeUndefined();
+
+    const h2 = await harness();
+    h2.net.rules['h-landing/duo/expose'] = h.net.rules['h-landing/duo/expose'] as Rule;
+    const res2 = await h2.orch.run(duoPlan({ inputs: { gate: 'true' } }));
+    expect(res2.state.steps['landing:duo/gated-a']?.status).toBe('ok');
+    expect(h2.net.calls.get('h-landing/duo/gated-b')).toBe(1);
+  });
+
+  it('日志：多角色时文本行带 [role]，events.jsonl 的 step_start 有 role 且 total 按角色计', async () => {
+    const h = await harness();
+    h.net.rules['h-landing/duo/expose'] = { out: ['::fact::public_ipv4=1.2.3.4', '::result::ok'] };
+    const res = await h.orch.run(duoPlan());
+    const log = readFileSync(res.logFile as string, 'utf8');
+    expect(log).toMatch(/\[relay\] ==> \[1\/5\] tmod\/probe\/probe/);
+    expect(log).toMatch(/\[landing\] <== duo\/expose ok/);
+    expect(log).toMatch(/\[relay\] \[duo\/connect\]/);
+    const events = readFileSync(res.logFile?.replace(/\.log$/, '.events.jsonl') as string, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const starts = events.filter((e) => e.type === 'step_start');
+    expect(starts.every((e) => typeof e.role === 'string')).toBe(true);
+    // relay：prepare 3 + relay 1 + finish(local) 1 = 5；landing：3 + 1 + gated 2 = 6
+    expect(starts.find((e) => e.role === 'relay')?.total).toBe(5);
+    expect(starts.find((e) => e.role === 'landing')?.total).toBe(6);
+    const runStart = events.find((e) => e.type === 'run_start');
+    expect(runStart).toMatchObject({
+      plan: 'duo-plan',
+      hosts: { relay: 'h-relay', landing: 'h-landing' },
+    });
+  });
+
+  it('SSH 断线：重连后重跑这一步', async () => {
+    const h = await harness();
+    h.net.rules['h-relay/duo/prep'] = (_s, n) => (n === 1 ? { disconnect: true } : {});
+    h.net.rules['h-landing/duo/expose'] = { out: ['::fact::public_ipv4=1.2.3.4', '::result::ok'] };
+    const res = await h.orch.run(duoPlan());
+    expect(res.ok).toBe(true);
+    expect(h.net.calls.get('h-relay/duo/prep')).toBe(2);
+    expect(h.net.connects).toBe(3);
+  });
+
+  it('from / only：角色选择与歧义报错', async () => {
+    const h = await harness();
+    h.net.rules['h-landing/duo/expose'] = { out: ['::fact::public_ipv4=1.2.3.4', '::result::ok'] };
+    expect((await h.orch.run(duoPlan())).ok).toBe(true);
+
+    await expect(h.orch.run(duoPlan(), { only: 'prep' })).rejects.toThrow(/角色/);
+    await expect(h.orch.run(duoPlan(), { only: 'nope' })).rejects.toThrow(/没有步骤/);
+
+    h.net.calls.clear();
+    const only = await h.orch.run(duoPlan(), { only: 'landing:prep' });
+    expect(only.ok).toBe(true);
+    expect([...h.net.calls.keys()]).toEqual(['h-landing/duo/prep']);
+    expect(only.state.completedAt).toBeUndefined();
+
+    h.net.calls.clear();
+    const only2 = await h.orch.run(duoPlan(), { only: 'expose' });
+    expect(only2.ok).toBe(true);
+    expect([...h.net.calls.keys()]).toEqual(['h-landing/duo/expose']);
+
+    h.net.calls.clear();
+    const from = await h.orch.run(duoPlan(), { from: 'relay:connect' });
+    expect(from.ok).toBe(true);
+    expect([...h.net.calls.keys()]).toEqual(['h-relay/duo/connect']);
+  });
+
+  it('计划与方案不一致时抛出中文错误并列出全部', async () => {
+    const h = await harness();
+    await expect(
+      h.orch.run(duoPlan({ hosts: { relay: 'nope', landing: 'nope2' } })),
+    ).rejects.toThrow(/找不到主机：nope（[\s\S]*找不到主机：nope2/);
+  });
+});
+
+describe('refFor / DeploymentStore', () => {
+  it('单角色按主机+方案，多角色按计划名', async () => {
+    const h = await harness();
+    const duo = loadScheme('duo', h.root);
+    const uno = loadScheme('uno', h.root);
+    expect(refFor(duoPlan(), duo)).toEqual({ planName: 'duo-plan' });
+    const unoPlan = PlanSchema.parse({
+      schemaVersion: 1,
+      name: 'x',
+      scheme: 'uno',
+      hosts: { main: 'solo' },
+      systemState: { solo: 'fresh' },
+    });
+    expect(refFor(unoPlan, uno)).toEqual({ hostId: 'solo', schemeId: 'uno' });
+    expect(h.deployments.deploymentDir({ planName: 'p' })).toBe(
+      join(h.dir, 'deployments', '_plans', 'p'),
+    );
+    expect(h.deployments.outputsDir('a', 'b')).toBe(
+      join(h.dir, 'deployments', 'a', 'b', 'outputs'),
+    );
+  });
+});
+
+describe('HostStore 保留名', () => {
+  it('拒绝 _plans 作为主机 id', () => {
+    const hosts = new HostStore(mkdtempSync(join(tmpdir(), 'vp-hs-')));
+    const rec: HostRecord = {
+      id: '_plans',
+      address: '1.1.1.1',
+      sshPort: 22,
+      username: 'root',
+      auth: 'password',
+      createdAt: '',
+    };
+    expect(() => hosts.upsert(rec)).toThrow(/保留/);
+    expect(hosts.get('_plans')).toBeUndefined();
+    hosts.upsert({ ...rec, id: 'ok-host' });
+    expect(hosts.get('ok-host')).toBeDefined();
+  });
+});
+
+const EXPOSE: Rule = { out: ['::fact::public_ipv4=1.2.3.4', '::result::ok'] };
+
+/** 按脚本调用 remote_exec / give_up 的假 agent，记录收到的提示词。 */
+function commandAgent(command: string, prompts: string[] = []): AgentRuntime {
+  return {
+    name: 'fake',
+    async run(opts) {
+      prompts.push(`${opts.systemPrompt}\n${opts.userPrompt}`);
+      const tool = (n: string) => opts.tools.find((t) => t.name === n);
+      try {
+        await tool('remote_exec')?.execute({ command, reason: 'test' });
+      } catch {
+        // 被拒绝时继续放弃
+      }
+      await tool('give_up')?.execute({ category: 'needs_user', reason: 'r', user_action: 'u' });
+      return { stopReason: 'terminated', turns: 1 };
+    },
+  };
+}
+
+describe('agent 只能使用本角色的密钥', () => {
+  it('占位符列表不含其他角色的密钥和 SSH 密码，其他角色的占位符不会被还原', async () => {
+    const prompts: string[] = [];
+    const h = await harness(async () =>
+      commandAgent(
+        'echo {{secret:landSecret}} {{secret:sshPassword.landing}} {{secret:sshPassword.relay}} {{secret:relaySecret}}',
+        prompts,
+      ),
+    );
+    h.net.rules['h-relay/tmod/probe/probe'] = FAIL;
+    h.net.rules['h-landing/tmod/probe/probe'] = FAIL;
+    await h.orch.run(duoPlan(), { noAgent: false });
+    const adhoc = h.net.scripts.filter((x) => x.stepId === '?');
+    const relay = adhoc.find((x) => x.hostId === 'h-relay')?.stdin ?? '';
+    const landing = adhoc.find((x) => x.hostId === 'h-landing')?.stdin ?? '';
+    const landSecret = (await h.vault.get('deploy/h-landing/duo/landSecret')) as string;
+    const relaySecret = (await h.vault.get('deploy/h-relay/duo/relaySecret')) as string;
+
+    expect(relay).toContain(relaySecret);
+    expect(relay).not.toContain(landSecret);
+    expect(relay).toContain('{{secret:landSecret}}');
+    expect(relay).not.toContain('pw-h-landing-secret');
+    expect(relay).not.toContain('pw-h-relay-secret');
+    expect(relay).toContain('{{secret:sshPassword.landing}}');
+    expect(landing).toContain(landSecret);
+    expect(landing).not.toContain(relaySecret);
+    expect(landing).not.toContain('pw-h-landing-secret');
+
+    expect(prompts).toHaveLength(2);
+    const relayPrompt = prompts.find((p) => p.includes('{{secret:relaySecret}}')) as string;
+    expect(relayPrompt).not.toContain('{{secret:landSecret}}');
+    expect(relayPrompt).not.toContain('sshPassword');
+  });
+});
+
+describe('复用上次状态时检查计划变化', () => {
+  it('换了主机：续跑和 --from / --only 都要求 --fresh', async () => {
+    const h = await harness();
+    h.net.rules['h-landing/duo/expose'] = EXPOSE;
+    expect((await h.orch.run(duoPlan())).ok).toBe(true);
+    const plan2 = duoPlan({
+      hosts: { relay: 'h-relay', landing: 'h-relay2' },
+      systemState: { 'h-relay': 'fresh', 'h-relay2': 'fresh' },
+    });
+    await expect(h.orch.run(plan2, { resume: true })).rejects.toThrow(/landing.*--fresh/);
+    await expect(h.orch.run(plan2, { only: 'relay:connect' })).rejects.toThrow(/--fresh/);
+    // 重新开始时依赖落地机的中转步骤会重跑
+    h.net.calls.clear();
+    h.net.rules['h-relay2/duo/expose'] = EXPOSE;
+    expect((await h.orch.run(plan2)).ok).toBe(true);
+    expect(h.net.calls.get('h-relay/duo/connect')).toBe(1);
+  });
+
+  it('方案变了：要求 --fresh', async () => {
+    const h = await harness();
+    h.net.rules['h-landing/duo/expose'] = EXPOSE;
+    expect((await h.orch.run(duoPlan())).ok).toBe(true);
+    const dir = h.deployments.deploymentDir({ planName: 'duo-plan' });
+    const file = join(dir, 'state.json');
+    const st = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    writeFileSync(file, JSON.stringify({ ...st, schemeId: 'other' }));
+    await expect(h.orch.run(duoPlan(), { resume: true })).rejects.toThrow(/--fresh/);
+  });
+});
+
+describe('deploy() 兼容层的输入', () => {
+  it('丢弃方案没有的输入并提示；plan 路径保持严格', async () => {
+    const h = await harness();
+    const res = await h.orch.deploy({
+      hostId: 'solo',
+      schemeId: 'uno',
+      inputs: { bogus: '1' },
+    });
+    expect(res.ok).toBe(true);
+    expect(res.state.inputs).toEqual({});
+    expect(h.ui.lines.some((l) => l.startsWith('warn') && l.includes('bogus'))).toBe(true);
+    await expect(h.orch.run(duoPlan({ inputs: { bogus: '1' } }))).rejects.toThrow(/bogus/);
+  });
+});
+
+describe('--only / --from 与 stage', () => {
+  it('stage 里没有被选中的步骤时不求值 stage 的 when', async () => {
+    const h = await harness();
+    const full = await h.orch.deploy({ hostId: 'solo', schemeId: 'whn', inputs: {} });
+    expect(full.ok).toBe(false);
+    expect(full.message).toMatch(/条件无法求值/);
+    const only = await h.orch.deploy({
+      hostId: 'solo',
+      schemeId: 'whn',
+      inputs: {},
+      only: 'a1',
+    });
+    expect(only.ok).toBe(true);
+    expect(only.message).toBeUndefined();
+  });
+
+  it('--from：起点所在 stage 只跑起点角色，之后的 stage 全部角色照常', async () => {
+    const h = await harness();
+    h.net.rules['h-landing/duo/expose'] = EXPOSE;
+    expect((await h.orch.run(duoPlan())).ok).toBe(true);
+    h.net.calls.clear();
+    const res = await h.orch.run(duoPlan(), { from: 'relay:prep2' });
+    expect(res.ok).toBe(true);
+    expect([...h.net.calls.keys()].sort()).toEqual(
+      ['h-landing/duo/expose', 'h-relay/duo/connect', 'h-relay/duo/prep2'].sort(),
+    );
+  });
+});
+
+describe('失败角色与中断', () => {
+  it('landing 失败：failedRole=landing；relay 仍跑完本 stage', async () => {
+    const h = await harness();
+    h.net.rules['h-landing/tmod/probe/probe'] = FAIL;
+    const res = await h.orch.run(duoPlan());
+    expect(res.failedRole).toBe('landing');
+    expect(h.ui.lines).toContain('end relay:duo/prep2 ok');
+  });
+
+  it('两个角色同时失败：取 stage 里排在前面的角色（relay）', async () => {
+    const h = await harness();
+    h.net.rules['h-landing/tmod/probe/probe'] = FAIL;
+    h.net.rules['h-relay/tmod/probe/probe'] = FAIL;
+    const res = await h.orch.run(duoPlan());
+    expect(res.failedRole).toBe('relay');
+    expect(res.state.steps['landing:tmod/probe/probe']?.status).toBe('failed');
+    expect(res.state.steps['relay:tmod/probe/probe']?.status).toBe('failed');
+  });
+
+  it('多角色中途 abort：本 stage 的其他角色停下，状态保存，下一 stage 不开始', async () => {
+    const h = await harness();
+    const ctl = new AbortController();
+    h.net.rules['h-relay/duo/prep'] = () => {
+      ctl.abort();
+      return {};
+    };
+    const res = await h.orch.run(duoPlan(), { signal: ctl.signal });
+    expect(res.ok).toBe(false);
+    expect(res.aborted).toBe(true);
+    expect(h.net.calls.get('h-landing/duo/expose')).toBeUndefined();
+    const saved = h.deployments.load({ planName: 'duo-plan' });
+    expect(saved?.steps['relay:duo/prep']?.status).toBe('ok');
+    expect(saved?.steps['relay:duo/prep2']).toBeUndefined();
+  });
+});
+
+describe('提问串行化', () => {
+  it('两个 agent 同时 confirm：第二个在第一个返回前不会被调用，文案带角色和主机', async () => {
+    class SlowUi extends SilentUi {
+      active = 0;
+      maxActive = 0;
+      readonly asked: string[] = [];
+      override async confirm(message: string): Promise<boolean> {
+        this.active++;
+        this.maxActive = Math.max(this.maxActive, this.active);
+        this.asked.push(message);
+        await sleep(30);
+        this.active--;
+        return true;
+      }
+    }
+    const ui = new SlowUi();
+    const h = await harness(async () => commandAgent('ufw disable'), ui);
+    h.net.rules['h-relay/tmod/probe/probe'] = FAIL;
+    h.net.rules['h-landing/tmod/probe/probe'] = FAIL;
+    await h.orch.run(duoPlan());
+    expect(ui.asked).toHaveLength(2);
+    expect(ui.maxActive).toBe(1);
+    expect(ui.asked.some((m) => m.includes('[relay] root@10.0.0.1'))).toBe(true);
+    expect(ui.asked.some((m) => m.includes('[landing] root@10.0.0.2'))).toBe(true);
+  });
+});

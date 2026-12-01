@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { RunContext } from '../engine/context.js';
 import { registerLocalAction } from '../engine/runner.js';
 import { SilentUi } from '../engine/ui.js';
+import { RECOMMENDED_SECURITY } from '../plan/types.js';
 import type { StepOutcome } from '../playbook/output.js';
 import type { ResolvedStep } from '../playbook/types.js';
 import { Redactor } from '../secrets/redact.js';
-import { SshDisconnectedError, type SshSession } from '../ssh/client.js';
+import { SshDisconnectedError, type SshLike } from '../ssh/client.js';
 import { recoverStep } from './recovery.js';
 import type { AgentRunOptions, AgentRuntime } from './runtime.js';
 import { checkCommand } from './safety.js';
@@ -56,30 +57,45 @@ class ScriptedRuntime implements AgentRuntime {
 function fakeContext(execLog: string[]): RunContext {
   const redactor = new Redactor();
   redactor.add('panelPassword', 'TopSecretValue');
+  const revealer = new Redactor();
+  revealer.add('panelPassword', 'TopSecretValue');
   const ssh = {
     exec: async (_cmd: string, opts: { stdin?: string }) => {
       execLog.push(opts.stdin ?? '');
       return { code: 0, stdout: 'output contains TopSecretValue\n', stderr: '' };
     },
-  } as unknown as SshSession;
+  } as unknown as SshLike;
+  const host = {
+    id: 'h',
+    address: '203.0.113.1',
+    sshPort: 22,
+    username: 'root',
+    auth: 'password' as const,
+    createdAt: '',
+  };
+  const facts: Record<string, string> = {};
   return {
     runId: 'r',
-    host: {
-      id: 'h',
-      address: '203.0.113.1',
-      sshPort: 22,
-      username: 'root',
-      auth: 'password',
-      createdAt: '',
-    },
-    scheme: { def: { id: 'test' }, agentGuides: [], lock: {} } as unknown as RunContext['scheme'],
+    role: 'main',
+    host,
+    facts,
+    roleHosts: { main: host },
+    security: {},
+    planOptions: { agent: true, agentConfirm: true },
+    scheme: {
+      def: { id: 'test', hosts: ['main'] },
+      agentGuides: [],
+      lock: {},
+    } as unknown as RunContext['scheme'],
     state: {
-      version: 1,
-      hostId: 'h',
+      version: 2,
+      planName: 'h-test',
       schemeId: 'test',
       schemeVersion: '0',
+      hosts: { main: 'h' },
       inputs: {},
-      facts: {},
+      security: { ...RECOMMENDED_SECURITY },
+      facts: { main: facts },
       steps: {},
       secretNames: [],
       startedAt: '',
@@ -89,6 +105,7 @@ function fakeContext(execLog: string[]): RunContext {
     isRoot: true,
     secrets: { panelPassword: 'TopSecretValue' },
     redactor,
+    revealer,
     ui: new SilentUi(),
     log: () => {},
     outputsDir: '/tmp',
@@ -141,6 +158,21 @@ describe('recoverStep', () => {
     expect(res.fixed).toBe(true);
     expect(res.rootCause).toBe('临时故障');
     expect(res.commands).toEqual(['echo fix']);
+  });
+
+  it('agentConfirm=false 时需确认的命令一律拒绝', async () => {
+    const execLog: string[] = [];
+    const ctx = fakeContext(execLog);
+    ctx.planOptions = { agent: true, agentConfirm: false };
+    // SilentUi.confirm 恒为 false；这里换成恒为 true，证明拒绝来自计划设置而不是用户
+    ctx.ui = Object.assign(new SilentUi(), { confirm: async () => true });
+    const runtime = new ScriptedRuntime([
+      ['remote_exec', { command: 'ufw disable', reason: 'test' }],
+      ['give_up', { category: 'needs_user', reason: 'r', user_action: 'u' }],
+    ]);
+    await recoverStep(runtime, ctx, step, failure, []);
+    expect(execLog).toHaveLength(0);
+    expect(runtime.outputs[0]).toMatch(/不允许确认类命令/);
   });
 
   it('SSH 断开时不空转：连续两次断开就结束', async () => {

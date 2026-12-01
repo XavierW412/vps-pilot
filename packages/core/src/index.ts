@@ -8,6 +8,8 @@ export {
   type DeployResult,
   ensureSchemeSecrets,
   Orchestrator,
+  type RunOptions,
+  type RunResult,
   resolveInputs,
 } from './engine/orchestrator.js';
 export { SilentUi, type Ui } from './engine/ui.js';
@@ -36,8 +38,14 @@ export type {
 export { panelAccess } from './schemes/single-3xui.js';
 export { Redactor } from './secrets/redact.js';
 export { Vault } from './secrets/vault.js';
-export { HostKeyMismatchError, loadPrivateKey, SshSession } from './ssh/client.js';
-export { type DeploymentState, DeploymentStore, deploySecretKey } from './store/deployments.js';
+export { HostKeyMismatchError, loadPrivateKey, type SshLike, SshSession } from './ssh/client.js';
+export {
+  type DeploymentRef,
+  type DeploymentState,
+  DeploymentStore,
+  deploySecretKey,
+  refFor,
+} from './store/deployments.js';
 export { type HostRecord, HostStore, hostSecretKeys, sshTargetFor } from './store/hosts.js';
 export {
   PROVIDER_PRESETS,

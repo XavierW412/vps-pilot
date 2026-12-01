@@ -1,8 +1,9 @@
 import { composeScript } from '../playbook/compose.js';
 import { OutputParser, type StepOutcome } from '../playbook/output.js';
-import { isTruthy, resolveTemplate } from '../playbook/template.js';
+import { isTruthy, resolveTemplate, type TemplateContext } from '../playbook/template.js';
 import type { ResolvedStep } from '../playbook/types.js';
 import { type ExecResult, SshDisconnectedError } from '../ssh/client.js';
+import type { HostRecord } from '../store/hosts.js';
 import { failed, type LocalAction, type RunContext, type SchemeHooks } from './context.js';
 
 const localActions = new Map<string, LocalAction>();
@@ -16,8 +17,26 @@ export function registerSchemeHooks(schemeId: string, hooks: SchemeHooks): void 
   schemeHooks.set(schemeId, hooks);
 }
 
-function templateCtx(ctx: RunContext) {
-  return { inputs: ctx.state.inputs, facts: ctx.state.facts, lock: ctx.scheme.lock };
+function hostFields(h: HostRecord): Record<string, string> {
+  return { id: h.id, address: h.address, sshPort: String(h.sshPort), username: h.username };
+}
+
+function templateCtx(ctx: RunContext): TemplateContext {
+  return {
+    inputs: ctx.state.inputs,
+    facts: ctx.facts,
+    lock: ctx.scheme.lock,
+    host: hostFields(ctx.host),
+    hosts: Object.fromEntries(Object.entries(ctx.roleHosts).map(([r, h]) => [r, hostFields(h)])),
+    roles: ctx.scheme.def.hosts,
+    roleFacts: ctx.state.facts,
+    security: ctx.security,
+  };
+}
+
+/** 求值 when 条件（步骤或阶段的）；undefined 视为真。 */
+export function evalWhen(ctx: RunContext, whenRaw: string | undefined): boolean {
+  return whenRaw === undefined || isTruthy(resolveTemplate(whenRaw, templateCtx(ctx)));
 }
 
 export function resolveWith(ctx: RunContext, step: ResolvedStep): Record<string, string> {
@@ -28,7 +47,7 @@ export function resolveWith(ctx: RunContext, step: ResolvedStep): Record<string,
 }
 
 export function shouldRun(ctx: RunContext, step: ResolvedStep): boolean {
-  return step.whenRaw === undefined || isTruthy(resolveTemplate(step.whenRaw, templateCtx(ctx)));
+  return evalWhen(ctx, step.whenRaw);
 }
 
 function remoteShell(ctx: RunContext): string {
@@ -67,16 +86,16 @@ export async function runStep(
         runId: ctx.runId,
         mode,
         inputs: ctx.state.inputs,
-        facts: ctx.state.facts,
+        facts: ctx.facts,
         withParams,
         secrets,
       },
-      ctx.state.facts.os_family,
+      ctx.facts.os_family,
     );
     const parser = new OutputParser((line) => {
       const safe = ctx.redactor.redact(line);
       ctx.log(`[${step.key}] ${safe}`);
-      ctx.ui.stepLog(step, safe);
+      ctx.ui.stepLog(step, safe, ctx.role);
     });
     let res: ExecResult;
     try {
@@ -109,7 +128,7 @@ export async function runStep(
   result.log = result.log.map((l) => ctx.redactor.redact(l));
   result.warnings = result.warnings.map((w) => ctx.redactor.redact(w));
   if (result.error) result.error.message = ctx.redactor.redact(result.error.message);
-  Object.assign(ctx.state.facts, result.facts);
+  Object.assign(ctx.facts, result.facts);
   return result;
 }
 

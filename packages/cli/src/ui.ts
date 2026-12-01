@@ -17,9 +17,14 @@ function short(text: string, max = 300): string {
 }
 
 /** 命令行界面实现。verbose 时显示步骤的全部日志。 */
+const ROLE_COLORS = [pc.cyan, pc.magenta, pc.yellow, pc.blue, pc.green, pc.red];
+
 export class CliUi implements Ui {
   private spin: ReturnType<typeof p.spinner> | null = null;
   private recent: string[] = [];
+  /** 多角色模式：不用 spinner，每行带 [角色] 前缀 */
+  private multi = false;
+  private readonly roleColor = new Map<string, (s: string) => string>();
 
   constructor(
     private readonly verbose: boolean,
@@ -33,9 +38,27 @@ export class CliUi implements Ui {
     }
   }
 
-  stepStart(step: ResolvedStep, index: number, total: number): void {
-    this.recent = [];
+  beginRun(info: { roles: string[] }): void {
+    this.multi = info.roles.length > 1;
+    this.roleColor.clear();
+    for (const [i, r] of info.roles.entries()) {
+      this.roleColor.set(r, ROLE_COLORS[i % ROLE_COLORS.length] as (s: string) => string);
+    }
+  }
+
+  private tag(role?: string): string {
+    if (!role) return '';
+    const color = this.roleColor.get(role) ?? ((s: string) => s);
+    return `${color(`[${role}]`)} `;
+  }
+
+  stepStart(step: ResolvedStep, index: number, total: number, role?: string): void {
     const label = `[${index + 1}/${total}] ${step.title} ${pc.dim(step.key)}`;
+    if (this.multi) {
+      p.log.step(`${this.tag(role)}${label}`);
+      return;
+    }
+    this.recent = [];
     if (this.verbose) {
       p.log.step(label);
     } else {
@@ -44,15 +67,27 @@ export class CliUi implements Ui {
     }
   }
 
-  stepLog(_step: ResolvedStep, line: string): void {
+  stepLog(_step: ResolvedStep, line: string, role?: string): void {
     if (line.startsWith('::')) return;
+    if (this.multi) {
+      if (this.verbose) process.stdout.write(`${pc.dim(`│  ${this.tag(role)}${line}`)}\n`);
+      return;
+    }
     this.recent.push(line);
     if (this.recent.length > 15) this.recent.shift();
     if (this.verbose) process.stdout.write(`${pc.dim(`│  ${line}`)}\n`);
     else if (this.spin && line.trim()) this.spin.message(short(line, 80));
   }
 
-  stepEnd(step: ResolvedStep, outcome: StepOutcome): void {
+  stepEnd(step: ResolvedStep, outcome: StepOutcome, role?: string): void {
+    if (this.multi) {
+      p.log.message(`${this.tag(role)}${step.title}：${STATUS_TEXT[outcome.status]}`);
+      for (const w of outcome.warnings) p.log.warn(`${this.tag(role)}${w}`);
+      if (outcome.status === 'failed' && outcome.error) {
+        p.log.error(`${this.tag(role)}${outcome.error.code}：${outcome.error.message}`);
+      }
+      return;
+    }
     const text = `${step.title}：${STATUS_TEXT[outcome.status]}`;
     this.stopSpinner(text);
     if (this.verbose) p.log.message(text);
@@ -89,30 +124,31 @@ export class CliUi implements Ui {
     return askText(question, { placeholder: '输入回答后回车' });
   }
 
-  agentEvent(event: AgentEvent): void {
+  agentEvent(event: AgentEvent, role?: string): void {
     this.stopSpinner();
+    const who = this.multi ? `${this.tag(role)}` : '';
     switch (event.type) {
       case 'text':
-        p.log.message(`${pc.magenta('agent')} ${event.text}`);
+        p.log.message(`${who}${pc.magenta('agent')} ${event.text}`);
         break;
       case 'tool_start': {
         const args = event.args as Record<string, unknown> | undefined;
         if (event.name === 'remote_exec') {
           p.log.message(
-            `${pc.magenta('agent')} ${pc.dim(String(args?.reason ?? ''))}\n$ ${String(args?.command ?? '')}`,
+            `${who}${pc.magenta('agent')} ${pc.dim(String(args?.reason ?? ''))}\n$ ${String(args?.command ?? '')}`,
           );
         } else {
-          p.log.message(`${pc.magenta('agent')} 调用 ${event.name}`);
+          p.log.message(`${who}${pc.magenta('agent')} 调用 ${event.name}`);
         }
         break;
       }
       case 'tool_end':
         if (this.verbose || event.isError) {
-          p.log.message(pc.dim(short(event.text, event.isError ? 600 : 400)));
+          p.log.message(`${who}${pc.dim(short(event.text, event.isError ? 600 : 400))}`);
         }
         break;
       case 'error':
-        p.log.error(`agent 出错：${event.message}`);
+        p.log.error(`${who}agent 出错：${event.message}`);
         break;
     }
   }

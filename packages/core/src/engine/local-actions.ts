@@ -27,7 +27,7 @@ registerLocalAction('ssh-recheck', async (ctx, _step, withParams) => {
  * 用 systemd-run 延迟几秒触发，保证命令能正常返回；用 boot_id 判断确实重启过。
  */
 registerLocalAction('reboot-if-required', async (ctx, step) => {
-  if (ctx.state.facts.reboot_required !== '1') {
+  if (ctx.facts.reboot_required !== '1') {
     return outcome('not_applicable', { log: ['不需要重启'] });
   }
   const shell = ctx.isRoot ? 'bash -s' : 'sudo -n bash -s';

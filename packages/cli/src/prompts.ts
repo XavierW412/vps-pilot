@@ -65,6 +65,9 @@ export const validators = {
     const n = Number(v);
     return Number.isInteger(n) && n >= 1 && n <= 65535 ? undefined : '请输入 1-65535 之间的端口';
   },
-  id: (v: string) => (/^[a-z0-9][a-z0-9-]{0,31}$/.test(v) ? undefined : '只能用小写字母、数字和 -'),
+  id: (v: string) => {
+    if (v === '_plans') return '_plans 是保留名，请换一个';
+    return /^[a-z0-9][a-z0-9-]{0,31}$/.test(v) ? undefined : '只能用小写字母、数字和 -';
+  },
   required: (v: string) => (v.trim() ? undefined : '不能为空'),
 };

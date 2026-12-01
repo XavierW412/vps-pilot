@@ -7,3 +7,6 @@ coverage/
 .vps-pilot/
 *.log
 .DS_Store
+
+# Claude Code 子 agent 的临时 worktree
+.claude/worktrees/

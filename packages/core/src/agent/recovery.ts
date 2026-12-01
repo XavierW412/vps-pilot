@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, normalize, relative } from 'node:path';
 import { playbooksDir } from '../app.js';
-import type { RunContext } from '../engine/context.js';
+import { askTag, type RunContext, roleTag } from '../engine/context.js';
 import { execAdhoc, runStep } from '../engine/runner.js';
 import type { Incident } from '../incidents/book.js';
 import type { StepOutcome } from '../playbook/output.js';
@@ -105,11 +105,11 @@ function userPrompt(
     `## 警告\n${failure.warnings.join('\n') || '无'}`,
     `## 输出（最后部分）\n\`\`\`\n${tail(failure.log.join('\n'), 6_000)}\n\`\`\``,
     script ? `## 步骤脚本\n\`\`\`bash\n${script}\n\`\`\`` : '',
-    `## 已知环境事实\n${JSON.stringify(visibleFacts(ctx.state.facts), null, 2)}`,
+    `## 已知环境事实\n${JSON.stringify(visibleFacts(ctx.facts), null, 2)}`,
     `## 方案输入\n${JSON.stringify(ctx.state.inputs, null, 2)}`,
     `## 错题本里的相似问题\n${knownText}`,
     `## 可用的密钥占位符\n${
-      ctx.redactor
+      ctx.revealer
         .names()
         .map((n) => `{{secret:${n}}}`)
         .join(' ') || '无'
@@ -151,13 +151,18 @@ export async function recoverStep(
       },
       execute: async (args) => {
         const command = str(args.command, 'command');
-        const verdict = checkCommand(ctx.redactor.reveal(command));
+        const verdict = checkCommand(ctx.revealer.reveal(command));
         if (verdict.action === 'block') {
           throw new Error(`命令被安全策略禁止（${verdict.reason}）。这类操作需要用户自己处理。`);
         }
         if (verdict.action === 'confirm') {
+          if (ctx.planOptions.agentConfirm === false) {
+            throw new Error(
+              `这条命令需要用户确认（${verdict.reason}），但本次部署设置了不允许确认类命令，已拒绝。请换一种方式或调用 give_up。`,
+            );
+          }
           const ok = await ctx.ui.confirm(
-            `排错 agent 想执行一条有风险的命令（${verdict.reason}）：\n  ${command}\n原因：${String(args.reason)}\n是否允许？`,
+            `${askTag(ctx)}排错 agent 想执行一条有风险的命令（${verdict.reason}）：\n  ${command}\n原因：${String(args.reason)}\n是否允许？`,
           );
           if (!ok) throw new Error('用户拒绝执行这条命令，请换一种方式或调用 give_up。');
         }
@@ -166,7 +171,7 @@ export async function recoverStep(
         ctx.log(`[agent] $ ${command}`);
         let res: { code: number | null; output: string };
         try {
-          res = await execAdhoc(ctx, ctx.redactor.reveal(command), timeout);
+          res = await execAdhoc(ctx, ctx.revealer.reveal(command), timeout);
           disconnects = 0;
         } catch (err) {
           if (!(err instanceof SshDisconnectedError) && !isConnectError(err)) throw err;
@@ -215,7 +220,7 @@ export async function recoverStep(
           throw new Error(`已重跑 ${reruns} 次，达到上限。请调用 give_up 说明情况。`);
         }
         reruns++;
-        ctx.ui.info(`排错 agent 重新执行步骤 ${step.key}（第 ${reruns} 次）`);
+        ctx.ui.info(`${roleTag(ctx)}排错 agent 重新执行步骤 ${step.key}（第 ${reruns} 次）`);
         const res = await runStep(ctx, step);
         if (res.status !== 'failed') {
           result.fixed = true;
@@ -238,7 +243,7 @@ export async function recoverStep(
         required: ['question'],
       },
       execute: async (args) => {
-        const answer = await ctx.ui.ask(str(args.question, 'question'));
+        const answer = await ctx.ui.ask(`${askTag(ctx)}${str(args.question, 'question')}`);
         return { text: answer || '(用户没有回答)' };
       },
     },
@@ -300,7 +305,7 @@ export async function recoverStep(
     tools,
     maxTurns: opts.maxTurns ?? 30,
     signal: opts.signal,
-    onEvent: (e) => ctx.ui.agentEvent(e),
+    onEvent: (e) => ctx.ui.agentEvent(e, ctx.role),
   });
 
   if (!result.summary) {
