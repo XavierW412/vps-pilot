@@ -127,6 +127,9 @@ export function buildOverview(
     userActions.push(
       `在云厂商安全组放行 TCP ${plan.security.sshPort}（部署到改端口这一步时会检查）`,
     );
+    userActions.push(
+      `部署完成后 SSH 登录请使用新端口 ${plan.security.sshPort}（ssh -p ${plan.security.sshPort} ...）`,
+    );
   }
   const hostIds = roles.map((r) => plan.hosts[r] as string);
   if (plan.security.disablePassword) {

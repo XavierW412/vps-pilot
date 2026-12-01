@@ -182,25 +182,50 @@ registerLocalAction('ssh-key-switch', async (ctx) => {
   });
 });
 
+/** 中途断开（握手前连接丢失、被重置等）：多半是本机网络 / 代理的问题，而不是端口没放行。 */
+function isMidDisconnect(message: string): boolean {
+  return /connection lost|before handshake|ECONNRESET|socket hang up|ended unexpectedly/i.test(
+    message,
+  );
+}
+
 /**
- * 从本机连一次新的 SSH 端口（参数 newPort）。连不上通常是云厂商安全组没放行，
- * 此时旧端口仍开着，不修改主机记录。
+ * 从本机连一次新的 SSH 端口（参数 newPort）。连不上时最多尝试 attempts 次（默认 3），
+ * 每次间隔 retryDelayMs 毫秒（默认 3000；测试里传小值）。
+ * 超时 / 拒绝通常是云厂商安全组没放行；中途断开多半是本机网络或代理。
+ * 失败时旧端口仍开着，不修改主机记录。
  */
 registerLocalAction('ssh-port-probe', async (ctx, _step, withParams) => {
   const port = Number(withParams.newPort);
   if (!Number.isInteger(port) || port < 1 || port > 65535 || port === 22) {
     return failed('E_SSH_PORT_INVALID', `新端口不合法：${withParams.newPort ?? '(未提供)'}`);
   }
+  const attempts = Math.max(1, Number(withParams.attempts ?? 3) || 3);
+  const delayMs = withParams.retryDelayMs !== undefined ? Number(withParams.retryDelayMs) : 3000;
   const latest = ctx.hosts.require(ctx.host.id);
   const target = { ...(await sshTargetFor(latest, ctx.vault)), port };
-  try {
-    await probeLogin(ctx, target);
-  } catch (err) {
+  const errors: string[] = [];
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      await probeLogin(ctx, target);
+      break;
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+      ctx.log(`新端口 ${port} 第 ${i}/${attempts} 次连接失败：${errors.at(-1)}`);
+      if (i < attempts) await sleep(delayMs);
+    }
+  }
+  if (errors.length >= attempts) {
+    const last = errors.at(-1) as string;
+    const allMid = errors.every(isMidDisconnect);
+    const advice = allMid
+      ? `连接在握手前被中途断开了 ${attempts} 次：本机网络或代理可能中断了到新端口的连接，` +
+        `可以稍后用 --resume 重试；如果厂商有安全组，也请确认放行 TCP ${port}`
+      : `新端口还连不上；请到云厂商安全组放行 TCP ${port} 后用 --resume 继续`;
     return failed(
       'E_SSH_PORT_BLOCKED',
-      `从本机连不上新端口 ${port}（${err instanceof Error ? err.message : String(err)}）。` +
-        `新端口还连不上；当前连接用的端口未被关闭（关闭旧端口在后面的步骤，且有自动回滚）。` +
-        `请到云厂商安全组放行 TCP ${port} 后用 --resume 继续`,
+      `从本机连不上新端口 ${port}（尝试 ${attempts} 次，最后一次：${last}）。` +
+        `当前连接用的端口未被关闭（关闭旧端口在后面的步骤，且有自动回滚）。${advice}`,
     );
   }
   if (latest.sshPort === port) {

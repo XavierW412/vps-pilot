@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   failureSummary,
+  parseSshPort,
   resolveSecurity,
   securityArgs,
   securityFromOptions,
@@ -43,14 +44,22 @@ describe('sshLoginNotice', () => {
 });
 
 describe('securityFromOptions', () => {
-  it('默认是推荐配置', () => {
-    expect(securityFromOptions({})).toEqual({
-      sshKeyLogin: true,
-      disablePassword: true,
-      sshPort: 22,
-      fail2ban: true,
-      firewall: false,
-    });
+  it('默认是推荐配置，端口随机在 10000-19999', () => {
+    for (let i = 0; i < 50; i++) {
+      const s = securityFromOptions({});
+      expect(s).toMatchObject({
+        sshKeyLogin: true,
+        disablePassword: true,
+        fail2ban: true,
+        firewall: false,
+      });
+      expect(s.sshPort).toBeGreaterThanOrEqual(10000);
+      expect(s.sshPort).toBeLessThanOrEqual(19999);
+    }
+  });
+  it('--ssh-port：指定端口；22 表示不改', () => {
+    expect(securityFromOptions({ sshPort: 2222 }).sshPort).toBe(2222);
+    expect(securityFromOptions({ sshPort: 22 }).sshPort).toBe(22);
   });
   it('--keep-password：只保留密码登录', () => {
     expect(securityFromOptions({ keepPassword: true })).toMatchObject({
@@ -58,11 +67,22 @@ describe('securityFromOptions', () => {
       disablePassword: false,
     });
   });
-  it('--no-ssh-key：不切换密钥也不关闭密码', () => {
-    expect(securityFromOptions({ sshKey: false })).toMatchObject({
+  it('--no-ssh-key：不切换密钥也不关闭密码，端口强制 22', () => {
+    expect(securityFromOptions({ sshKey: false, sshPort: 2222 })).toMatchObject({
       sshKeyLogin: false,
       disablePassword: false,
+      sshPort: 22,
     });
+  });
+});
+
+describe('parseSshPort', () => {
+  it('合法与非法', () => {
+    expect(parseSshPort('22')).toBe(22);
+    expect(parseSshPort('65535')).toBe(65535);
+    expect(() => parseSshPort('0')).toThrow();
+    expect(() => parseSshPort('abc')).toThrow();
+    expect(() => parseSshPort('70000')).toThrow();
   });
 });
 
@@ -106,23 +126,33 @@ describe('failureSummary', () => {
 
 describe('resolveSecurity / securityArgs', () => {
   const previous = {
-    security: { ...securityFromOptions({ keepPassword: true }), sshPort: 2222 },
+    security: { ...securityFromOptions({ keepPassword: true }), sshPort: 12345 },
   };
-  it('续跑且没显式传参：沿用上次的安全选项', () => {
+  it('续跑且没显式传参：沿用上次的安全选项（含端口）', () => {
     expect(resolveSecurity({}, false, true, previous)).toEqual(previous.security);
   });
-  it('续跑但显式传了参数：按命令行', () => {
-    expect(resolveSecurity({ sshKey: false }, true, true, previous)).toEqual(
-      securityFromOptions({ sshKey: false }),
+  it('续跑但显式传了别的参数：按命令行，端口仍沿用上次', () => {
+    expect(resolveSecurity({ keepPassword: true }, true, true, previous).sshPort).toBe(12345);
+    expect(resolveSecurity({ sshKey: false }, true, true, previous)).toMatchObject({
+      sshKeyLogin: false,
+      sshPort: 22,
+    });
+  });
+  it('续跑时显式 --ssh-port 22：不改端口', () => {
+    expect(resolveSecurity({ sshPort: 22 }, true, true, previous).sshPort).toBe(22);
+  });
+  it('不是续跑：新部署随机端口', () => {
+    const s = resolveSecurity({}, false, false, previous);
+    expect(s.sshPort).toBeGreaterThanOrEqual(10000);
+    expect(s.sshPort).toBeLessThanOrEqual(19999);
+    const s2 = resolveSecurity({}, false, true, null);
+    expect(s2.sshPort).toBeGreaterThanOrEqual(10000);
+  });
+  it('securityArgs 还原续跑命令参数（带上次的端口）', () => {
+    expect(securityArgs({ ...securityFromOptions({}), sshPort: 12345 })).toBe(' --ssh-port 12345');
+    expect(securityArgs({ ...securityFromOptions({ keepPassword: true }), sshPort: 22 })).toBe(
+      ' --keep-password --ssh-port 22',
     );
-  });
-  it('不是续跑 / 没有上次状态：按命令行（默认推荐配置）', () => {
-    expect(resolveSecurity({}, false, false, previous)).toEqual(securityFromOptions({}));
-    expect(resolveSecurity({}, false, true, null)).toEqual(securityFromOptions({}));
-  });
-  it('securityArgs 还原续跑命令参数', () => {
-    expect(securityArgs(securityFromOptions({}))).toBe('');
-    expect(securityArgs(securityFromOptions({ keepPassword: true }))).toBe(' --keep-password');
     expect(securityArgs(securityFromOptions({ sshKey: false }))).toBe(' --no-ssh-key');
   });
 });

@@ -6,12 +6,12 @@ import {
   listSchemes,
   loadScheme,
   Orchestrator,
-  RECOMMENDED_SECURITY,
   type RunResult,
+  recommendedSecurity,
   type SchemeDef,
   type Security,
 } from '@vps-pilot/core';
-import type { Command } from 'commander';
+import { type Command, InvalidArgumentError } from 'commander';
 import pc from 'picocolors';
 import QRCode from 'qrcode';
 import type { Env } from '../env.js';
@@ -100,40 +100,64 @@ export interface DeployCliOptions {
   keepPassword?: boolean;
   /** --no-ssh-key 时为 false：不切换密钥登录（同时不关闭密码） */
   sshKey?: boolean;
-  /** 用户是否在命令行显式传了 --keep-password / --no-ssh-key（用 getOptionValueSource 判断） */
+  /** --ssh-port：指定 SSH 端口（22 表示不改）；不指定时新部署用随机高位端口 */
+  sshPort?: number;
+  /** 用户是否在命令行显式传了 --keep-password / --no-ssh-key / --ssh-port（用 getOptionValueSource 判断） */
   securityExplicit?: boolean;
 }
 
-/** deploy 的 --keep-password / --no-ssh-key 映射为计划的安全选项。 */
-export function securityFromOptions(o: { keepPassword?: boolean; sshKey?: boolean }): Security {
-  const security: Security = { ...RECOMMENDED_SECURITY };
+/**
+ * deploy 的 --keep-password / --no-ssh-key / --ssh-port 映射为计划的安全选项。
+ * 没指定端口时随机一个高位端口；关闭密钥登录时端口强制 22。
+ */
+export function securityFromOptions(o: {
+  keepPassword?: boolean;
+  sshKey?: boolean;
+  sshPort?: number;
+}): Security {
+  const security: Security = recommendedSecurity();
+  if (o.sshPort !== undefined) security.sshPort = o.sshPort;
   if (o.keepPassword) security.disablePassword = false;
   if (o.sshKey === false) {
     security.sshKeyLogin = false;
     security.disablePassword = false;
+    security.sshPort = 22;
   }
   return security;
 }
 
 /**
  * 续跑（resume / --from / --only）且用户没有显式传安全参数时，沿用上次的安全选项；
- * 否则按命令行参数。
+ * 否则按命令行参数。续跑时即使显式传了别的参数，没指定端口也沿用上次的端口（不重新随机）。
  */
 export function resolveSecurity(
-  o: { keepPassword?: boolean; sshKey?: boolean },
+  o: { keepPassword?: boolean; sshKey?: boolean; sshPort?: number },
   explicit: boolean,
   continuing: boolean,
   previous: { security: Security } | null,
 ): Security {
   if (continuing && !explicit && previous) return { ...previous.security };
-  return securityFromOptions(o);
+  const sshPort = o.sshPort ?? (continuing ? previous?.security.sshPort : undefined);
+  return securityFromOptions({ ...o, sshPort });
 }
 
 /** 把安全选项还原成 deploy 的命令行参数（用于失败后打印的续跑命令）。 */
-export function securityArgs(security: Pick<Security, 'sshKeyLogin' | 'disablePassword'>): string {
+export function securityArgs(
+  security: Pick<Security, 'sshKeyLogin' | 'disablePassword' | 'sshPort'>,
+): string {
   if (!security.sshKeyLogin) return ' --no-ssh-key';
-  if (!security.disablePassword) return ' --keep-password';
-  return '';
+  const port = ` --ssh-port ${security.sshPort}`;
+  if (!security.disablePassword) return ` --keep-password${port}`;
+  return port;
+}
+
+/** --ssh-port 的解析与校验。 */
+export function parseSshPort(v: string): number {
+  const n = Number(v.trim());
+  if (!Number.isInteger(n) || n < 1 || n > 65535) {
+    throw new InvalidArgumentError('请输入 1-65535 之间的端口（22 表示不改）');
+  }
+  return n;
 }
 
 function parseInputs(pairs: string[] | undefined): Record<string, string> {
@@ -347,7 +371,9 @@ export function sshLoginNotice(
       `自己 ssh 登录：${pc.cyan(`vps-pilot host export-key ${host.id}`)}`,
   ];
   if (security.sshPort !== 22) {
-    lines.push(`SSH 端口已改为 ${security.sshPort}，登录时请使用新端口。`);
+    lines.push(
+      `SSH 端口已改为 ${security.sshPort}，登录时请使用新端口（ssh -p ${security.sshPort} ...）；若云厂商有安全组，需放行 TCP ${security.sshPort}。`,
+    );
   }
   return lines.join('\n');
 }
@@ -362,7 +388,12 @@ export function registerDeployCommands(program: Command, getEnv: () => Promise<E
     .option('-v, --verbose', '显示步骤的完整输出')
     .option('--no-agent', '失败时不调用排错 agent（开发模式）')
     .option('--keep-password', '部署后保留密码登录（不关闭）')
-    .option('--no-ssh-key', '不切换为密钥登录（同时不关闭密码登录）')
+    .option('--no-ssh-key', '不切换为密钥登录（同时不关闭密码登录；端口保持 22）')
+    .option(
+      '--ssh-port <port>',
+      'SSH 端口（22 表示不改；默认随机选一个 10000-19999 的端口）',
+      parseSshPort,
+    )
     .option('--resume', '从中断处继续（不询问）')
     .option('--fresh', '重新开始（不询问）')
     .option('--from <step>', '从指定步骤开始执行（沿用上次的事实）')
@@ -378,7 +409,7 @@ export function registerDeployCommands(program: Command, getEnv: () => Promise<E
       await deployInteractive(await getEnv(), {
         ...o,
         host,
-        securityExplicit: explicit('keepPassword') || explicit('sshKey'),
+        securityExplicit: explicit('keepPassword') || explicit('sshKey') || explicit('sshPort'),
       });
     });
 

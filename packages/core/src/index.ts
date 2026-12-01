@@ -18,10 +18,14 @@ export { type Incident, IncidentBook } from './incidents/book.js';
 export { type Conflict, type ConflictOptions, detectConflicts } from './plan/conflicts.js';
 export { PlanStore } from './plan/store.js';
 export {
+  LEGACY_SECURITY,
   type Plan,
   type PlanOptions,
   PlanSchema,
-  RECOMMENDED_SECURITY,
+  RANDOM_SSH_PORT_MAX,
+  RANDOM_SSH_PORT_MIN,
+  randomSshPort,
+  recommendedSecurity,
   type Security,
   type SystemState,
   securityTemplateValues,

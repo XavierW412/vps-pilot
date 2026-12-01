@@ -4,7 +4,7 @@ import type { AgentEvent, AgentRuntime } from '../agent/runtime.js';
 import type { IncidentBook } from '../incidents/book.js';
 import {
   type Plan,
-  RECOMMENDED_SECURITY,
+  recommendedSecurity,
   type Security,
   securityTemplateValues,
 } from '../plan/types.js';
@@ -317,7 +317,7 @@ export class Orchestrator {
       scheme: opts.schemeId,
       hosts: { [scheme.def.hosts[0] as string]: opts.hostId },
       systemState: { [opts.hostId]: 'fresh' },
-      security: opts.security ?? { ...RECOMMENDED_SECURITY },
+      security: opts.security ?? recommendedSecurity(),
       inputs,
       options: { agent: !opts.noAgent, agentConfirm: true },
     };

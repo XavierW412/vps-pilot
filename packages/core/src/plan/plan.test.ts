@@ -5,7 +5,14 @@ import { describe, expect, it } from 'vitest';
 import { loadScheme } from '../playbook/loader.js';
 import type { HostRecord } from '../store/hosts.js';
 import { PlanStore } from './store.js';
-import { type Plan, PlanSchema, RECOMMENDED_SECURITY, securityTemplateValues } from './types.js';
+import {
+  LEGACY_SECURITY,
+  type Plan,
+  PlanSchema,
+  randomSshPort,
+  recommendedSecurity,
+  securityTemplateValues,
+} from './types.js';
 import { validatePlan } from './validate.js';
 
 const scheme = loadScheme('single-3xui');
@@ -27,7 +34,7 @@ const hosts = { get: (id: string) => (known.has(id) ? ({ id } as HostRecord) : u
 describe('PlanSchema', () => {
   it('省略 security / options 时得到推荐值', () => {
     const p = plan();
-    expect(p.security).toEqual(RECOMMENDED_SECURITY);
+    expect(p.security).toEqual(LEGACY_SECURITY);
     expect(p.options).toEqual({ agent: true, agentConfirm: true });
     expect(p.inputs).toEqual({});
   });
@@ -42,7 +49,7 @@ describe('PlanSchema', () => {
         hosts: {},
         security: { sshPort: 2200 },
       }).security,
-    ).toEqual({ ...RECOMMENDED_SECURITY, sshPort: 2200 });
+    ).toEqual({ ...LEGACY_SECURITY, sshPort: 2200 });
   });
 
   it('拒绝未知字段和非法 name', () => {
@@ -51,7 +58,7 @@ describe('PlanSchema', () => {
   });
 
   it('securityTemplateValues', () => {
-    expect(securityTemplateValues(RECOMMENDED_SECURITY)).toEqual({
+    expect(securityTemplateValues(LEGACY_SECURITY)).toEqual({
       sshKeyLogin: 'true',
       disablePassword: 'true',
       sshPort: '22',
@@ -59,9 +66,24 @@ describe('PlanSchema', () => {
       firewall: 'false',
       sshPortChanged: 'false',
     });
-    expect(securityTemplateValues({ ...RECOMMENDED_SECURITY, sshPort: 2222 }).sshPortChanged).toBe(
+    expect(securityTemplateValues({ ...LEGACY_SECURITY, sshPort: 2222 }).sshPortChanged).toBe(
       'true',
     );
+  });
+});
+
+describe('randomSshPort / recommendedSecurity', () => {
+  it('随机端口在 10000-19999，且不与面板端口范围重叠', () => {
+    for (let i = 0; i < 200; i++) {
+      const n = randomSshPort();
+      expect(n).toBeGreaterThanOrEqual(10000);
+      expect(n).toBeLessThanOrEqual(19999);
+    }
+  });
+  it('recommendedSecurity 除端口外与固定值一致', () => {
+    const s = recommendedSecurity();
+    expect({ ...s, sshPort: 22 }).toEqual(LEGACY_SECURITY);
+    expect(s.sshPort).toBeGreaterThanOrEqual(10000);
   });
 });
 
@@ -150,7 +172,7 @@ describe('validatePlan', () => {
 
   it('安全选项依赖', () => {
     const sec = (o: Partial<Plan['security']>): Plan['security'] => ({
-      ...RECOMMENDED_SECURITY,
+      ...LEGACY_SECURITY,
       ...o,
     });
     expect(

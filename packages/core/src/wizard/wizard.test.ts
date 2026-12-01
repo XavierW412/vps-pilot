@@ -10,6 +10,7 @@ import {
   buildTree,
   type Draft,
   defaultPlanName,
+  newDraft,
   type WizardContext,
   type WizardNode,
 } from './tree.js';
@@ -124,12 +125,32 @@ describe('向导：枚举所有路径', () => {
     expect(plan.security).toEqual({
       sshKeyLogin: true,
       disablePassword: true,
-      sshPort: 22,
+      sshPort: plan.security.sshPort,
       fail2ban: true,
       firewall: false,
     });
+    expect(plan.security.sshPort).toBeGreaterThanOrEqual(10000);
+    expect(plan.security.sshPort).toBeLessThanOrEqual(19999);
     expect(plan.systemState).toEqual({ h1: 'fresh' });
     expect(plan.inputs.inboundPort).toBe('443');
+  });
+
+  it('推荐配置的 hint 显示实际端口；自定义的端口默认值是同一个端口，可改为 22', () => {
+    const ctx = ctxOf();
+    const tree = buildTree(ctx);
+    const draft = newDraft();
+    const port = draft.suggestedSshPort;
+    const mode = tree.find((n) => n.id === 'securityMode');
+    const opts = mode?.kind === 'select' ? mode.options(draft, ctx) : [];
+    expect(opts[0]?.hint).toContain(String(port));
+    const portNode = tree.find((n) => n.id === 'security:sshPort');
+    expect(portNode?.kind).toBe('text');
+    if (portNode?.kind === 'text') {
+      expect(portNode.initial?.(draft, ctx)).toBe(String(port));
+      expect(portNode.validate?.('22', draft, ctx)).toBeUndefined();
+      portNode.apply(draft, '22');
+      expect(draft.security.sshPort).toBe(22);
+    }
   });
 
   it('自定义安全：改端口 + 不要密钥登录时的联动', async () => {
@@ -217,6 +238,28 @@ describe('向导：枚举所有路径', () => {
 });
 
 describe('向导：返回上一步', () => {
+  it('退回后重选推荐配置，端口不变', async () => {
+    const ctx = ctxOf();
+    let backs = 0;
+    const ports: number[] = [];
+    const io: WizardIO = {
+      async ask(node, draft, c) {
+        if (node.id === 'securityMode') {
+          ports.push(draft.suggestedSshPort);
+        }
+        if (node.id === 'agent' && backs === 0) {
+          backs++;
+          return { back: true };
+        }
+        return replayIo([], []).ask(node, draft, c);
+      },
+    };
+    const plan = await runWizard(buildTree(ctx), io, ctx);
+    expect(ports).toHaveLength(2);
+    expect(new Set(ports).size).toBe(1);
+    expect(plan.security.sshPort).toBe(ports[0]);
+  });
+
   it('后退后草稿恢复，重新回答走另一分支', async () => {
     const ctx = ctxOf();
     const asked: string[] = [];

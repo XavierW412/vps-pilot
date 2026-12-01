@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { RunContext } from '../engine/context.js';
 import { registerLocalAction } from '../engine/runner.js';
 import { SilentUi } from '../engine/ui.js';
-import { RECOMMENDED_SECURITY } from '../plan/types.js';
+import { LEGACY_SECURITY } from '../plan/types.js';
 import type { StepOutcome } from '../playbook/output.js';
 import type { ResolvedStep } from '../playbook/types.js';
 import { Redactor } from '../secrets/redact.js';
@@ -113,7 +113,7 @@ function fakeContext(execLog: string[]): RunContext {
       schemeVersion: '0',
       hosts: { main: 'h' },
       inputs: {},
-      security: { ...RECOMMENDED_SECURITY },
+      security: { ...LEGACY_SECURITY },
       facts: { main: facts },
       steps: {},
       secretNames: [],
