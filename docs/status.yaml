@@ -4,31 +4,38 @@
 updatedAt: 2026-11-30
 milestone: M1 # 当前里程碑（M1…M6，见 docs/roadmap.md）
 milestoneTitle: 地基：部署计划 + 多主机并行引擎 + SSH 安全 + 链式向导
-phase: 开发中 # 未开始 / 规划中 / 开发中 / 审查中 / 真机验证 / 已完成
+phase: 真机验证 # 未开始 / 规划中 / 开发中 / 审查中 / 真机验证 / 已完成
 
 done: # 当前里程碑里已完成的
   - 前置讨论与设计（docs/specs/next-phase.md、perfection-checklist.md）
-  - SSH 密钥登录、关闭密码登录、中转转发的剧本脚本（待引擎接入）
   - 多模型编排配置（.claude/agents、docs/ai-workflow.md）
+  - PR1 部署计划模型 + 多主机方案语法
+  - PR2 多主机并行引擎（状态 v2、密钥按角色隔离）
+  - PR3 SSH 密钥登录 / 关闭密码 / 改 SSH 端口 / 导出私钥
+  - PR4 不重装的机器（只读预检、冲突检测、加强备份）
+  - PR5 链式向导 + 总览页 + plan 命令
 
 next: # 接下来按顺序做的
-  - 部署计划模型（plan/types、store、validate）
-  - 多主机 stage 并行引擎 + 不重装机器的现状模式
-  - SSH 安全本地动作（生成密钥、切换为密钥登录）
-  - 链式向导（决策树）
+  - 维护者按顺序合并 #5 → #9
+  - 维护者在 lisa 上真机验证 M1（清单见 docs/roadmap.md “待验证”）
+  - 根据测试记录修问题，M1 完成后进入 M2（完美单节点）
 
 openPRs: # 等待维护者合并的 PR（叠加 PR，按顺序合并）
   - https://github.com/XavierW412/vps-pilot/pull/5 # PR1 计划模型 + 多主机方案语法
   - https://github.com/XavierW412/vps-pilot/pull/6 # PR2 多主机并行引擎
-  - PR3 SSH 安全（本分支）
+  - https://github.com/XavierW412/vps-pilot/pull/7 # PR3 SSH 安全
+  - https://github.com/XavierW412/vps-pilot/pull/8 # PR4 不重装的机器
+  - https://github.com/XavierW412/vps-pilot/pull/9 # PR5 链式向导
 
 maintainerTodo: # 需要维护者在开发之外做的（未完成的）
+  - 按顺序合并 M1 的 5 个 PR（#5 → #9）
+  - lisa 重装 Ubuntu 22.04 后用 vps-pilot new 真机验证 M1（清单见 docs/roadmap.md）
   - Cloudflare：二次验证、SSL Full (strict)、关闭 Bot Fight Mode
   - Cloudflare API Token（权限见 docs/roadmap.md “维护者待办”）
   - 准备第二台 VPS（做到 M3 中转时需要）
 
 # 继续开发时对 Claude 说的话（随状态更新）
 resumePrompt: >-
-  按 docs/roadmap.md 和 docs/ai-workflow.md 开发 M1：先在规划模式里读 docs/specs/next-phase.md 的 A、B、D 节并拆分任务，
-  再派 implementer / playbook-writer 实现、reviewer 审查，完成后开 PR。
+  M1 代码已完成（PR #5–#9）。读 docs/test-reports/ 里最新的 M1 真机测试记录，按 docs/ai-workflow.md 修复发现的问题；
+  没有测试记录时，提醒我先在 lisa 上按 docs/roadmap.md 的“待验证”清单测试。
 recommendedModel: opusplan

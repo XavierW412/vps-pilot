@@ -44,7 +44,7 @@ export async function askPassword(message: string, allowEmpty = false): Promise<
 
 export async function askSelect<T extends string>(
   message: string,
-  options: Array<{ value: T; label: string; hint?: string }>,
+  options: Array<{ value: T; label: string; hint?: string; disabled?: boolean }>,
   initial?: T,
 ): Promise<T> {
   const v = await p.select<T>({

@@ -7,6 +7,7 @@ import {
   IncidentBook,
   knowledgeDir,
   PiRuntime,
+  PlanStore,
   ProviderStore,
   providerKeyName,
   Vault,
@@ -19,6 +20,7 @@ export interface Env {
   hosts: HostStore;
   deployments: DeploymentStore;
   providers: ProviderStore;
+  plans: PlanStore;
   incidents: IncidentBook;
   agent(): Promise<AgentRuntime | null>;
 }
@@ -33,6 +35,7 @@ export async function openEnv(): Promise<Env> {
     hosts: new HostStore(dir),
     deployments: new DeploymentStore(dir),
     providers,
+    plans: new PlanStore(dir),
     incidents: new IncidentBook(join(dir, 'incidents'), join(knowledgeDir(), 'incidents')),
     async agent() {
       const cfg = providers.active();

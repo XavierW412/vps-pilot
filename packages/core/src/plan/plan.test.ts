@@ -101,6 +101,15 @@ describe('PlanStore', () => {
     expect(() => store.save({ ...plan(), schemeVersion: 2 } as unknown as Plan)).toThrow();
     expect(() => store.path('../evil')).toThrow();
   });
+
+  it('names 包含损坏或文件名与 name 不一致的 .yaml（用于计划名去重）', () => {
+    const store = mk();
+    expect(store.names()).toEqual([]);
+    store.save(plan({ name: 'good' }));
+    writeFileSync(store.path('broken'), 'not: [valid');
+    writeFileSync(`${store.path('good')}.tmp`, 'x');
+    expect(store.names()).toEqual(['broken', 'good']);
+  });
 });
 
 describe('validatePlan', () => {

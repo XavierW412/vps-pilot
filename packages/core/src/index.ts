@@ -27,6 +27,7 @@ export {
   securityTemplateValues,
 } from './plan/types.js';
 export { validatePlan } from './plan/validate.js';
+export { checkInputValue } from './playbook/inputs.js';
 export { listSchemes, loadScheme } from './playbook/loader.js';
 export type { StepOutcome } from './playbook/output.js';
 export type {
@@ -63,3 +64,4 @@ export {
   ProviderStore,
   providerKeyName,
 } from './store/providers.js';
+export * from './wizard/index.js';

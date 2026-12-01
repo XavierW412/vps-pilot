@@ -2,7 +2,9 @@
 
 **每个开发会话开始时先读这里，结束时更新这里。**
 
-## 当前状态（2026-11-30，第二轮）
+## 当前状态（2026-11-30，M1 开发完成，待真机验证）
+
+**M1 的代码已全部完成**，拆成 5 个叠加 PR（#5 → #9，按顺序合并），等待维护者在 lisa 上真机验证完成标志。
 
 第一轮在 lisa（Ubuntu 22.04）上真机测试，发现 7 个问题，见 docs/test-reports/2026-11-30-lisa-ubuntu22.md，均已修复或缓解。
 **第二轮已在 lisa（重装后的 Ubuntu 22.04）上用开发模式跑通 23 步**，又发现并修复了 3 个问题（订阅端口对公网开放、安装 Token 写进日志、密码首尾空格）。
@@ -20,8 +22,28 @@
 - agent：先分类（environment / playbook_bug / needs_user），剧本缺陷不在服务器上做变通；系统目录写入需确认；断线不空转
 - CLI：deploy、reset、exec、host（add / list / test / trust / password / remove）、provider、tunnel、show、schemes、incidents
 - 文档：每个模块的 README、初始化基线清单（docs/guides/vps-baseline.md）
+- **M1（PR #5–#9）**：
+  - 部署计划（`plans/<名称>.yaml`，不含密钥）+ 多主机方案语法（stage / on / use / secrets.on / estimateSec）
+  - 多主机并行引擎：stage 顺序、同 stage 并行，一台失败其他跑完本 stage；状态 v2；agent 只能用本角色密钥
+  - SSH 安全：密钥登录（私钥只在本地密钥库）、关闭密码登录、改 SSH 端口（按当前实际端口集合，带回滚）、`host export-key`
+  - 不重装的机器：只读预检 + 冲突检测、加强备份、reset 不碰原有服务（D49：已有外来 3x-ui 时拦下）
+  - 链式向导 `vps-pilot new`：总览页只确认一次，之后无人值守；`plan list|show|run|remove`
+  - 防失联：回滚计时中失败、新连接确认失败都不交给 agent；agent 禁止动回滚任务
+  - `pnpm check` 与 CI 增加 CLI 启动冒烟检查
 
 ### 待验证（需要真实 VPS）
+
+M1 完成标志（维护者，记录到 docs/test-reports/，格式见 docs/test-feedback.md）：
+
+- [ ] lisa 重装后 `vps-pilot new` → 单机 + 推荐配置 → 总览确认一次 → 无人值守跑完
+- [ ] 结束后 `host list` 显示密钥登录；`ssh -o PubkeyAuthentication=no root@<ip>` 被拒绝；`host export-key lisa` 导出的私钥能登录
+- [ ] 改 SSH 端口（自定义安全选 2222）：新旧同时监听 → 测通 → 关 22；再改一次（2222 → 3333）不失联
+- [ ] `sshd_config` 里留一行 `Port 22` 时改端口：提前停下并恢复（E_SSH_PORT_OTHER_CONFIG）
+- [ ] 不重装模式：预检冲突展示；ufw 已开启时节点端口被放行，reset 只撤销本工具的规则
+- [ ] 部署中途中断（Ctrl+C / 断网）后 `plan run <名称> --resume` 能续跑
+- [ ] Ubuntu 24.04（ssh.socket）上改端口
+
+既有待验证项：
 
 - [x] lisa（Ubuntu 22.04）重装后用 `--no-agent` 从头跑通 23 步
 - [ ] `vps-pilot reset lisa` 后再次部署能跑通
