@@ -80,6 +80,21 @@ export interface RunResult {
 
 export type DeployResult = RunResult;
 
+/** 需要用户自己处理的错误码 → 给用户的操作提示；这类错误不交给 agent。 */
+const NEEDS_USER_CODES: Record<string, string | ((step: ResolvedStep) => string)> = {
+  E_SSH_PORT_BLOCKED:
+    '到云厂商控制台的安全组 / 防火墙放行新的 SSH 端口（TCP 入站），然后用 --resume 继续',
+  // 新连接连不上：VPS 上的自动回滚还在计时，agent 不能碰它（取消回滚会导致永久失联）
+  E_SSH_RECHECK: (step) => {
+    const raw = step.withRaw.rollbackSec;
+    const sec = raw && /^\d+$/.test(raw) ? raw : '300';
+    return (
+      `VPS 上的自动回滚任务会在约 ${sec} 秒内恢复之前的配置。` +
+      '之后检查网络 / 云厂商安全组，再用 --from <上一个危险步骤> 重新执行'
+    );
+  },
+};
+
 export interface OrchestratorDeps {
   vault: Vault;
   hosts: HostStore;
@@ -263,6 +278,23 @@ function sanitizePlanName(s: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
+/**
+ * VPS 上是否有本工具安排的自动回滚定时器正在计时。
+ * 查询失败（连不上、命令不存在）时返回 false，由后续逻辑照常处理。
+ */
+export async function rollbackPending(ctx: RunContext): Promise<boolean> {
+  try {
+    const ssh = await ctx.ensureConnected(15);
+    const res = await ssh.exec(
+      "systemctl list-units --state=active --no-legend --plain 'vps-pilot-rollback-*.timer' 2>/dev/null || true",
+      { timeoutMs: 15_000 },
+    );
+    return /vps-pilot-rollback-\S+\.timer/.test(res.stdout);
+  } catch {
+    return false;
+  }
+}
+
 export class Orchestrator {
   constructor(private readonly deps: OrchestratorDeps) {}
 
@@ -410,6 +442,11 @@ export class Orchestrator {
         multi ? `sshPassword.${role}` : 'sshPassword',
         await vault.get(hostSecretKeys.sshPassword(hostId)),
       );
+      // 本工具管理的私钥：只注册到共享脱敏器（不进 revealer，agent 不能使用私钥）
+      redactor.add(
+        multi ? `sshPrivateKey.${role}` : 'sshPrivateKey',
+        await vault.get(hostSecretKeys.sshPrivateKey(hostId)),
+      );
     }
 
     const recorder = deployments.recorder(ref, runId);
@@ -468,6 +505,13 @@ export class Orchestrator {
         const revealer = new Redactor();
         for (const [k, v] of Object.entries(roleSecrets[role] ?? {})) revealer.add(k, v);
         const who = await (sessions[i] as SshLike).exec('id -u', { timeoutMs: 15_000 });
+        const roleSecretMap = roleSecrets[role] ?? {};
+        // 库里已有本机生成的公钥：预先放进密钥表（resume 跳过 generate 时 install 仍能拿到）
+        const knownPub = await vault.get(hostSecretKeys.sshPublicKey(hostId));
+        if (knownPub) {
+          roleSecretMap.sshPublicKey = knownPub;
+          revealer.add('sshPublicKey', knownPub);
+        }
         const ctx: RunContext = {
           runId,
           role,
@@ -480,7 +524,9 @@ export class Orchestrator {
           planOptions: { agent: plan.options.agent, agentConfirm: plan.options.agentConfirm },
           ssh: sessions[i] as SshLike,
           isRoot: who.stdout.trim() === '0',
-          secrets: roleSecrets[role] ?? {},
+          secrets: roleSecretMap,
+          vault,
+          hosts,
           redactor,
           revealer,
           ui,
@@ -490,6 +536,7 @@ export class Orchestrator {
           signal: opts.signal,
           // targetFor 每次都重新读主机记录：运行中主机信息可能被修改
           reconnect: async () => connect(await this.targetFor(hostId)),
+          connectWith: (target) => connect(target, 15_000),
           ensureConnected: async (maxWaitSec = 60) => {
             if (!ctx.ssh.closed) return ctx.ssh;
             const deadline = Date.now() + maxWaitSec * 1000;
@@ -622,12 +669,37 @@ export class Orchestrator {
                 message: '已中断（进度已保存）',
               };
             }
-            const fix =
-              opts.noAgent ||
-              plan.options.agent === false ||
-              result.error?.code === 'E_SSH_DISCONNECTED'
-                ? null
-                : await this.tryRecover(ctx, step, result, incidentId);
+            const code = result.error?.code ?? '';
+            // 需要用户处理的错误（例如云厂商安全组）：在服务器上修不了，直接停下提示
+            const needsUserEntry = NEEDS_USER_CODES[code];
+            const needsUser =
+              typeof needsUserEntry === 'function' ? needsUserEntry(step) : needsUserEntry;
+            if (needsUser) {
+              return {
+                failedStep: step,
+                failedRole: role,
+                failure: result,
+                message: `${code}：${result.error?.message ?? ''}`,
+                userAction: needsUser,
+              };
+            }
+            // VPS 上还有自动回滚在计时（危险步骤之后失败）：不交给 agent，等回滚恢复后由用户决定
+            const agentAllowed =
+              !opts.noAgent &&
+              plan.options.agent !== false &&
+              result.error?.code !== 'E_SSH_DISCONNECTED';
+            if (agentAllowed && (await rollbackPending(ctx))) {
+              return {
+                failedStep: step,
+                failedRole: role,
+                failure: result,
+                message: `${code}：${result.error?.message ?? ''}`,
+                userAction:
+                  'VPS 上的自动回滚任务正在计时，为避免干扰它没有启动排错 agent。' +
+                  '等待回滚完成（默认约 5 分钟）后检查原因，再用 --from <失败的危险步骤> 重新执行',
+              };
+            }
+            const fix = agentAllowed ? await this.tryRecover(ctx, step, result, incidentId) : null;
             if (!fix?.outcome) {
               return {
                 failedStep: step,

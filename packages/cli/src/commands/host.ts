@@ -2,14 +2,26 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import * as p from '@clack/prompts';
-import { type HostRecord, hostSecretKeys, SshSession, sshTargetFor } from '@vps-pilot/core';
+import {
+  exportHostKey,
+  type HostRecord,
+  hostSecretKeys,
+  SshSession,
+  sshTargetFor,
+} from '@vps-pilot/core';
 import type { Command } from 'commander';
 import pc from 'picocolors';
 import type { Env } from '../env.js';
-import { askPassword, askSelect, askText, validators } from '../prompts.js';
+import { askConfirm, askPassword, askSelect, askText, validators } from '../prompts.js';
 
 function expandHome(path: string): string {
   return path.startsWith('~') ? join(homedir(), path.slice(1)) : resolve(path);
+}
+
+function authLabel(h: HostRecord): string {
+  if (h.auth === 'password') return '密码';
+  if (h.auth === 'vault-key') return '密钥（本工具管理）';
+  return `私钥 ${h.keyPath}`;
 }
 
 /** 连接测试：成功后记录主机指纹，返回是否为 root。 */
@@ -109,7 +121,7 @@ export function registerHostCommands(program: Command, getEnv: () => Promise<Env
       }
       for (const h of list) {
         p.log.message(
-          `${pc.bold(h.id)}  ${h.username}@${h.address}:${h.sshPort}  ${pc.dim(h.auth === 'password' ? '密码' : `私钥 ${h.keyPath}`)}`,
+          `${pc.bold(h.id)}  ${h.username}@${h.address}:${h.sshPort}  ${pc.dim(authLabel(h))}`,
         );
       }
     });
@@ -146,11 +158,56 @@ export function registerHostCommands(program: Command, getEnv: () => Promise<Env
     });
 
   host
+    .command('export-key <id> [path]')
+    .description('导出本工具管理的 SSH 私钥，方便自己登录（默认 ~/.ssh/vps-pilot/<id>_ed25519）')
+    .action(async (id: string, path?: string) => {
+      const env = await getEnv();
+      const h = env.hosts.require(id);
+      if (h.auth !== 'vault-key') {
+        throw new Error('只有由本工具管理密钥的主机才能导出（需要先部署 SSH 密钥登录）');
+      }
+      const r = await exportHostKey({
+        host: h,
+        vault: env.vault,
+        path: path ? expandHome(path) : undefined,
+        confirmOverwrite: (file) => askConfirm(`${file} 已存在且内容不同，覆盖吗？`, false),
+      });
+      if (!r.exported) {
+        p.log.info('已取消，没有改动任何文件');
+        return;
+      }
+      p.log.success(`私钥：${r.privateKeyPath}\n公钥：${r.publicKeyPath}\n配置：${r.configPath}`);
+      p.log.message(
+        [
+          '要直接用 `ssh ' +
+            id +
+            '` 登录，请在你自己的 ~/.ssh/config 最开头加一行（本工具不会改它）：',
+          '  Include ~/.ssh/vps-pilot/config',
+          pc.yellow(
+            '注意：导出的私钥没有口令，任何拿到这个文件的人都能登录这台服务器，请保管好文件权限（0600）。' +
+              '需要口令可以自己执行 `ssh-keygen -p -f <私钥文件>`。',
+          ),
+        ].join('\n'),
+      );
+    });
+
+  host
     .command('remove <id>')
     .description('删除主机及其保存的密码、部署密钥')
-    .action(async (id: string) => {
+    .option('-y, --yes', '不再确认')
+    .action(async (id: string, o: { yes?: boolean }) => {
       const env = await getEnv();
-      env.hosts.require(id);
+      const h = env.hosts.require(id);
+      if (h.auth === 'vault-key' && !o.yes) {
+        p.log.warn(
+          '这会删除登录这台机器的唯一私钥；如果已关闭密码登录，删除后将无法登录。' +
+            `建议先运行 vps-pilot host export-key ${id}`,
+        );
+        if (!(await askConfirm(`确定删除主机 ${id} 及其私钥吗？`, false))) {
+          p.log.info('已取消');
+          return;
+        }
+      }
       env.hosts.remove(id);
       await env.vault.deletePrefix(`host/${id}/`);
       await env.vault.deletePrefix(`deploy/${id}/`);

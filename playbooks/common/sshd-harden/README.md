@@ -24,9 +24,10 @@ verify 用 `sshd -T` 检查**实际生效**的值。
 
 撤销：删除该文件并 `systemctl reload ssh`。
 
-- **错误码**：`E_SSH_KEY_NOT_VERIFIED`、`E_SSHD_NO_INCLUDE`、`E_SSHD_CONFIG`、`E_SSHD_HARDEN`、`E_ROLLBACK_STILL_PENDING`、`E_SSHD_ROLLED_BACK`
+- **错误码**：`E_SSH_KEY_NOT_VERIFIED`、`E_SSHD_NO_INCLUDE`、`E_SSHD_CONFIG`、`E_SSHD_HARDEN`、`E_ROLLBACK_STILL_PENDING`、`E_SSHD_ROLLED_BACK`（提示用 `--from common/sshd-harden/disable-password` 重新执行，不是 `--resume`）
 
 ## SSH 端口（不在本模块，默认不改）
 
 默认保持 22：只允许密钥登录 + fail2ban 后，扫描只会产生日志，进不来；改端口还依赖你去云厂商后台放行新端口，
-漏了就会失联。需要时作为可选项，流程设计见 docs/specs/next-phase.md：新旧端口同时监听 → 本机测通新端口 → 再关旧端口。
+漏了就会失联。需要时作为可选项，见 [common/ssh-port](../ssh-port/README.md)：新旧端口同时监听 → 本机测通新端口 → 再关旧端口。
+部署计划里的顺序是 ssh-key → sshd-harden → ssh-port。

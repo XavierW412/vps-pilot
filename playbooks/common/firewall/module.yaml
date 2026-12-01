@@ -1,5 +1,5 @@
 id: common/firewall
-version: 1.0.0
+version: 1.0.1
 title: 防火墙
 description: |
   开启 ufw，只放行 SSH 端口和指定端口。开启前先安排定时回滚（防失联），
@@ -17,13 +17,16 @@ steps:
     script: enable.sh
     risk: dangerous
     timeoutSec: 300
+    estimateSec: 10
   - id: ssh-recheck
     title: 用新的 SSH 连接确认没有失联
     local: ssh-recheck
     risk: safe
     timeoutSec: 60
+    estimateSec: 3
   - id: confirm
     title: 取消回滚任务
     script: confirm.sh
     risk: normal
     timeoutSec: 60
+    estimateSec: 2

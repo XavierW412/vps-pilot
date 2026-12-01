@@ -14,5 +14,5 @@ step_verify() {
     vp_fail E_ROLLBACK_STILL_PENDING "回滚任务仍在等待执行"
   fi
   # 如果回滚已经触发过（例如确认太晚），防火墙会是关闭状态
-  fw_is_active || vp_fail E_FW_ROLLED_BACK "防火墙已被自动回滚关闭，需要重新执行 enable 步骤"
+  fw_is_active || vp_fail E_FW_ROLLED_BACK "防火墙已被自动回滚关闭（确认太晚）。请用 --from common/firewall/enable 重新执行（不要用 --resume）"
 }

@@ -8,3 +8,4 @@ steps:
     script: bbr.sh
     risk: normal
     timeoutSec: 120
+    estimateSec: 3

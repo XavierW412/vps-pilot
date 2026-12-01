@@ -24,6 +24,9 @@
 - **输出的事实**：`fail2ban_sshd`
 - **错误码**：`E_F2B_CONFIG`、`E_F2B_NOT_RUNNING`
 
+如果之后执行了 [common/ssh-port](../ssh-port/README.md)，它会另写 `/etc/fail2ban/jail.d/vps-pilot-sshd-port.local` 覆盖 `port`
+（文件名排在 90- 之后，后读取的生效）。
+
 用 `backend = systemd` 的原因：Ubuntu 22.04+ / Debian 12+ 不一定有 `/var/log/auth.log`。
 
 被误封时，在厂商控制台执行：`fail2ban-client set sshd unbanip <你的 IP>`。

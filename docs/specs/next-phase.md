@@ -108,9 +108,12 @@ for stage in pipeline:            # stage 之间顺序执行
    输出事实 `ssh_key_verified=1`；`sshTargetFor` 支持 vault-key。
 3. `ssh-recheck` 已支持；sshd-harden 的 verify 使用 `sshd -T`。
 4. 改 SSH 端口（`security.sshPort != 22`）新模块 `common/ssh-port`：
-   1. `01-vps-pilot.conf` 同时写 `Port 22` 和 `Port <新>`，reload；放行 fail2ban / ufw（若开启）；
+   1. 先算出**当前实际端口集合 OLD**（`sshd -T` 的 port 行；socket-dropin 模式读 `systemctl show ssh.socket -p Listen`），
+      保存到状态目录（重跑沿用）；机器可能已改过端口，所以 OLD 不一定是 22。
+      `00-vps-pilot-port.conf` 写 OLD ∪ {新}（每个一行 `Port`），reload / restart ssh.socket；放行 fail2ban / ufw（若开启）；
+      生效后若实际端口集合里多出我们没写的端口（其他配置里的 `Port`），报 `E_SSH_PORT_OTHER_CONFIG` 并恢复配置；新端口已在 OLD 里则无需改端口；
    2. 本地动作：从本机连新端口；**连不上就停下提示去云厂商安全组放行**（needs_user），不关旧端口；
-   3. 连上后去掉 `Port 22`，安排回滚 → reload → 新连接确认 → 取消回滚；更新本地 HostRecord.sshPort 和 fail2ban。
+   3. 连上后去掉 OLD 里的端口（只留新端口），安排回滚（恢复 OLD ∪ {新}）→ reload → 新连接确认 → 取消回滚；更新本地 HostRecord.sshPort 和 fail2ban。
 5. 导出私钥：`vps-pilot host export-key <id>`（写到用户指定路径，0600），方便用户自己 ssh。
 
 ---

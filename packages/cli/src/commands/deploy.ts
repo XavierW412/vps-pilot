@@ -221,6 +221,10 @@ export async function deployInteractive(env: Env, opts: DeployCliOptions): Promi
   if (result.ok) {
     if (result.state.completedAt) {
       p.log.success('部署完成');
+      if (schemeId !== 'reset') {
+        const notice = sshLoginNotice(result.state.security, env.hosts.require(host.id));
+        if (notice) p.log.info(notice);
+      }
       if (schemeId === 'single-3xui') {
         await printOutputs(result.outputsDir);
         p.log.info(`面板只能通过 SSH 隧道访问：运行 ${pc.cyan(`vps-pilot tunnel ${host.id}`)}`);
@@ -245,6 +249,22 @@ export async function deployInteractive(env: Env, opts: DeployCliOptions): Promi
       .join('\n'),
   );
   process.exitCode = 1;
+}
+
+/** 部署完成后关于密钥登录 / 端口的提示；没有变化时返回 undefined。 */
+export function sshLoginNotice(
+  security: { sshKeyLogin: boolean; disablePassword: boolean; sshPort: number },
+  host: { id: string; auth: string; sshPort: number },
+): string | undefined {
+  if (!security.sshKeyLogin && host.auth !== 'vault-key') return undefined;
+  const lines = [
+    `已切换为密钥登录（密码登录${security.disablePassword ? '已关闭' : '仍可用'}）。` +
+      `自己 ssh 登录：${pc.cyan(`vps-pilot host export-key ${host.id}`)}`,
+  ];
+  if (security.sshPort !== 22) {
+    lines.push(`SSH 端口已改为 ${security.sshPort}，登录时请使用新端口。`);
+  }
+  return lines.join('\n');
 }
 
 export function registerDeployCommands(program: Command, getEnv: () => Promise<Env>): void {

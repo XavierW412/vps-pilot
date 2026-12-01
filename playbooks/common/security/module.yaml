@@ -8,3 +8,4 @@ steps:
     script: fail2ban.sh
     risk: normal
     timeoutSec: 600
+    estimateSec: 9
