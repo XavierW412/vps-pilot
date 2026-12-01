@@ -100,6 +100,8 @@ export interface DeployCliOptions {
   keepPassword?: boolean;
   /** --no-ssh-key 时为 false：不切换密钥登录（同时不关闭密码） */
   sshKey?: boolean;
+  /** 用户是否在命令行显式传了 --keep-password / --no-ssh-key（用 getOptionValueSource 判断） */
+  securityExplicit?: boolean;
 }
 
 /** deploy 的 --keep-password / --no-ssh-key 映射为计划的安全选项。 */
@@ -111,6 +113,27 @@ export function securityFromOptions(o: { keepPassword?: boolean; sshKey?: boolea
     security.disablePassword = false;
   }
   return security;
+}
+
+/**
+ * 续跑（resume / --from / --only）且用户没有显式传安全参数时，沿用上次的安全选项；
+ * 否则按命令行参数。
+ */
+export function resolveSecurity(
+  o: { keepPassword?: boolean; sshKey?: boolean },
+  explicit: boolean,
+  continuing: boolean,
+  previous: { security: Security } | null,
+): Security {
+  if (continuing && !explicit && previous) return { ...previous.security };
+  return securityFromOptions(o);
+}
+
+/** 把安全选项还原成 deploy 的命令行参数（用于失败后打印的续跑命令）。 */
+export function securityArgs(security: Pick<Security, 'sshKeyLogin' | 'disablePassword'>): string {
+  if (!security.sshKeyLogin) return ' --no-ssh-key';
+  if (!security.disablePassword) return ' --keep-password';
+  return '';
 }
 
 function parseInputs(pairs: string[] | undefined): Record<string, string> {
@@ -187,6 +210,13 @@ export async function deployInteractive(env: Env, opts: DeployCliOptions): Promi
     };
   }
 
+  const security = resolveSecurity(
+    opts,
+    Boolean(opts.securityExplicit),
+    (resume || partial) && Boolean(previous),
+    previous,
+  );
+
   const noAgent = opts.agent === false;
   if (noAgent) {
     p.log.info('开发模式：失败时不调用排错 agent，保留现场');
@@ -230,19 +260,22 @@ export async function deployInteractive(env: Env, opts: DeployCliOptions): Promi
       only: opts.only,
       yes: opts.yes,
       noAgent,
-      security: securityFromOptions(opts),
+      security,
       signal: abort.signal,
     });
   } finally {
     abort.dispose();
   }
 
-  await printRunResult(env, result, `vps-pilot deploy ${host.id}`);
+  await printRunResult(env, result, `vps-pilot deploy ${host.id}${securityArgs(security)}`);
 }
 
 /** 失败时的提示文本（纯函数，便于测试）。 */
 export function failureSummary(
-  result: Pick<RunResult, 'message' | 'playbookBug' | 'userAction' | 'failedStep' | 'logFile'>,
+  result: Pick<
+    RunResult,
+    'message' | 'playbookBug' | 'userAction' | 'failedStep' | 'failedRole' | 'logFile'
+  > & { /** 计划里有多个角色 */ multiRole?: boolean },
   /** 重跑命令的前缀，例如 `vps-pilot deploy h1` 或 `vps-pilot plan run my-plan` */
   rerunCommand: string,
 ): { error: string; warnings: string[]; hint: string } {
@@ -251,7 +284,9 @@ export function failureSummary(
     warnings.push('这是剧本缺陷：需要修改剧本后重试，不要在服务器上手工绕过');
   }
   if (result.userAction) warnings.push(`需要你处理：${result.userAction}`);
-  const step = result.failedStep?.key;
+  const key = result.failedStep?.key;
+  // 多角色时 --only 要写 角色:步骤
+  const step = key && result.multiRole && result.failedRole ? `${result.failedRole}:${key}` : key;
   const hint = [
     `从中断处继续：${pc.cyan(`${rerunCommand} --resume`)}`,
     step ? `只重跑失败的步骤：${pc.cyan(`${rerunCommand} --only ${step}`)}` : '',
@@ -269,7 +304,10 @@ export async function printRunResult(
   rerunCommand: string,
 ): Promise<void> {
   if (!result.ok) {
-    const f = failureSummary(result, rerunCommand);
+    const f = failureSummary(
+      { ...result, multiRole: Object.keys(result.state.hosts).length > 1 },
+      rerunCommand,
+    );
     p.log.error(f.error);
     for (const w of f.warnings) p.log.warn(w);
     p.log.info(f.hint);
@@ -335,8 +373,13 @@ export function registerDeployCommands(program: Command, getEnv: () => Promise<E
       (v: string, acc: string[]) => [...acc, v],
       [],
     )
-    .action(async (host: string | undefined, o: DeployCliOptions) => {
-      await deployInteractive(await getEnv(), { ...o, host });
+    .action(async (host: string | undefined, o: DeployCliOptions, cmd: Command) => {
+      const explicit = (name: string) => cmd.getOptionValueSource(name) === 'cli';
+      await deployInteractive(await getEnv(), {
+        ...o,
+        host,
+        securityExplicit: explicit('keepPassword') || explicit('sshKey'),
+      });
     });
 
   program

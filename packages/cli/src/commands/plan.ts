@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import * as p from '@clack/prompts';
 import {
   buildOverview,
@@ -43,9 +43,39 @@ export interface PlanRunCliOptions {
 /** 部署计划的上次运行状态（纯函数）。 */
 export function planStatusLabel(state: DeploymentState | null): string {
   if (!state) return '未运行';
-  if (state.completedAt) return `已完成（${state.completedAt.slice(0, 16).replace('T', ' ')}）`;
+  // 单机计划与 deploy 共用同一份状态，所以说明是“这台主机上”哪个方案的部署
+  const where = `这台主机上（方案 ${state.planName}）`;
+  if (state.completedAt) {
+    return `${where}已完成（${state.completedAt.slice(0, 16).replace('T', ' ')}）`;
+  }
   const failed = Object.values(state.steps).some((s) => s.status === 'failed');
-  return failed ? '失败，可续跑' : '未完成，可续跑';
+  return `${where}${failed ? '失败，可续跑' : '未完成，可续跑'}`;
+}
+
+/** 是否需要先做只读预检：只要有不重装的机器（含 resume / from / only）。 */
+export function needsPreflight(plan: Pick<Plan, 'systemState'>): boolean {
+  return Object.values(plan.systemState).includes('existing');
+}
+
+/** 是否阻塞执行：有 error 级冲突或预检失败。 */
+export function isBlocked(
+  conflicts: Pick<Conflict, 'severity'>[],
+  failures: readonly unknown[],
+): boolean {
+  return failures.length > 0 || conflicts.some((c) => c.severity === 'error');
+}
+
+/** 是否不调用排错 agent：--no-agent 或计划里 options.agent === false。 */
+export function resolveNoAgent(
+  opts: Pick<PlanRunCliOptions, 'agent'>,
+  plan: Pick<Plan, 'options'>,
+): boolean {
+  return opts.agent === false || plan.options.agent === false;
+}
+
+/** 新计划名是否已被占用（按文件是否存在，而不只看能解析的计划）。 */
+export function assertPlanNameFree(exists: boolean, name: string): void {
+  if (exists) throw new Error(`已存在同名计划文件：${name}（不会覆盖，请换一个名字）`);
 }
 
 function loadPlanScheme(env: Env, plan: Plan) {
@@ -89,27 +119,31 @@ export async function executePlan(
     resume =
       opts.yes ||
       (await askConfirm(
-        `这个计划有一次未完成的部署（${previous.updatedAt}），从中断处继续？`,
+        `这台主机上（方案 ${previous.planName}）有一次未完成的部署（${previous.updatedAt}），从中断处继续？`,
         true,
       ));
   }
 
-  const noAgent = opts.agent === false || !plan.options.agent;
+  const noAgent = resolveNoAgent(opts, plan);
   if (!noAgent && !env.providers.active()) {
     p.log.warn('没有配置模型供应商：步骤失败时不会自动排错。可以先用 `provider add` 配置。');
   }
 
-  const ui = new CliUi(Boolean(opts.verbose), Boolean(opts.yes));
+  const ui = new CliUi(Boolean(opts.verbose), false);
   const orchestrator = makeOrchestrator(env, ui, noAgent);
   const abort = abortOnSigint();
   try {
     // 有不重装的机器：执行前先只读预检并检测冲突（续跑时本工具自己的部署不算冲突，见 deployedByUs）
     let conflicts: Conflict[] = [];
     let failures: PreflightFailure[] = [];
-    const hasExisting = Object.values(plan.systemState).includes('existing');
-    if (hasExisting) {
+    if (needsPreflight(plan)) {
       p.log.info('这台机器不是刚重装的：先做只读的现状预检（不会改动机器）…');
       const pre = await orchestrator.preflight(plan, { signal: abort.signal });
+      if (abort.signal.aborted) {
+        p.log.warn('已中断');
+        process.exitCode = 130;
+        return;
+      }
       failures = pre.failures;
       conflicts = detectConflicts(plan, scheme, pre.facts, {
         deployedByUs: deployedByUs(plan, scheme, env.deployments),
@@ -131,7 +165,7 @@ export async function executePlan(
           ? '从中断处继续'
           : '完整执行';
     p.note(renderOverview(overview), `部署总览：${plan.name}（${scheme.def.title}）· ${range}`);
-    if (overview.blocking) {
+    if (overview.blocking || isBlocked(conflicts, failures)) {
       process.exitCode = 1;
       return;
     }
@@ -156,10 +190,11 @@ export async function newInteractive(env: Env, opts: PlanRunCliOptions = {}): Pr
     schemes: listSchemes().map((s) => loadScheme(s.id)),
     hosts: env.hosts.list(),
     hasProvider: Boolean(env.providers.active()),
-    existingPlanNames: env.plans.list().map((x) => x.name),
+    existingPlanNames: env.plans.names(),
   };
   if (!selectableSchemes(ctx).length) throw new Error('没有可用的方案');
   const plan = await runWizard(buildTree(ctx), createWizardIO(env), ctx);
+  assertPlanNameFree(existsSync(env.plans.path(plan.name)), plan.name);
   env.plans.save(plan);
   p.log.success(`已保存部署计划：${pc.cyan(env.plans.path(plan.name))}`);
   await executePlan(env, plan, opts, `vps-pilot plan run ${plan.name}`);
@@ -169,7 +204,10 @@ export function registerPlanCommands(program: Command, getEnv: () => Promise<Env
   program
     .command('new')
     .description('新建部署（向导）：一步步选择 → 总览 → 确认一次 → 无人值守执行')
-    .option('-y, --yes', '总览后不再询问“开始执行？”')
+    .option(
+      '-y, --yes',
+      '只跳过总览确认“开始执行？”；agent 想执行需确认的命令时仍会询问（计划里 options.agentConfirm: false 可改为一律拒绝）',
+    )
     .option('-v, --verbose', '显示步骤的完整输出')
     .action(async (o: PlanRunCliOptions) => {
       await newInteractive(await getEnv(), o);
@@ -214,7 +252,10 @@ export function registerPlanCommands(program: Command, getEnv: () => Promise<Env
   plan
     .command('run <name>')
     .description('执行部署计划')
-    .option('-y, --yes', '不询问“开始执行？”')
+    .option(
+      '-y, --yes',
+      '只跳过总览确认“开始执行？”；agent 想执行需确认的命令时仍会询问（计划里 options.agentConfirm: false 可改为一律拒绝）',
+    )
     .option('-v, --verbose', '显示步骤的完整输出')
     .option('--no-agent', '失败时不调用排错 agent（开发模式）')
     .option('--resume', '从中断处继续（不询问）')

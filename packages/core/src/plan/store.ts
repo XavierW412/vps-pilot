@@ -24,6 +24,15 @@ export class PlanStore {
     return join(this.dir, `${name}.yaml`);
   }
 
+  /** plans 目录下所有 .yaml 文件名（不含扩展名，含无法解析的文件）。 */
+  names(): string[] {
+    if (!existsSync(this.dir)) return [];
+    return readdirSync(this.dir)
+      .filter((f) => f.endsWith('.yaml'))
+      .map((f) => f.slice(0, -'.yaml'.length))
+      .sort();
+  }
+
   /** 按 name 排序；解析失败的文件会被跳过（不抛错）。 */
   list(): Plan[] {
     if (!existsSync(this.dir)) return [];

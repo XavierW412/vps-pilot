@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Conflict } from '../plan/conflicts.js';
+import { type Conflict, detectConflicts } from '../plan/conflicts.js';
 import { type Plan, PlanSchema } from '../plan/types.js';
 import { loadScheme } from '../playbook/loader.js';
 import type { LoadedScheme } from '../playbook/types.js';
@@ -153,15 +153,50 @@ describe('buildOverview', () => {
 });
 
 describe('deployedByUs', () => {
-  it('同方案且 completedAt 才算；未完成或别的方案不算', () => {
-    const state = (over: Record<string, unknown>) =>
-      ({ schemeId: 'single-3xui', completedAt: '2026-01-01', ...over }) as never;
-    const mk = (s: unknown) => ({ load: () => s as never });
-    expect(deployedByUs(plan(), single, mk(state({})))).toEqual({ main: true });
-    expect(deployedByUs(plan(), single, mk(state({ completedAt: undefined })))).toEqual({
+  const state = (steps: Record<string, string>, over: Record<string, unknown> = {}) =>
+    ({
+      schemeId: 'single-3xui',
+      steps: Object.fromEntries(Object.entries(steps).map(([k, status]) => [k, { status }])),
+      ...over,
+    }) as never;
+  const mk = (s: unknown) => ({ load: () => s as never });
+  const key = 'main:single-3xui/install-3xui';
+
+  it('install-3xui 曾为 ok / satisfied 即算（不要求 completedAt）', () => {
+    expect(deployedByUs(plan(), single, mk(state({ [key]: 'ok' })))).toEqual({ main: true });
+    expect(deployedByUs(plan(), single, mk(state({ [key]: 'satisfied' })))).toEqual({
+      main: true,
+    });
+  });
+
+  it('没有 install-3xui 成功记录、别的方案、没有状态都不算', () => {
+    expect(deployedByUs(plan(), single, mk(state({ [key]: 'failed' })))).toEqual({ main: false });
+    expect(deployedByUs(plan(), single, mk(state({ 'main:common/baseline': 'ok' })))).toEqual({
       main: false,
     });
-    expect(deployedByUs(plan(), single, mk(state({ schemeId: 'other' })))).toEqual({ main: false });
+    expect(deployedByUs(plan(), single, mk(state({ 'other:x/install-3xui': 'ok' })))).toEqual({
+      main: false,
+    });
+    expect(deployedByUs(plan(), single, mk(state({ [key]: 'ok' }, { schemeId: 'other' })))).toEqual(
+      { main: false },
+    );
     expect(deployedByUs(plan(), single, mk(null))).toEqual({ main: false });
+  });
+
+  it('部分完成后续跑 / --only 之后再跑：自己的 3x-ui 与端口不报冲突', () => {
+    const facts = {
+      main: {
+        inv_3xui: '1',
+        inv_3xui_ours: '1',
+        inv_tcp_ports: '22,443',
+        inv_tcp_owners: '22:sshd,443:xray-linux-amd6',
+      },
+    };
+    const p = plan({ systemState: { h1: 'existing' } });
+    const partial = state({ [key]: 'ok' }, { completedAt: undefined });
+    const ours = deployedByUs(p, single, mk(partial));
+    expect(detectConflicts(p, single, facts, { deployedByUs: ours })).toEqual([]);
+    const none = deployedByUs(p, single, mk(null));
+    expect(detectConflicts(p, single, facts, { deployedByUs: none }).length).toBeGreaterThan(0);
   });
 });
