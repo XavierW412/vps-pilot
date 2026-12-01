@@ -1,5 +1,5 @@
 id: common/ssh-key
-version: 0.2.1
+version: 0.2.2
 title: SSH 密钥登录
 description: |
   在本机生成专用 ed25519 密钥（私钥加密保存在本地密钥库），把公钥装到 VPS，

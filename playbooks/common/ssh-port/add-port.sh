@@ -6,6 +6,9 @@
 # 写配置前算出并保存到状态目录，重跑时沿用；输出事实 ssh_old_ports。
 # 新端口已经在 OLD 里 → 无需改端口，本步骤视为已满足。
 #
+# 主配置（/etc/ssh/sshd_config）里未注释的 Port 行：只要都在 OLD 里就自动注释（"# vps-pilot: " 前缀，原文件备份为
+# 状态目录的 sshd_config.before-port，已有则不覆盖）；Port 行在别的文件或不在 OLD 里仍报 E_SSH_PORT_OTHER_CONFIG。
+#
 # 幂等：已经配置了新端口且配置里的端口都在监听 → 跳过。
 # （drop-old-port 之后重跑也成立：此时配置里只有新端口。）
 
@@ -128,7 +131,7 @@ step_check() {
 }
 
 step_apply() {
-  local all_ports report
+  local all_ports report rc
   port__valid "$NEW_PORT" || vp_fail E_SSH_PORT_INVALID "新端口不合法：${NEW_PORT:-（空）}，应为 1-65535"
   if [[ "$((10#$NEW_PORT))" == 22 ]]; then
     vp_fail E_SSH_PORT_INVALID "新端口不能是 22（本模块用于把 SSH 换到别的端口）"
@@ -155,9 +158,24 @@ step_apply() {
     fw_allow_tcp "$NEW_PORT"
   fi
 
+  # 厂商镜像常在主配置里留一行 Port 22：只在主配置里、端口都在 OLD 里时注释掉（备份在状态目录），监听由我们的配置决定
+  OS_SSH_MAIN_CHANGED=0
+  rc=0
+  os_ssh_main_port_fix "${OLD_PORTS[@]}" || rc=$?
+  if ((rc == 2)); then
+    vp_fail E_SSHD_CONFIG "注释 ${OS_SSH_MAIN_CONFIG} 里的 Port 行后 sshd -t 校验失败，已从备份还原"
+  fi
+  if ((OS_SSH_MAIN_CHANGED == 1)); then
+    vp_log "已注释 ${OS_SSH_MAIN_CONFIG} 里的 Port 行（带 '# vps-pilot:' 标记，备份：$(os_ssh_main_backup)）"
+  fi
+
   all_ports="$(os_ssh_ports_union "${OLD_PORTS[@]}" "$NEW_PORT")"
   read -r -d "" -a ALL_PORTS <<<"$all_ports" || true
   if ! os_ssh_apply_ports "${ALL_PORTS[@]}"; then
+    if ((OS_SSH_MAIN_CHANGED == 1)); then
+      os_ssh_restore_main_config
+      os_ssh_revert_ports
+    fi
     vp_fail E_SSHD_CONFIG "应用 sshd 端口配置失败，已恢复原配置（详见上方输出）"
   fi
   if ! vp_wait_until 20 1 vp_port_listening "$NEW_PORT"; then
@@ -167,20 +185,16 @@ step_apply() {
   # 其他配置里的 Port 会让旧端口在 drop-old-port 之后仍然开着：现在（还没有任何危险动作）就发现并回退
   if ! report="$(port__other_config_report)"; then
     vp_warn "正在恢复 add-port 之前的 sshd 端口配置"
+    if ((OS_SSH_MAIN_CHANGED == 1)); then
+      os_ssh_restore_main_config
+    fi
     os_ssh_revert_ports
     vp_fail E_SSH_PORT_OTHER_CONFIG "sshd 的其他配置里还有 Port 设置，之后关不掉旧端口：${report}。请检查并注释或删除 /etc/ssh/sshd_config 与 /etc/ssh/sshd_config.d/*.conf（socket 模式还有 /etc/systemd/system/ssh.socket.d/）里的 Port / ListenStream 后重试；已恢复 add-port 之前的配置"
   fi
 
   if f2b__installed; then
-    mkdir -p /etc/fail2ban/jail.d
-    printf '%s\n' \
-      '# 由 vps-pilot 生成（common/ssh-port）：让 fail2ban 同时保护新旧 SSH 端口' \
-      '[sshd]' \
-      "port = $(os_ssh_ports_csv "${ALL_PORTS[@]}")" >"$F2B_PORT_JAIL"
-    chmod 644 "$F2B_PORT_JAIL"
-    if systemctl is-active --quiet fail2ban; then
-      fail2ban-client reload >/dev/null 2>&1 || vp_warn "fail2ban 重载失败，端口规则可能还没有生效"
-    fi
+    os_f2b_set_sshd_ports "$F2B_PORT_JAIL" "$(os_ssh_ports_csv "${ALL_PORTS[@]}")" \
+      '# 由 vps-pilot 生成（common/ssh-port）：让 fail2ban 同时保护新旧 SSH 端口'
   fi
 }
 

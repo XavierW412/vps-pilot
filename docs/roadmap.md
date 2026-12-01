@@ -35,9 +35,9 @@
 
 M1 完成标志（维护者，记录到 docs/test-reports/，格式见 docs/test-feedback.md）：
 
-- [ ] lisa 重装后 `vps-pilot new` → 单机 + 推荐配置 → 总览确认一次 → 无人值守跑完
-- [ ] 结束后 `host list` 显示密钥登录；`ssh -o PubkeyAuthentication=no root@<ip>` 被拒绝；`host export-key lisa` 导出的私钥能登录
-- [ ] 改 SSH 端口（自定义安全选 2222）：新旧同时监听 → 测通 → 关 22；再改一次（2222 → 3333）不失联
+- [ ] lisa 重装后 `vps-pilot new` → 单机 + 推荐配置 → 总览确认一次 → 无人值守跑完（2026-12-01：等价计划在未重装的 lisa 上跑通，保留密码登录，见 docs/test-reports/2026-12-01-lisa-m1.md）
+- [ ] 结束后 `host list` 显示密钥登录（✅ 2026-12-01）；关闭密码后只接受 publickey（✅ 2026-12-01）；`ssh -o PubkeyAuthentication=no root@<ip>` 被拒绝；`host export-key lisa` 导出的私钥能登录
+- [ ] 改 SSH 端口（自定义安全选 2222）：新旧同时监听 → 测通 → 关 22（✅ 2026-12-01 全新 lisa 通过）；再改一次（2222 → 3333）不失联（✅ 2026-12-01）
 - [ ] `sshd_config` 里留一行 `Port 22` 时改端口：提前停下并恢复（E_SSH_PORT_OTHER_CONFIG）
 - [ ] 不重装模式：预检冲突展示；ufw 已开启时节点端口被放行，reset 只撤销本工具的规则
 - [ ] 部署中途中断（Ctrl+C / 断网）后 `plan run <名称> --resume` 能续跑

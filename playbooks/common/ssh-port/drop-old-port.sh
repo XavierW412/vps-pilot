@@ -77,6 +77,8 @@ drop__write_rollback_script() {
       done
     fi
     if [[ -f "$F2B_PORT_JAIL" ]]; then
+      # 先按旧配置停掉 sshd jail（删除旧端口的 iptables 规则），改完再 reload 按新端口重建
+      printf 'fail2ban-client stop sshd >/dev/null 2>&1 || true\n'
       printf "{ echo '[sshd]'; echo 'port = %s'; } > %s\n" "$(os_ssh_ports_csv "${ALL_PORTS[@]}")" "$F2B_PORT_JAIL"
       printf 'fail2ban-client reload >/dev/null 2>&1 || true\n'
     fi
@@ -131,14 +133,7 @@ step_apply() {
   fi
 
   if [[ -f "$F2B_PORT_JAIL" ]]; then
-    printf '%s\n' \
-      '# 由 vps-pilot 生成（common/ssh-port）' \
-      '[sshd]' \
-      "port = ${NEW_PORT}" >"$F2B_PORT_JAIL"
-    chmod 644 "$F2B_PORT_JAIL"
-    if systemctl is-active --quiet fail2ban; then
-      fail2ban-client reload >/dev/null 2>&1 || vp_warn "fail2ban 重载失败，端口规则可能还没有生效"
-    fi
+    os_f2b_set_sshd_ports "$F2B_PORT_JAIL" "$NEW_PORT" '# 由 vps-pilot 生成（common/ssh-port）'
   fi
 }
 
