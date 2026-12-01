@@ -27,4 +27,11 @@ describe('sshLoginNotice', () => {
       ),
     ).toBeUndefined();
   });
+  it('原本就是非 22 端口、这次没改：不提示端口变化', () => {
+    const n = sshLoginNotice(
+      { sshKeyLogin: true, disablePassword: true, sshPort: 22 },
+      { id: 'h1', auth: 'vault-key', sshPort: 2200 },
+    );
+    expect(n).not.toContain('端口已改为');
+  });
 });

@@ -261,7 +261,9 @@ export function sshLoginNotice(
     `已切换为密钥登录（密码登录${security.disablePassword ? '已关闭' : '仍可用'}）。` +
       `自己 ssh 登录：${pc.cyan(`vps-pilot host export-key ${host.id}`)}`,
   ];
-  if (host.sshPort !== 22) lines.push(`SSH 端口已改为 ${host.sshPort}，登录时请使用新端口。`);
+  if (security.sshPort !== 22) {
+    lines.push(`SSH 端口已改为 ${security.sshPort}，登录时请使用新端口。`);
+  }
   return lines.join('\n');
 }
 

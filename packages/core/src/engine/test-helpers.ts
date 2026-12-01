@@ -35,6 +35,14 @@ export class FakeSsh implements SshLike {
     if (this.closed) throw new Error('closed');
     if (command === 'id -u') return { code: 0, stdout: '0\n', stderr: '' };
     if (command === 'true') return { code: 0, stdout: '', stderr: '' };
+    if (command.startsWith('systemctl list-units')) {
+      const units = this.net.pendingRollback[this.hostId] ?? [];
+      return {
+        code: 0,
+        stdout: units.map((u) => `${u} loaded active waiting\n`).join(''),
+        stderr: '',
+      };
+    }
     if (command !== 'bash -s' && command !== 'sudo -n bash -s') {
       return { code: 1, stdout: '', stderr: `unexpected command ${command}` };
     }
@@ -71,6 +79,8 @@ export class FakeSsh implements SshLike {
 
 export class FakeNet {
   rules: Record<string, Rule> = {};
+  /** 主机 id → 正在计时的回滚定时器（rollbackPending 查询用） */
+  pendingRollback: Record<string, string[]> = {};
   readonly events: string[] = [];
   readonly calls = new Map<string, number>();
   readonly scripts: Array<{ hostId: string; stepId: string; stdin: string }> = [];

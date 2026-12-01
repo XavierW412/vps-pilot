@@ -10,6 +10,9 @@ params:
   newPort:
     description: 新的 SSH 端口（1-65535，不能是 22）
     required: true
+  currentPort:
+    description: 当前连接使用的 SSH 端口（可选；不在 sshd 当前端口集合里时 add-port 报 E_SSH_PORT_OLD_UNKNOWN）
+    default: ""
   rollbackSec:
     description: 回滚等待时间（秒）
     default: "300"

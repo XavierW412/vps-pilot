@@ -198,19 +198,26 @@ os_ssh_ports_csv() {
   printf '%s' "$list"
 }
 
-# os_ssh_actual_ports：sshd 当前配置里实际生效的监听端口（去重排序，每行一个）。
-# service / socket-generator 模式读 `sshd -T` 的 port 行；
-# socket-dropin 模式端口由 ssh.socket 决定，读 `systemctl show ssh.socket -p Listen`。
+# os_ssh_actual_ports：sshd 正在用 / 将要用的监听端口（去重排序，每行一个）。
+# = 配置值（`sshd -T` 的 port 行，socket-dropin 模式除外：该模式下 Port 指令不影响监听）
+#   ∪ socket 模式下 `systemctl show ssh.socket -p Listen` 的端口
+#   ∪ service 模式下 `ss -ltnp` 里进程名为 sshd 的监听端口（拿不到进程名时没有）。
+# 这样配置改了没 reload、或厂商在 ssh.socket.d 里覆盖了 ListenStream 时，也不会漏掉正在用的端口。
 os_ssh_actual_ports() {
-  local mode out
+  local mode out="" part
   mode="$(os_ssh_listen_mode)"
-  if [[ "$mode" == socket-dropin ]]; then
-    out="$(systemctl show ssh.socket -p Listen 2>/dev/null || true)"
-    out="$(awk '/^Listen=/ {a = $1; sub(/^Listen=/, "", a); sub(/.*:/, "", a); print a}' <<<"$out")"
-  else
-    out="$(sshd -T 2>/dev/null || true)"
-    out="$(awk '$1 == "port" {print $2}' <<<"$out")"
+  if [[ "$mode" != socket-dropin ]]; then
+    part="$(sshd -T 2>/dev/null || true)"
+    out+="$(awk '$1 == "port" {print $2}' <<<"$part")"$'\n'
   fi
+  if [[ "$mode" == service ]]; then
+    part="$(ss -Hltnp 2>/dev/null || true)"
+    out+="$(awk '/"sshd"/ {a = $4; sub(/.*:/, "", a); print a}' <<<"$part")"$'\n'
+  else
+    part="$(systemctl show ssh.socket -p Listen 2>/dev/null || true)"
+    out+="$(awk '/^Listen=/ {a = $1; sub(/^Listen=/, "", a); sub(/.*:/, "", a); print a}' <<<"$part")"$'\n'
+  fi
+  out="$(grep -E '^[0-9]+$' <<<"$out" || true)"
   if [[ -n "$out" ]]; then
     sort -un <<<"$out"
   fi

@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # 让 sshd 同时监听“当前端口集合 OLD”和新端口（不关旧端口，已有连接不受影响）。
-# 输入：WITH_NEW_PORT。生效方式因 sshd 的监听模式而异，由适配层 os_ssh_* 处理。
+# 输入：WITH_NEW_PORT、WITH_CURRENT_PORT（可选：当前连接用的 SSH 端口，必须在 OLD 里）。生效方式因 sshd 的监听模式而异，由适配层 os_ssh_* 处理。
 #
 # OLD 是 add-port 之前 sshd 实际监听的端口（不一定是 22：机器可能已经改过端口），
 # 写配置前算出并保存到状态目录，重跑时沿用；输出事实 ssh_old_ports。
@@ -10,6 +10,7 @@
 # （drop-old-port 之后重跑也成立：此时配置里只有新端口。）
 
 NEW_PORT="${WITH_NEW_PORT:-}"
+CURRENT_PORT="${WITH_CURRENT_PORT:-}"
 F2B_PORT_JAIL=/etc/fail2ban/jail.d/vps-pilot-sshd-port.local
 
 port__valid() {
@@ -136,6 +137,11 @@ step_apply() {
     vp_fail E_SSH_LISTEN_ADDRESS "sshd 配置了自定义 ListenAddress，本工具不支持自动改端口，请手动处理"
   fi
   port__load_old || vp_fail E_SSH_PORT_OLD_UNKNOWN "无法确定 sshd 当前监听的端口（sshd -T 没有输出 port）"
+  # 当前连接用的端口必须在 OLD 里（本机记录已改成新端口的重跑场景除外），否则说明 sshd 的配置 / 监听与实际连接不一致（例如配置改了没 reload、
+  # 厂商的 ssh.socket.d 覆盖了端口），此时关闭旧端口可能把当前连接关掉，必须先人工确认
+  if [[ -n "$CURRENT_PORT" && "$CURRENT_PORT" != "$NEW_PORT" ]] && ! printf '%s\n' "${OLD_PORTS[@]}" | grep -Fx -- "$CURRENT_PORT" >/dev/null; then
+    vp_fail E_SSH_PORT_OLD_UNKNOWN "当前连接使用的端口 ${CURRENT_PORT} 不在 sshd 的当前端口集合（$(os_ssh_ports_csv "${OLD_PORTS[@]}")）里：sshd 配置与实际监听不一致（配置改了没生效，或被其他配置覆盖），请先人工确认后再改端口"
+  fi
   if port__in_old; then
     vp_fail E_SSH_PORT_NOT_LISTENING "sshd 的当前端口里已有 ${NEW_PORT}，但它没有在监听，请先检查 sshd 状态"
   fi

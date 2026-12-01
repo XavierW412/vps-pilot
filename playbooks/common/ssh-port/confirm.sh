@@ -20,12 +20,15 @@ step_verify() {
   if ! vp_port_listening "$NEW_PORT"; then
     vp_fail E_SSH_PORT_ROLLED_BACK "SSH 端口已被自动回滚（确认太晚）或新端口没有监听。请用 --from common/ssh-port/drop-old-port 重新执行（不要用 --resume）"
   fi
-  # 新端口本来就在旧端口集合里（没有改动）时没有需要关闭的端口
   if ! old="$(os_ssh_old_ports_saved "$NEW_PORT")"; then
     vp_fail E_SSH_PORT_NOT_READY "没有找到 add-port 保存的旧端口集合，请先成功执行 add-port"
   fi
+  # 新端口本来就在旧端口集合里：add-port / drop-old-port 都没有改动，没有需要确认的
+  if grep -Fx -- "$NEW_PORT" <<<"$old" >/dev/null; then
+    return 0
+  fi
   while read -r p; do
-    if [[ -z "$p" || "$p" == "$NEW_PORT" ]]; then
+    if [[ -z "$p" ]]; then
       continue
     fi
     # 回滚触发过（确认太晚），旧端口会重新监听

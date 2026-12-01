@@ -22,10 +22,11 @@ ssh-recheck     本机用新端口新建连接
 
 ## 参数
 
-| 参数          | 说明                       | 默认 |
-| ------------- | -------------------------- | ---- |
-| `newPort`     | 新的 SSH 端口（不能是 22） | 必填 |
-| `rollbackSec` | 自动回滚的等待时间（秒）   | 300  |
+| 参数          | 说明                                                                                                                          | 默认         |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| `newPort`     | 新的 SSH 端口（不能是 22）                                                                                                    | 必填         |
+| `currentPort` | 当前连接使用的 SSH 端口（可选，方案里传 `${host.sshPort}`）；不在 OLD 里时 add-port 在任何改动之前报 `E_SSH_PORT_OLD_UNKNOWN` | 空（不检查） |
+| `rollbackSec` | 自动回滚的等待时间（秒）                                                                                                      | 300          |
 
 ## sshd 的三种监听模式
 
@@ -36,7 +37,7 @@ ssh-recheck     本机用新端口新建连接
 | `socket-dropin`    | 没有 generator 却手动启用了 ssh.socket（Debian） | `/etc/systemd/system/ssh.socket.d/vps-pilot-port.conf`：先 `ListenStream=` 清空再逐个写端口 | `daemon-reload` + `restart ssh.socket` |
 
 判断方法：`systemctl is-active --quiet ssh.socket`，再看是否存在 `/usr/lib/systemd/system-generators/sshd-socket-generator`。
-OLD 的取法：service / socket-generator 模式读 `sshd -T` 的 `port` 行；socket-dropin 模式读 `systemctl show ssh.socket -p Listen`。
+OLD 的取法：配置值（service / socket-generator 读 `sshd -T` 的 `port` 行）并上实际监听（service 模式 `ss -ltnp` 里进程名为 sshd 的端口；socket 模式 `systemctl show ssh.socket -p Listen`；socket-dropin 只看 Listen）。
 socket 模式下 `reload ssh` 对监听器**无效**，所以回滚脚本也按模式处理。这些命令都在 `lib/os/apt.sh` 的 `os_ssh_*` 里。
 文件名 `00-` 开头，和 sshd-harden 的 `01-vps-pilot.conf` 互不冲突（多个 `Port` 会累加）。
 
@@ -48,7 +49,7 @@ socket 模式下 `reload ssh` 对监听器**无效**，所以回滚脚本也按�
   （关闭旧端口之后重新执行，配置里只有新端口，同样视为已满足。）
 - **apply**：
   1. 新端口不合法、是 22 → `E_SSH_PORT_INVALID`；sshd 有自定义 `ListenAddress` → `E_SSH_LISTEN_ADDRESS`（不支持）；
-     算不出当前端口 → `E_SSH_PORT_OLD_UNKNOWN`；被其他进程占用 → `E_PORT_IN_USE`；
+     算不出当前端口，或 `currentPort` 不在 OLD 里（sshd 配置与实际连接不一致）→ `E_SSH_PORT_OLD_UNKNOWN`；被其他进程占用 → `E_PORT_IN_USE`；
   2. 算出 OLD 并保存到 `/var/lib/vps-pilot/ssh-old-ports`（第一行 `new=<新端口>`；重跑且当前实际端口仍在 OLD ∪ {新} 内时沿用，不会在关闭旧端口后把 OLD 变成 {新}）；
   3. ufw 开启时 `ufw allow <新>/tcp`；
   4. 按模式写 OLD ∪ {新} 的配置、`sshd -t` 校验、生效；校验或生效失败会恢复原配置（`E_SSHD_CONFIG`）；
@@ -85,7 +86,7 @@ socket 模式下 `reload ssh` 对监听器**无效**，所以回滚脚本也按�
 
 ### confirm
 
-取消回滚任务。**verify**：没有等待中的回滚，新端口在监听且 OLD 的端口不在监听；否则说明回滚已经触发（确认太晚）→ `E_SSH_PORT_ROLLED_BACK`，
+取消回滚任务。**verify**：没有等待中的回滚，新端口在监听且 OLD 的端口不在监听（新端口本来就在 OLD 里时直接通过）；否则说明回滚已经触发（确认太晚）→ `E_SSH_PORT_ROLLED_BACK`，
 消息提示用 `--from common/ssh-port/drop-old-port` 重新执行（**不是 `--resume`**）。
 错误码：`E_ROLLBACK_STILL_PENDING`、`E_SSH_PORT_ROLLED_BACK`、`E_SSH_PORT_NOT_READY`
 

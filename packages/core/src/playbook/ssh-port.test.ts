@@ -7,7 +7,10 @@ import { playbooksDir } from '../app.js';
 
 // 这些测试在本机用 bash 执行 lib/os/apt.sh 里生成端口配置 / 回滚脚本的函数，
 // systemctl / sshd / ufw 用 PATH 前置的假脚本代替。没有 bash（例如 Windows）时跳过。
-const hasBash = spawnSync('bash', ['--version'], { stdio: 'ignore' }).status === 0;
+// Windows（Git Bash）下 PATH 分隔符和路径写法不同，这些测试只在 Linux / macOS 上跑。
+const hasBash =
+  process.platform !== 'win32' &&
+  spawnSync('bash', ['--version'], { stdio: 'ignore' }).status === 0;
 
 const root = mkdtempSync(join(tmpdir(), 'vp-sshport-'));
 const binDir = join(root, 'bin');
@@ -66,6 +69,7 @@ esac`,
 for p in $STUB_SSHD_PORTS; do echo "port $p"; done
 echo 'listenaddress 0.0.0.0:22'`,
     );
+    writeStub('ss', `printf '%s\\n' "$STUB_SS"`);
     writeStub('ufw', `if [ "$1" = status ]; then echo 'Status: active'; fi`);
   });
 
@@ -247,6 +251,170 @@ cat "$ROLLBACK_SCRIPT"`,
       expect(r.out).toContain("echo 'ListenStream=22'");
       expect(r.out).toContain("echo 'ListenStream=3333'");
       expect(r.out).toContain('systemctl restart ssh.socket');
+    });
+  });
+
+  describe('os_ssh_actual_ports：并入实际监听', () => {
+    it('service 模式并入 ss 里 sshd 进程监听的端口，忽略其他进程', () => {
+      const ss = [
+        'LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=1,fd=3))',
+        'LISTEN 0 128 [::]:2222 [::]:* users:(("sshd",pid=1,fd=4))',
+        'LISTEN 0 128 0.0.0.0:443 0.0.0.0:* users:(("x-ui",pid=2,fd=3))',
+      ].join('\n');
+      const r = run('os_ssh_actual_ports', { STUB_SSHD_PORTS: '22', STUB_SS: ss });
+      expect(r.out).toBe('22\n2222\n');
+    });
+
+    it('socket-generator 模式并入 ssh.socket 的 Listen（厂商 drop-in 覆盖的端口）', () => {
+      const r = run('os_ssh_actual_ports', {
+        STUB_MODE: 'socket-generator',
+        STUB_SSHD_PORTS: '22',
+        STUB_LISTEN: 'Listen=0.0.0.0:2200 (Stream)',
+      });
+      expect(r.out).toBe('22\n2200\n');
+    });
+  });
+
+  // 加载步骤脚本，用可控的假 vp_port_listening 等替身执行步骤函数。
+  const step = (file: string, body: string, env: Record<string, string> = {}) =>
+    run(
+      `source '${join(playbooksDir(), 'common', 'ssh-port', file)}'
+vp_port_listening() { local p; for p in $STUB_LISTENING; do if [ "$p" = "$1" ]; then return 0; fi; done; return 1; }
+vp_wait_until() { shift 2; "$@"; }
+vp_rollback_pending() { return 1; }
+vp_schedule_rollback() { echo "SCHEDULED $1"; }
+vp_cancel_rollback() { echo "CANCELLED $1"; }
+fw_is_active() { return 1; }
+F2B_PORT_JAIL="$STUB_JAIL"
+ROLLBACK_SCRIPT="$VP_STATE_DIR/rollback.sh"
+${body}`,
+      { WITH_NEW_PORT: '3333', STUB_SSHD_PORTS: '22', STUB_LISTENING: '22', ...env },
+    );
+
+  describe('add-port', () => {
+    const apply = (env: Record<string, string>, extra = '') =>
+      step(
+        'add-port.sh',
+        `f2b__installed() { return 1; }
+os_ssh_apply_ports() { echo "APPLY $*"; }
+os_ssh_revert_ports() { echo REVERTED; }
+${extra}
+step_apply`,
+        env,
+      );
+
+    it('其他配置里还有 Port 行：恢复配置并报 E_SSH_PORT_OTHER_CONFIG', () => {
+      const r = apply(
+        { STUB_LISTENING: '22 3333' },
+        `os_ssh_other_port_lines() { echo '/etc/ssh/sshd_config:12:Port 22'; }`,
+      );
+      expect(r.status).toBe(1);
+      expect(r.out).toContain('APPLY 22 3333');
+      expect(r.out).toContain('REVERTED');
+      expect(r.out).toMatch(
+        /::error::E_SSH_PORT_OTHER_CONFIG::.*\/etc\/ssh\/sshd_config:12:Port 22/,
+      );
+    });
+
+    it('实际监听多出我们没写的端口：同样恢复并报错', () => {
+      const r = apply(
+        { STUB_LISTENING: '22 3333', STUB_SSHD_PORTS: '22 4444' },
+        `os_ssh_old_ports() { echo 22; }
+os_ssh_other_port_lines() { :; }`,
+      );
+      expect(r.status).toBe(1);
+      expect(r.out).toContain('REVERTED');
+      expect(r.out).toMatch(/E_SSH_PORT_OTHER_CONFIG::.*多出的监听端口：4444/);
+    });
+
+    it('没有多余端口：不恢复，不报错', () => {
+      const r = apply(
+        { STUB_LISTENING: '22 3333', STUB_SSHD_PORTS: '22 3333' },
+        `os_ssh_old_ports() { echo 22; }
+os_ssh_other_port_lines() { :; }`,
+      );
+      expect(r.status).toBe(0);
+      expect(r.out).not.toContain('REVERTED');
+      expect(r.out).not.toContain('::error::');
+    });
+
+    it('当前连接端口不在 OLD 里：任何改动之前报 E_SSH_PORT_OLD_UNKNOWN', () => {
+      const r = apply({ WITH_CURRENT_PORT: '2200' });
+      expect(r.status).toBe(1);
+      expect(r.out).toContain('::error::E_SSH_PORT_OLD_UNKNOWN::');
+      expect(r.out).not.toContain('APPLY');
+    });
+
+    it('当前连接端口在 OLD 里：继续（本机记录已是新端口的重跑也放行）', () => {
+      const extra = `os_ssh_old_ports() { echo 22; }
+os_ssh_other_port_lines() { :; }`;
+      for (const cur of ['22', '3333']) {
+        const r = apply(
+          { WITH_CURRENT_PORT: cur, STUB_LISTENING: '22 3333', STUB_SSHD_PORTS: '22 3333' },
+          extra,
+        );
+        expect(r.out).not.toContain('E_SSH_PORT_OLD_UNKNOWN');
+        expect(r.out).toContain('APPLY 22 3333');
+      }
+    });
+  });
+
+  describe('drop-old-port 应用失败', () => {
+    const drop = (listening: string) =>
+      step(
+        'drop-old-port.sh',
+        `os_ssh_old_ports 3333 >/dev/null
+os_ssh_apply_ports() { return 1; }
+step_apply`,
+        { STUB_LISTENING: listening },
+      );
+
+    it('配置恢复后 OLD ∪ {新} 都在监听：取消回滚', () => {
+      const r = drop('22 3333');
+      expect(r.status).toBe(1);
+      expect(r.out).toContain('SCHEDULED sshport');
+      expect(r.out).toContain('CANCELLED sshport');
+      expect(r.out).toContain('::error::E_SSHD_CONFIG::');
+    });
+
+    it('恢复后仍有端口没监听：保留回滚任务', () => {
+      const r = drop('3333');
+      expect(r.status).toBe(1);
+      expect(r.out).toContain('SCHEDULED sshport');
+      expect(r.out).not.toContain('CANCELLED');
+      expect(r.out).toMatch(/E_SSHD_CONFIG::.*保留自动回滚/);
+    });
+  });
+
+  describe('confirm', () => {
+    const confirm = (old: string, newPort: string, listening: string) =>
+      step(
+        'confirm.sh',
+        `os_ssh_old_ports ${newPort} >/dev/null
+step_verify; echo VERIFIED`,
+        { WITH_NEW_PORT: newPort, STUB_SSHD_PORTS: old, STUB_LISTENING: listening },
+      );
+
+    it('正常：旧端口已关、新端口在监听', () => {
+      const r = confirm('22', '3333', '3333');
+      expect(r.out).toContain('VERIFIED');
+    });
+
+    it('旧端口重新监听（回滚已触发）：E_SSH_PORT_ROLLED_BACK 并提示 --from', () => {
+      const r = confirm('22', '3333', '22 3333');
+      expect(r.status).toBe(1);
+      expect(r.out).toMatch(/E_SSH_PORT_ROLLED_BACK::.*--from common\/ssh-port\/drop-old-port/);
+    });
+
+    it('新端口没监听：E_SSH_PORT_ROLLED_BACK', () => {
+      const r = confirm('22', '3333', '22');
+      expect(r.out).toContain('E_SSH_PORT_ROLLED_BACK');
+    });
+
+    it('新端口本来就在 OLD 里：22 仍在监听也直接通过（不会死循环）', () => {
+      const r = confirm('22 2222', '2222', '22 2222');
+      expect(r.status).toBe(0);
+      expect(r.out).toContain('VERIFIED');
     });
   });
 });

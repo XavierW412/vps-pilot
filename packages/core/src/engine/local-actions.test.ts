@@ -393,3 +393,48 @@ describe('编排器：E_SSH_RECHECK 直接停下，不交给 agent', () => {
     expect(agentCalls).toBe(0);
   });
 });
+
+describe('编排器：回滚计时中的失败不交给 agent', () => {
+  it('drop-old-port 失败且 VPS 上有回滚定时器在计时：直接停下并提示', async () => {
+    let agentCalls = 0;
+    const h = await makeHarness({
+      root: flowRoot(),
+      hosts: { solo: '10.0.0.3' },
+      agent: async () => {
+        agentCalls++;
+        return null;
+      },
+    });
+    h.net.rules['solo/common/ssh-port/drop-old-port'] = {
+      code: 1,
+      out: ['::error::E_SSH_PORT_OLD_STILL_OPEN::22 仍在监听'],
+    };
+    h.net.pendingRollback.solo = ['vps-pilot-rollback-sshport.timer'];
+    const res: { ok: boolean; failure?: StepOutcome; userAction?: string } = await h.orch.run(
+      planFor('portflow'),
+    );
+    expect(res.ok).toBe(false);
+    expect(res.failure?.error?.code).toBe('E_SSH_PORT_OLD_STILL_OPEN');
+    expect(res.userAction).toContain('自动回滚');
+    expect(agentCalls).toBe(0);
+  });
+
+  it('没有回滚在计时：照常交给 agent', async () => {
+    let agentCalls = 0;
+    const h = await makeHarness({
+      root: flowRoot(),
+      hosts: { solo: '10.0.0.3' },
+      agent: async () => {
+        agentCalls++;
+        return null;
+      },
+    });
+    h.net.rules['solo/common/ssh-port/drop-old-port'] = {
+      code: 1,
+      out: ['::error::E_SSH_PORT_OLD_STILL_OPEN::22 仍在监听'],
+    };
+    const res = await h.orch.run(planFor('portflow'));
+    expect(res.ok).toBe(false);
+    expect(agentCalls).toBe(1);
+  });
+});

@@ -278,6 +278,23 @@ function sanitizePlanName(s: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
+/**
+ * VPS 上是否有本工具安排的自动回滚定时器正在计时。
+ * 查询失败（连不上、命令不存在）时返回 false，由后续逻辑照常处理。
+ */
+export async function rollbackPending(ctx: RunContext): Promise<boolean> {
+  try {
+    const ssh = await ctx.ensureConnected(15);
+    const res = await ssh.exec(
+      "systemctl list-units --state=active --no-legend --plain 'vps-pilot-rollback-*.timer' 2>/dev/null || true",
+      { timeoutMs: 15_000 },
+    );
+    return /vps-pilot-rollback-\S+\.timer/.test(res.stdout);
+  } catch {
+    return false;
+  }
+}
+
 export class Orchestrator {
   constructor(private readonly deps: OrchestratorDeps) {}
 
@@ -666,12 +683,23 @@ export class Orchestrator {
                 userAction: needsUser,
               };
             }
-            const fix =
-              opts.noAgent ||
-              plan.options.agent === false ||
-              result.error?.code === 'E_SSH_DISCONNECTED'
-                ? null
-                : await this.tryRecover(ctx, step, result, incidentId);
+            // VPS 上还有自动回滚在计时（危险步骤之后失败）：不交给 agent，等回滚恢复后由用户决定
+            const agentAllowed =
+              !opts.noAgent &&
+              plan.options.agent !== false &&
+              result.error?.code !== 'E_SSH_DISCONNECTED';
+            if (agentAllowed && (await rollbackPending(ctx))) {
+              return {
+                failedStep: step,
+                failedRole: role,
+                failure: result,
+                message: `${code}：${result.error?.message ?? ''}`,
+                userAction:
+                  'VPS 上的自动回滚任务正在计时，为避免干扰它没有启动排错 agent。' +
+                  '等待回滚完成（默认约 5 分钟）后检查原因，再用 --from <失败的危险步骤> 重新执行',
+              };
+            }
+            const fix = agentAllowed ? await this.tryRecover(ctx, step, result, incidentId) : null;
             if (!fix?.outcome) {
               return {
                 failedStep: step,
