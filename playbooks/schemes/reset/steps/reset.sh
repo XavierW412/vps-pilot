@@ -60,7 +60,7 @@ reset__xui_ours() {
 
 reset__our_files_present() {
   local f
-  for f in "${OUR_FILES[@]}" "$RESET_HY2_DIR" /swapfile-vps-pilot /var/lib/vps-pilot; do
+  for f in ${OUR_FILES[@]+"${OUR_FILES[@]}"} "$RESET_HY2_DIR" /swapfile-vps-pilot /var/lib/vps-pilot; do
     [[ -e "$f" ]] && return 0
   done
   return 1
@@ -234,14 +234,14 @@ OUR_PACKAGES=(curl ca-certificates openssl tar socat cron tzdata jq iproute2 pro
 reset__purge_new_packages() {
   [[ "${IN_PURGE_PACKAGES:-true}" == "true" && -s "${BASELINE_DIR}/packages.txt" ]] || return 0
   local p purge=()
-  for p in "${OUR_PACKAGES[@]}"; do
+  for p in ${OUR_PACKAGES[@]+"${OUR_PACKAGES[@]}"}; do
     if pkg_installed "$p" && ! grep -Fx "$p" "${BASELINE_DIR}/packages.txt" >/dev/null; then
       purge+=("$p")
     fi
   done
   if ((${#purge[@]} > 0)); then
     vp_log "卸载基线之后由本工具安装的软件包：${purge[*]}"
-    apt-get "${VP_APT_OPTS[@]}" -y purge "${purge[@]}" || vp_warn "部分软件包卸载失败"
+    apt-get "${VP_APT_OPTS[@]}" -y purge ${purge[@]+"${purge[@]}"} || vp_warn "部分软件包卸载失败"
   fi
 }
 
@@ -278,7 +278,7 @@ step_apply() {
   if [[ -e /etc/ssh/sshd_config.d/01-vps-pilot.conf ]]; then
     had_harden=1
   fi
-  rm -f "${OUR_FILES[@]}"
+  rm -f ${OUR_FILES[@]+"${OUR_FILES[@]}"}
   rmdir /etc/vps-pilot 2>/dev/null || true
   systemctl daemon-reload >/dev/null 2>&1 || true
   if ((had_harden == 1)); then

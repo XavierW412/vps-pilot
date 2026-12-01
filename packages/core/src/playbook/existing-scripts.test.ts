@@ -44,7 +44,12 @@ function run(scriptRel: string, body: string, env: Record<string, string> = {}) 
   ].join('\n');
   const r = spawnSync('bash', ['-c', script], {
     encoding: 'utf8',
-    env: { PATH: `${binDir}:${process.env.PATH ?? ''}`, VP_STATE_DIR: join(dir, 'state'), ...env },
+    env: {
+      PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      HOME: dir,
+      VP_STATE_DIR: join(dir, 'state'),
+      ...env,
+    },
   });
   return { status: r.status, out: r.stdout, err: r.stderr, dir };
 }

@@ -5,25 +5,25 @@
 fw__ports() {
   local ports=("${FACT_SSH_PORT:-22}") p
   IFS=',' read -ra extra <<<"${WITH_OPEN_TCP_PORTS:-}"
-  for p in "${extra[@]}"; do
+  for p in ${extra[@]+"${extra[@]}"}; do
     p="${p//[[:space:]]/}"
     [[ -n "$p" ]] && ports+=("$p")
   done
-  printf '%s\n' "${ports[@]}" | sort -un
+  printf '%s\n' ${ports[@]+"${ports[@]}"} | sort -un
 }
 
 # UDP 端口列表（逗号分隔，可为空）；每行一个，去重升序
 fw__udp_ports() {
   local p udp=()
   IFS=',' read -ra extra <<<"${WITH_OPEN_UDP_PORTS:-}"
-  for p in "${extra[@]}"; do
+  for p in ${extra[@]+"${extra[@]}"}; do
     p="${p//[[:space:]]/}"
     if [[ -n "$p" ]]; then
       udp+=("$p")
     fi
   done
   if ((${#udp[@]} > 0)); then
-    printf '%s\n' "${udp[@]}" | sort -un
+    printf '%s\n' ${udp[@]+"${udp[@]}"} | sort -un
   fi
 }
 
