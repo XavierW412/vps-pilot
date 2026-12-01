@@ -45,13 +45,13 @@ socket 模式下 `reload ssh` 对监听器**无效**，所以回滚脚本也按�
 
 ### add-port
 
-- **check**：新端口已在 OLD 里且在监听（无需改端口）；或者本工具配置的端口里有新端口、这些端口都在监听、ufw 开启时已放行新端口、fail2ban 已安装时 jail 端口正确。
+- **check**：新端口已在 OLD 里且在监听（无需改端口）；或者本工具配置的端口里有新端口、这些端口都在监听、ufw 开启时已对任意来源放行新端口、fail2ban 已安装时 jail 端口正确。
   （关闭旧端口之后重新执行，配置里只有新端口，同样视为已满足。）
 - **apply**：
   1. 新端口不合法、是 22 → `E_SSH_PORT_INVALID`；sshd 有自定义 `ListenAddress` → `E_SSH_LISTEN_ADDRESS`（不支持）；
      算不出当前端口，或 `currentPort` 不在 OLD 里（sshd 配置与实际连接不一致）→ `E_SSH_PORT_OLD_UNKNOWN`；被其他进程占用 → `E_PORT_IN_USE`；
   2. 算出 OLD 并保存到 `/var/lib/vps-pilot/ssh-old-ports`（第一行 `new=<新端口>`；重跑且当前实际端口仍在 OLD ∪ {新} 内时沿用，不会在关闭旧端口后把 OLD 变成 {新}）；
-  3. ufw 开启时 `ufw allow <新>/tcp`；
+  3. ufw 开启时、新端口还没有对任意来源放行就 `ufw allow <新>/tcp`；
   4. 按模式写 OLD ∪ {新} 的配置、`sshd -t` 校验、生效；校验或生效失败会恢复原配置（`E_SSHD_CONFIG`）；
   5. 检查其他配置里的 Port：生效后用 `sshd -T`（socket-dropin 模式用 ssh.socket 的 Listen）得到实际端口，若多出我们没写的端口，
      或 `/etc/ssh/sshd_config`、`sshd_config.d/*.conf`（本工具的文件除外）里还有值不是新端口的未注释 `Port` 行，
@@ -74,7 +74,8 @@ socket 模式下 `reload ssh` 对监听器**无效**，所以回滚脚本也按�
   2. 写回滚脚本 `/var/lib/vps-pilot/ssh-port-rollback.sh`，并用 `vp_schedule_rollback sshport` 安排 N 秒后执行。
      回滚 = 恢复 ufw 对 OLD 各端口的放行（ufw 开启时）→ 恢复 fail2ban 端口 `<OLD...>,<新>` → 恢复 OLD ∪ {新} 的配置并按模式生效；
   3. 只保留新端口，按模式生效。失败时配置会恢复；**只有确认 OLD ∪ {新} 都在监听才取消回滚**，否则保留回滚任务（`E_SSHD_CONFIG`）；
-  4. ufw 开启时删除 OLD 各端口的放行规则（`fw_delete_allow_tcp`）；若仍有规则（例如 OpenSSH 应用规则）只警告；
+  4. ufw 开启时删除 OLD 各端口的放行规则（`fw_delete_allow_tcp`）；若仍有对任意来源放行的规则（例如 OpenSSH 应用规则）只警告。
+     **注意（现状模式）**：如果旧端口是用户原来就放行的（例如 22/tcp），这条规则也会被删掉；回滚脚本会重新放行它。判断“新端口已放行”用 `fw_allows_tcp_anywhere`：限定来源的规则或前面有 DENY / REJECT 都不算已放行；
   5. fail2ban 的 `port` 改成 `<新>` 并 reload。
 - **verify**：新端口在监听、OLD 的端口都不再监听（最多等 20 秒）。
 - **输出的事实**：`ssh_port`（新端口，后面的防火墙模块用它放行 SSH）、`ssh_listen_mode`

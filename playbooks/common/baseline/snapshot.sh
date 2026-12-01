@@ -4,6 +4,38 @@
 
 BASELINE_DIR=/var/backups/vps-pilot/baseline
 
+# 现状模式（FACT_SYSTEM_STATE=existing）额外备份的路径：存在才备份，保持原有权限
+BASELINE_EXTRA_PATHS=(
+  /etc/ssh
+  /etc/ufw
+  /etc/nftables.conf
+  /etc/x-ui/x-ui.db
+  /etc/fail2ban/jail.local
+  /etc/fail2ban/jail.d
+)
+
+# 把 inventory 步骤的事实（FACT_INV_*）写成 键=值，供 reset 判断哪些服务原来就有
+baseline__write_inventory() {
+  local out="$1" name
+  : >"$out"
+  # 不用 compgen | sort：没有 FACT_INV_* 时 compgen 返回 1，在 set -E 下会触发 ERR trap
+  for name in ${!FACT_INV_@}; do
+    printf '%s=%s\n' "$name" "${!name}" >>"$out"
+  done
+}
+
+# 额外备份到 existing/，用 cp -a --parents 保持目录结构和权限
+baseline__backup_extra() {
+  local dest="$1" p
+  mkdir -p "$dest"
+  chmod 700 "$dest"
+  for p in "${BASELINE_EXTRA_PATHS[@]}"; do
+    if [[ -e "$p" ]]; then
+      cp -a --parents "$p" "$dest" || vp_warn "备份 ${p} 失败（已忽略）"
+    fi
+  done
+}
+
 step_check() {
   [[ -f "${BASELINE_DIR}/complete" ]]
 }
@@ -27,6 +59,10 @@ step_apply() {
   fi
   crontab -l >"${tmp}/crontab.txt" 2>/dev/null || true
   uname -a >"${tmp}/uname.txt"
+  baseline__write_inventory "${tmp}/inventory.env"
+  if [[ "${FACT_SYSTEM_STATE:-}" == "existing" ]]; then
+    baseline__backup_extra "${tmp}/existing"
+  fi
   date -u +%Y-%m-%dT%H:%M:%SZ >"${tmp}/complete"
 
   rm -rf "$BASELINE_DIR"

@@ -124,7 +124,7 @@ step_apply() {
   if fw_is_active; then
     for p in "${OLD_PORTS[@]}"; do
       fw_delete_allow_tcp "$p"
-      if fw_allows_tcp "$p"; then
+      if fw_allows_tcp_anywhere "$p"; then
         vp_warn "防火墙里仍有 ${p}/tcp 的放行规则，请手动检查（例如 OpenSSH 应用规则）"
       fi
     done

@@ -129,13 +129,13 @@ vps-pilot exec <主机> journalctl -u x-ui -n 50          # 上机排查（输�
 
 只包装在不同发行版上确实不一样的操作：
 
-| 函数                                                                                    | 作用                                                                   |
-| --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `pkg_update`                                                                            | `apt-get update`，失败重试 3 次                                        |
-| `pkg_install 包…`                                                                       | 只装缺少的包；等 dpkg 锁（最多 10 分钟）、不弹交互、失败时刷新索引再试 |
-| `pkg_installed 包`                                                                      | 是否已安装                                                             |
-| `os_quiet_needrestart`                                                                  | 永久关闭 needrestart 的交互弹窗                                        |
-| `fw_ensure_installed` / `fw_enable` / `fw_allow_tcp` / `fw_allows_tcp` / `fw_is_active` | ufw 操作                                                               |
+| 函数                                                                                                               | 作用                                                                                    |
+| ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `pkg_update`                                                                                                       | `apt-get update`，失败重试 3 次                                                         |
+| `pkg_install 包…`                                                                                                  | 只装缺少的包；等 dpkg 锁（最多 10 分钟）、不弹交互、失败时刷新索引再试                  |
+| `pkg_installed 包`                                                                                                 | 是否已安装                                                                              |
+| `os_quiet_needrestart`                                                                                             | 永久关闭 needrestart 的交互弹窗                                                         |
+| `fw_ensure_installed` / `fw_enable` / `fw_allow_tcp` / `fw_allows_tcp` / `fw_allows_tcp_anywhere` / `fw_is_active` | ufw 操作（`fw_allows_tcp_anywhere`：对任意来源放行且前面没有 DENY / REJECT 才算已放行） |
 
 ## 本地数据在哪
 

@@ -1,7 +1,10 @@
 # shellcheck shell=bash
 # 按 /var/backups/vps-pilot/baseline 撤销本工具做过的改动。可以重复执行。
 # SSH：只删除 sshd-harden 的加固配置（恢复密码登录）；保留公钥和已修改的端口。
-# 防火墙只在基线里是关闭状态时才关闭。
+# 防火墙只在基线里是关闭状态时才关闭（现状模式下还要求防火墙是本工具开启的）。
+# 基线时 ufw 就是开启的：保留用户的 ufw，只删除 add-inbound 为节点端口加的放行规则（任何情况下都会先删除这些记录的规则）。
+# 现状模式：基线的 inventory.env 记录了原来就有的服务（x-ui、web 服务、docker、ufw、fail2ban 等），
+# 这些一律不卸载、不停止、不禁用；只撤销本工具写入的东西。
 
 BASELINE_DIR=/var/backups/vps-pilot/baseline
 
@@ -17,8 +20,27 @@ OUR_FILES=(
   /etc/ssh/sshd_config.d/01-vps-pilot.conf
 )
 
+# 读基线 inventory.env 里的 FACT_INV_<键>（不 source，只按行解析）；没有记录时输出空
+reset__inv() {
+  local key="FACT_INV_$1" line
+  [[ -f "${BASELINE_DIR}/inventory.env" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == "${key}="* ]]; then
+      printf '%s' "${line#*=}"
+      return 0
+    fi
+  done <"${BASELINE_DIR}/inventory.env"
+}
+
 reset__xui_present() {
   [[ -e /usr/local/x-ui || -e /etc/x-ui || -f /etc/systemd/system/x-ui.service ]]
+}
+
+# 需要由本工具卸载的 3x-ui：存在，并且（有本工具的安装标记，或基线盘点时不是原来就有）。
+# 标记在 /var/lib/vps-pilot 里，要在 apply 最后删除该目录之前判断。
+reset__xui_ours() {
+  reset__xui_present || return 1
+  [[ -f ${VP_STATE_DIR}/xui-installed || "$(reset__inv 3XUI)" != "1" ]]
 }
 
 reset__our_files_present() {
@@ -64,12 +86,32 @@ reset__timezone() {
   fi
 }
 
+# 删除 add-inbound 记录的节点端口放行规则（ufw delete 只删完全相同的规则；不论 ufw 是否开启、走哪个分支都要处理）。
+# 必须在删除 /var/lib/vps-pilot 之前完成。
+reset__fw_inbound() {
+  local f="${VP_STATE_DIR}/fw-inbound-port" port
+  [[ -f "$f" ]] || return 0
+  while IFS= read -r port || [[ -n "$port" ]]; do
+    if [[ "$port" =~ ^[0-9]+$ ]]; then
+      fw_delete_allow_tcp "$port"
+    fi
+  done <"$f"
+}
+
 reset__firewall() {
   command -v ufw >/dev/null 2>&1 || return 0
-  if grep -E 'inactive|not installed' "${BASELINE_DIR}/ufw.txt" >/dev/null 2>&1; then
-    vp_log "关闭防火墙并清空规则（基线中防火墙是关闭的）"
-    ufw --force reset >/dev/null 2>&1 || true
-    ufw --force disable >/dev/null 2>&1 || true
+  reset__fw_inbound
+  if [[ "$(reset__inv UFW)" == "active" ]]; then
+    vp_log "防火墙原本就是开启的，保留；本工具为节点端口加的放行规则已删除"
+  elif grep -E 'inactive|not installed' "${BASELINE_DIR}/ufw.txt" >/dev/null 2>&1; then
+    # 现状模式（有 inventory.env）：只有本工具开启过防火墙才清空规则，否则保留用户原有的 ufw 规则
+    if [[ -f "${BASELINE_DIR}/inventory.env" && ! -f "${VP_STATE_DIR}/firewall-enabled-by-us" ]]; then
+      vp_log "防火墙不是本工具开启的，保留原有规则"
+    else
+      vp_log "关闭防火墙并清空规则（基线中防火墙是关闭的）"
+      ufw --force reset >/dev/null 2>&1 || true
+      ufw --force disable >/dev/null 2>&1 || true
+    fi
   fi
   systemctl stop 'vps-pilot-rollback-*.timer' >/dev/null 2>&1 || true
 }
@@ -93,15 +135,29 @@ reset__purge_new_packages() {
 }
 
 step_check() {
-  ! reset__xui_present && ! reset__our_files_present
+  ! reset__xui_ours && ! reset__our_files_present
 }
 
 step_apply() {
   [[ -f "${BASELINE_DIR}/complete" ]] || vp_warn "没有找到基线记录，只做基本清理"
-  reset__xui_present && reset__uninstall_xui
+  local had_harden=0 had_f2b=0
+  if reset__xui_ours; then
+    reset__uninstall_xui
+    had_f2b=1 # 删除了 3x-ui 的 fail2ban jail，需要重启 fail2ban
+  elif reset__xui_present; then
+    vp_log "3x-ui 在基线时就已存在，保留不卸载"
+  fi
+  local web docker
+  web="$(reset__inv WEB)"
+  docker="$(reset__inv DOCKER)"
+  if [[ -n "$web" || "$docker" == "1" ]]; then
+    vp_log "保留原有服务：web=${web:-无} docker=${docker:-0}（本工具不会停止或卸载它们）"
+  fi
   reset__firewall
   reset__swap
-  local had_harden=0
+  if [[ -e /etc/fail2ban/jail.d/90-vps-pilot-sshd.local ]]; then
+    had_f2b=1
+  fi
   if [[ -e /etc/ssh/sshd_config.d/01-vps-pilot.conf ]]; then
     had_harden=1
   fi
@@ -113,7 +169,8 @@ step_apply() {
   reset__auto_upgrades
   sysctl --system >/dev/null 2>&1 || true
   systemctl restart systemd-journald >/dev/null 2>&1 || true
-  if systemctl is-active --quiet fail2ban; then
+  # 只有删除了本工具的 jail 配置才重启；原有 fail2ban 不动
+  if ((had_f2b == 1)) && systemctl is-active --quiet fail2ban; then
     systemctl restart fail2ban >/dev/null 2>&1 || true
   fi
   reset__timezone
@@ -122,7 +179,7 @@ step_apply() {
 }
 
 step_verify() {
-  if reset__xui_present; then
+  if reset__xui_ours; then
     vp_fail E_RESET_XUI "3x-ui 没有卸载干净"
   fi
   if reset__our_files_present; then

@@ -21,7 +21,7 @@ vps-pilot reset <主机>
 ### reset 做了什么
 
 1. 停止并删除 3x-ui：`/usr/local/x-ui`、`/etc/x-ui`、`/var/log/x-ui`、服务文件、`/usr/bin/x-ui`、它带的 fail2ban jail；
-2. 防火墙：如果基线里是关闭的，就清空规则并关闭；停止残留的回滚定时器；
+2. 防火墙：如果基线里是关闭的，就清空规则并关闭（现状模式下只有本工具开启过防火墙——`/var/lib/vps-pilot/firewall-enabled-by-us` 标记存在——才清空，否则保留用户原有的 ufw 规则）；如果基线时 ufw 就是开启的，保留用户的 ufw；无论走哪个分支，都会先删除 add-inbound 为节点端口加的放行规则（记录在 `/var/lib/vps-pilot/fw-inbound-port`，ufw 只删完全相同的规则，ufw 命令不存在则跳过），这一步在删除 `/var/lib/vps-pilot` 之前完成；停止残留的回滚定时器；
 3. 关闭并删除 `/swapfile-vps-pilot`，从 `/etc/fstab` 去掉；
 4. 删除本工具写入的配置：`/etc/sysctl.d/90-vps-pilot-*`、needrestart、journald、fail2ban 的配置文件，
    以及基线里没有的 `/etc/apt/apt.conf.d/20auto-upgrades`；
@@ -34,6 +34,20 @@ vps-pilot reset <主机>
 - **check**：没有 3x-ui，也没有本工具的文件（含 `01-vps-pilot.conf`）。
 - **verify**：同上。
 - **错误码**：`E_RESET_XUI`、`E_RESET_FILES`
+
+### 现状模式下 reset 的边界
+
+不重装的机器（`system_state=existing`）上，baseline 把盘点结果写进 `inventory.env`，reset 据此**只撤销本工具做的改动**：
+
+| 原来就有的                                          | reset 的处理                                                                                                                                    |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| 3x-ui（`inv_3xui=1`）                               | 不卸载、不删除数据；check / verify 也不再把它当作残留（例外：有本工具的安装标记 `/var/lib/vps-pilot/xui-installed` 时视为本工具装的，照常卸载） |
+| Web 服务（nginx / caddy / apache2 / httpd）、Docker | 本工具从不管理它们：不停止、不禁用、不卸载（日志里会提示保留）                                                                                  |
+| ufw 原本 active（`inv_ufw=active`）                 | 不关闭、不 `reset`；只删除本工具为节点端口加的那条放行规则；SSH 新端口的放行规则不会撤销                                                        |
+| 原有 fail2ban                                       | 不卸载（基线软件包列表里有它）；只删除本工具的 `90-vps-pilot-sshd.local`，且仅在删除时才重启                                                    |
+| 原有 SSH 配置                                       | 只删 `01-vps-pilot.conf`；`/etc/ssh` 的原始备份在 `baseline/existing/`，需要时手动恢复                                                          |
+
+没有 `inventory.env`（旧基线）时按原逻辑处理。reset 不会自动用 `existing/` 里的备份覆盖现有配置。
 
 ### 不会撤销的 SSH 改动（有意保留）
 

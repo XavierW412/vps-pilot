@@ -1,9 +1,11 @@
 # shellcheck shell=bash
 # 通过面板 API 创建 VLESS + Reality + Vision 入站。
 # 入站 JSON 由编排器在本地生成（含 Reality 私钥），以 base64 放在 SECRET_INBOUND_JSON_B64。
+# ufw 已开启时（不论本方案是否管理防火墙）通过适配层放行节点端口，并把端口记到状态目录，供 reset 撤销。
 # 输入：IN_INBOUND_PORT、IN_REMARK、SECRET_PANEL_PORT、SECRET_PANEL_BASE_PATH、SECRET_INBOUND_JSON_B64
 
 XUI_BIN=/usr/local/x-ui/x-ui
+INB_FW_FILE="${VP_STATE_DIR}/fw-inbound-port"
 INB_TAG="vps-pilot-${IN_INBOUND_PORT}"
 
 inb__api_base() {
@@ -42,11 +44,27 @@ inb__xray_listening() {
   ss -Hltnp "sport = :${IN_INBOUND_PORT}" | grep xray >/dev/null
 }
 
+# ufw 已开启时放行节点端口（幂等）
+inb__fw_open() {
+  if fw_is_active; then
+    # 规则原来就有（用户自己加的）时不记录，reset 不会删它
+    if ! fw_allows_tcp_anywhere "$IN_INBOUND_PORT"; then
+      # 先记录再放行：中途中断时 reset 也能撤销（删除不存在的规则无害）
+      mkdir -p "$VP_STATE_DIR"
+      printf '%s\n' "$IN_INBOUND_PORT" >>"$INB_FW_FILE"
+      fw_allow_tcp "$IN_INBOUND_PORT"
+    fi
+  fi
+}
+
 step_check() {
   INB_TOKEN="$(inb__token)"
   [[ -n "$INB_TOKEN" ]] || return 1
   local ours
   ours="$(inb__ours)" || return 1
+  if fw_is_active && ! fw_allows_tcp_anywhere "$IN_INBOUND_PORT"; then
+    return 1
+  fi
   [[ -n "$ours" ]] && [[ "$(jq -r '.enable' <<<"$ours")" == "true" ]] && inb__xray_listening
 }
 
@@ -80,6 +98,7 @@ step_apply() {
   if [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" != "true" ]]; then
     vp_fail E_XUI_ADD_INBOUND "创建入站失败：$(jq -r '.msg // empty' <<<"$resp" 2>/dev/null || echo "$resp")"
   fi
+  inb__fw_open
 }
 
 step_verify() {
@@ -91,6 +110,9 @@ step_verify() {
   # 面板会在后台任务里重启 xray，最多等 90 秒
   if ! vp_wait_until 90 3 inb__xray_listening; then
     vp_fail E_XRAY_NOT_LISTENING "xray 没有在 ${IN_INBOUND_PORT} 端口监听，查看日志：journalctl -u x-ui -n 100"
+  fi
+  if fw_is_active && ! fw_allows_tcp_anywhere "$IN_INBOUND_PORT"; then
+    vp_fail E_FW_RULE_MISSING "ufw 已开启，但节点端口 ${IN_INBOUND_PORT}/tcp 没有放行"
   fi
   vp_fact inbound_id "$(jq -r '.id' <<<"$ours")"
   vp_fact inbound_tag "$INB_TAG"
