@@ -25,7 +25,7 @@ openPRs: # 等待维护者合并的 PR（叠加 PR，按顺序合并）
   - https://github.com/XavierW412/vps-pilot/pull/6 # PR2 多主机并行引擎
   - https://github.com/XavierW412/vps-pilot/pull/7 # PR3 SSH 安全
   - https://github.com/XavierW412/vps-pilot/pull/8 # PR4 不重装的机器
-  - PR5 链式向导（feat/m1-wizard，即将开 PR）
+  - https://github.com/XavierW412/vps-pilot/pull/9 # PR5 链式向导
 
 maintainerTodo: # 需要维护者在开发之外做的（未完成的）
   - 按顺序合并 M1 的 5 个 PR（#5 → #9）
