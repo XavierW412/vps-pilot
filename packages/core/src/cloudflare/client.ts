@@ -148,8 +148,8 @@ export class CloudflareClient {
 
   /**
    * 同名 A 记录存在则更新，否则创建。
-   * 不覆盖别人的记录：同名的 CNAME / AAAA 等非 A 记录，或内容不是 rec.content 且不是本工具创建的 A 记录
-   * （ownedByUs 为假），一律报 E_CF_DNS_CONFLICT（需要用户处理）。
+   * 不覆盖别人的记录：同名的 CNAME / AAAA，或内容不是 rec.content 且不是本工具创建的 A 记录
+   * （ownedByUs 为假），报 E_CF_DNS_CONFLICT（需要用户处理）。TXT / MX / CAA 等可以与 A 记录共存，不算冲突。
    */
   async upsertDnsRecord(
     zoneId: string,
@@ -161,9 +161,12 @@ export class CloudflareClient {
       `/zones/${zoneId}/dns_records?name=${encodeURIComponent(rec.name)}`,
       PERMISSION.dns,
     );
-    const conflict = (result ?? []).find(
-      (r) => (r.type ?? 'A') !== 'A' || (r.content !== rec.content && !opts.ownedByUs),
-    );
+    const records = result ?? [];
+    const conflict = records.find((r) => {
+      const type = r.type ?? 'A';
+      if (type === 'CNAME' || type === 'AAAA') return true;
+      return type === 'A' && r.content !== rec.content && !opts.ownedByUs;
+    });
     if (conflict) {
       throw new CloudflareError(
         `${rec.name} 在 Cloudflare 上已有记录（类型 ${conflict.type ?? 'A'}，内容 ${conflict.content ?? '?'}），不是本工具创建的，没有覆盖。` +
@@ -179,7 +182,7 @@ export class CloudflareClient {
       proxied: rec.proxied,
       ttl: 1,
     };
-    const existing = result?.[0]?.id;
+    const existing = records.find((r) => (r.type ?? 'A') === 'A')?.id;
     if (existing) {
       await this.call('PUT', `/zones/${zoneId}/dns_records/${existing}`, PERMISSION.dns, payload);
       return { id: existing, created: false };

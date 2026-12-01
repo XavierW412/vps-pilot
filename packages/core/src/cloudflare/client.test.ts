@@ -154,6 +154,30 @@ describe('CloudflareClient', () => {
     expect(mine.calls.map((c) => c.method)).toEqual(['GET', 'PUT']);
   });
 
+  it('upsertDnsRecord：同名 TXT / MX 可与 A 记录共存，不算冲突；只有它们时新建 A 记录', async () => {
+    const rec = { name: 'a.example.com', content: '5.6.7.8', proxied: true } as const;
+    const onlyTxt = fake({
+      'GET /zones/z/dns_records?name=a.example.com': ok([
+        { id: 't1', type: 'TXT', content: 'v=spf1 -all' },
+        { id: 'm1', type: 'MX', content: 'mail.example.com' },
+      ]),
+      'POST /zones/z/dns_records': ok({ id: 'new' }),
+    });
+    const r1 = await new CloudflareClient('t', onlyTxt.f).upsertDnsRecord('z', rec);
+    expect(r1).toEqual({ id: 'new', created: true });
+    expect(onlyTxt.calls.map((c) => c.method)).toEqual(['GET', 'POST']);
+    // TXT 在前、本工具的 A 在后：更新的是 A 记录而不是 TXT
+    const withA = fake({
+      'GET /zones/z/dns_records?name=a.example.com': ok([
+        { id: 't1', type: 'TXT', content: 'x' },
+        { id: 'a1', type: 'A', content: '5.6.7.8' },
+      ]),
+      'PUT /zones/z/dns_records/a1': ok({ id: 'a1' }),
+    });
+    const r2 = await new CloudflareClient('t', withA.f).upsertDnsRecord('z', rec);
+    expect(r2).toEqual({ id: 'a1', created: false });
+  });
+
   it('400 + 6003 / 6111（Token 格式错误）-> E_CF_AUTH', async () => {
     for (const code of [6003, 6111]) {
       const f = fake({

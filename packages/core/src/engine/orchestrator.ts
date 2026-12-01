@@ -38,7 +38,7 @@ import {
 import { type HostRecord, type HostStore, hostSecretKeys, sshTargetFor } from '../store/hosts.js';
 import { randomHex, randomPort, randomToken, uuid, x25519KeyPair } from '../util/random.js';
 import { type RunContext, roleTag, sleep } from './context.js';
-import { evalWhen, resolveWith, runStep, shouldRun } from './runner.js';
+import { evalWhen, runStep, shouldRun } from './runner.js';
 import type { Ui } from './ui.js';
 import './local-actions.js';
 import '../schemes/index.js';
@@ -744,21 +744,9 @@ export class Orchestrator {
               };
             }
             // VPS 上还有自动回滚在计时（危险步骤之后失败）：不交给 agent，等回滚恢复后由用户决定
-            // 带 with.exitRole 且不是本角色的本地步骤（例如 relay 的 finish 阶段探测落地机的 CDN 入口）：
-            // 上下文是别的机器，agent 在这台机器上排错没有意义，不启动
-            let foreignLocal = false;
-            if (step.kind === 'local') {
-              try {
-                const exit = resolveWith(ctx, step).exitRole;
-                foreignLocal = Boolean(exit) && exit !== role;
-              } catch {
-                foreignLocal = false;
-              }
-            }
             const agentAllowed =
               !opts.noAgent &&
               plan.options.agent !== false &&
-              !foreignLocal &&
               result.error?.code !== 'E_SSH_DISCONNECTED';
             if (agentAllowed && (await rollbackPending(ctx))) {
               return {
