@@ -30,9 +30,13 @@ describe('DeploymentStore：多主机计划状态按方案 + 主机组合查找'
     const b = state('plan-b', { relay: 'h1', landing: 'h2' }, '2026-02-01T00:00:00Z', '24002');
     const c = state('plan-c', { relay: 'h2', landing: 'h1' }, '2026-03-01T00:00:00Z', '24003');
     for (const s of [a, b, c]) {
+      const updatedAt = s.updatedAt;
       store.save(s);
-      // save 会把 updatedAt 刷新成当前时间：写回指定的时间，固定“最近更新”的顺序
-      writeJson(join(store.deploymentDir({ planName: s.planName }), 'state.json'), s);
+      // save 会把同一个对象的 updatedAt 刷新成当前时间：写回指定的时间，固定“最近更新”的顺序
+      writeJson(join(store.deploymentDir({ planName: s.planName }), 'state.json'), {
+        ...s,
+        updatedAt,
+      });
     }
     expect(store.listPlanStates('relay-landing')).toHaveLength(3);
     expect(store.listPlanStates('other')).toEqual([]);
