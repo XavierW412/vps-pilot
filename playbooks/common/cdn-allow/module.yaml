@@ -1,0 +1,22 @@
+id: common/cdn-allow
+version: 1.0.0
+title: CDN 回源端口只放行 Cloudflare
+description: |
+  Cloudflare CDN 备用入口的回源端口（TCP）只接受 Cloudflare 的 IPv4 网段（固定版本，见 versions.lock.yaml 的 components.cloudflare）：
+  独立的 nftables 表 inet vps_pilot_cdn（systemd 服务开机加载，其他来源直接丢弃，含 IPv6），
+  ufw 已开启时再逐段加“来自该网段”的放行规则（记录到状态目录，reset 撤销）。
+  single-3xui 与 relay-landing 共用。
+params:
+  ports:
+    description: 回源端口（TCP），逗号分隔
+    required: true
+  cidrs:
+    description: Cloudflare IPv4 网段，逗号分隔（取自 ${lock.components.cloudflare.ipv4}）
+    required: true
+steps:
+  - id: apply
+    title: CDN 回源端口只放行 Cloudflare 网段
+    script: apply.sh
+    risk: normal
+    timeoutSec: 180
+    estimateSec: 8

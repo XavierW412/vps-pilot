@@ -1,4 +1,4 @@
-import type { PlanOptions } from '../plan/types.js';
+import type { CdnConfig, PlanOptions } from '../plan/types.js';
 import type { StepOutcome } from '../playbook/output.js';
 import type { LoadedScheme, ResolvedStep } from '../playbook/types.js';
 import type { Redactor } from '../secrets/redact.js';
@@ -24,6 +24,8 @@ export interface RunContext {
   /** 部署计划的可选配置（featuresTemplateValues 的结果） */
   features: Record<string, string>;
   planOptions: Pick<PlanOptions, 'agent' | 'agentConfirm'>;
+  /** 计划里的 CDN 配置（features.cdn 开启时才有意义；cdn-prepare 等本地动作用） */
+  cdn?: CdnConfig;
   scheme: LoadedScheme;
   state: DeploymentState;
   /** 当前 SSH 连接。断线重连后会被替换，所以每次使用都要从 ctx 上取 */

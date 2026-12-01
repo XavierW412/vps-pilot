@@ -253,12 +253,12 @@ describe('只要求当前会用到的端口（旧部署缺 cdnPort 也能续跑�
 describe('能力声明 capabilities', () => {
   it('loader 解析：真实方案声明 reality + hysteria2；relay-landing 开了 relayOwnNode；省略时默认空', () => {
     expect(realSingle.def.capabilities).toEqual({
-      features: [],
-      protocols: ['reality', 'hysteria2'],
+      features: ['cdn'],
+      protocols: ['reality', 'hysteria2', 'cdn-xhttp'],
     });
     expect(realRelay.def.capabilities).toEqual({
-      features: ['relayOwnNode'],
-      protocols: ['reality', 'hysteria2'],
+      features: ['cdn', 'relayOwnNode'],
+      protocols: ['reality', 'hysteria2', 'cdn-xhttp'],
     });
     expect(CapabilitiesSchema.parse({})).toEqual({ features: [], protocols: [] });
     expect(CapabilitiesSchema.safeParse({ protocols: ['nope'] }).success).toBe(false);
@@ -283,7 +283,13 @@ describe('能力声明 capabilities', () => {
       features: { cdn: true },
       cdn: { domain: 'example.com' },
     });
-    expect(validatePlan(p, realSingle, hosts).join()).toMatch(/暂不支持可选配置 cdn/);
+    // 真实方案已声明 cdn；没声明 cdn 的方案（省略 capabilities）仍然拒绝
+    expect(validatePlan(p, realSingle, hosts)).toEqual([]);
+    const noCdn = {
+      ...realSingle,
+      def: { ...realSingle.def, capabilities: { features: [], protocols: [] } },
+    };
+    expect(validatePlan(p, noCdn, hosts).join()).toMatch(/暂不支持可选配置 cdn/);
     expect(validatePlan(p, single, hosts)).toEqual([]);
   });
 });

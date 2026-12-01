@@ -114,6 +114,22 @@ fw_delete_allow_udp() {
   ufw --force delete allow "${1}/udp" >/dev/null 2>&1 || true
 }
 
+# fw_allow_from_tcp <cidr> <port>：只放行来自该网段的 TCP 连接（例如 Cloudflare 的网段）。
+fw_allow_from_tcp() {
+  ufw allow from "$1" to any port "$2" proto tcp >/dev/null
+}
+
+# fw_allows_from_tcp <cidr> <port>：规则里是否已有“该网段 -> 该 TCP 端口”的放行。
+fw_allows_from_tcp() {
+  local cidr="${1//./\\.}"
+  ufw status 2>/dev/null | grep -E "^${2}/tcp[[:space:]]+ALLOW( IN)?[[:space:]]+${cidr}([[:space:]]|\$)" >/dev/null
+}
+
+# fw_delete_allow_from_tcp <cidr> <port>：删除该规则（规则不存在也算成功）。
+fw_delete_allow_from_tcp() {
+  ufw --force delete allow from "$1" to any port "$2" proto tcp >/dev/null 2>&1 || true
+}
+
 # fw_enable：开启防火墙（默认拒绝入站、允许出站）。调用前必须已放行 SSH 端口并安排回滚。
 fw_enable() {
   ufw default deny incoming >/dev/null

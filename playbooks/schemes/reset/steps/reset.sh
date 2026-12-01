@@ -12,6 +12,8 @@ RESET_UNIT_DIR=/etc/systemd/system
 RESET_FORWARD_SYSCTL=/etc/sysctl.d/90-vps-pilot-forward.conf
 # add-hysteria2 的自签证书目录（入站随 3x-ui 卸载消失，证书目录单独删除）
 RESET_HY2_DIR=/etc/x-ui/vps-pilot-hy2
+# add-cdn-inbound 的 Origin CA 证书目录（同样单独删除，3x-ui 是原来就有时不会被卸载）
+RESET_CDN_DIR=/etc/x-ui/cf-origin
 
 OUR_FILES=(
   /etc/sysctl.d/90-vps-pilot-net.conf
@@ -29,6 +31,9 @@ OUR_FILES=(
   /etc/sysctl.d/90-vps-pilot-forward.conf
   /etc/vps-pilot/landing-allow.nft
   /etc/systemd/system/vps-pilot-landing-allow.service
+  # common/cdn-allow：CDN 回源端口只放行 Cloudflare 网段
+  /etc/vps-pilot/cdn-allow.nft
+  /etc/systemd/system/vps-pilot-cdn-allow.service
   # sshd-harden 的加固配置：删除后恢复密码登录。
   # 注意：不删公钥（authorized_keys）和 ssh-port 改过的端口（00-vps-pilot-port.conf、
   # ssh.socket drop-in、vps-pilot-sshd-port.local），否则 reset 后可能失联。
@@ -60,7 +65,7 @@ reset__xui_ours() {
 
 reset__our_files_present() {
   local f
-  for f in ${OUR_FILES[@]+"${OUR_FILES[@]}"} "$RESET_HY2_DIR" /swapfile-vps-pilot /var/lib/vps-pilot; do
+  for f in ${OUR_FILES[@]+"${OUR_FILES[@]}"} "$RESET_HY2_DIR" "$RESET_CDN_DIR" /swapfile-vps-pilot /var/lib/vps-pilot; do
     [[ -e "$f" ]] && return 0
   done
   return 1
@@ -135,7 +140,7 @@ reset__fw_route() {
 reset__relay_landing() {
   local unit had=0
   reset__fw_route
-  for unit in vps-pilot-relay vps-pilot-landing-allow; do
+  for unit in vps-pilot-relay vps-pilot-landing-allow vps-pilot-cdn-allow; do
     if [[ -e "${RESET_UNIT_DIR}/${unit}.service" ]]; then
       had=1
       vp_log "撤销 ${unit}：停止并禁用服务"
@@ -145,6 +150,7 @@ reset__relay_landing() {
   if vp_have nft; then
     nft delete table ip vps_pilot_relay >/dev/null 2>&1 </dev/null || true
     nft delete table inet vps_pilot_landing >/dev/null 2>&1 </dev/null || true
+    nft delete table inet vps_pilot_cdn >/dev/null 2>&1 </dev/null || true
   fi
   if [[ -e "$RESET_FORWARD_SYSCTL" ]]; then
     local base
@@ -208,10 +214,22 @@ reset__fw_inbound_udp() {
   done <"$f"
 }
 
+# 删除 common/cdn-allow 记录的“来自 Cloudflare 网段”的放行规则（每行：端口 网段）。
+reset__fw_cdn() {
+  local f="${VP_STATE_DIR}/fw-cdn-rules" port cidr
+  [[ -f "$f" ]] || return 0
+  while read -r port cidr || [[ -n "${port:-}" ]]; do
+    if [[ "$port" =~ ^[0-9]+$ && "${cidr:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]]; then
+      fw_delete_allow_from_tcp "$cidr" "$port"
+    fi
+  done <"$f"
+}
+
 reset__firewall() {
   command -v ufw >/dev/null 2>&1 || return 0
   reset__fw_inbound
   reset__fw_inbound_udp
+  reset__fw_cdn
   if [[ "$(reset__inv UFW)" == "active" ]]; then
     vp_log "防火墙原本就是开启的，保留；本工具为节点端口加的放行规则已删除"
   elif grep -E 'inactive|not installed' "${BASELINE_DIR}/ufw.txt" >/dev/null 2>&1; then
@@ -265,7 +283,7 @@ step_apply() {
     vp_log "保留原有服务：web=${web:-无} docker=${docker:-0}（本工具不会停止或卸载它们）"
   fi
   reset__firewall
-  rm -rf "$RESET_HY2_DIR"
+  rm -rf "$RESET_HY2_DIR" "$RESET_CDN_DIR"
   reset__swap
   if [[ -e /etc/sysctl.d/90-vps-pilot-exit.conf ]]; then
     RESET_EXIT_FP=1 # 供 verify 检查 tcp_timestamps 是否恢复

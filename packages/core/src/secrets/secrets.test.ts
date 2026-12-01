@@ -53,6 +53,8 @@ describe('ensureSchemeSecrets', () => {
     >;
     expect(Object.keys(first).sort()).toEqual(
       [
+        'cdnClientUuid',
+        'cdnPath',
         'clientUuid',
         'hy2Password',
         'panelBasePath',
@@ -68,8 +70,21 @@ describe('ensureSchemeSecrets', () => {
     expect(Number(first.panelPort)).toBeGreaterThanOrEqual(20000);
     expect(first.realityShortId).toMatch(/^[0-9a-f]{8}$/);
     expect(first.hy2Password).toMatch(/^[A-Za-z0-9]{32}$/);
-    const second = (await ensureSchemeSecrets(vault, scheme, { main: 'h1' })).main;
-    expect(second).toEqual(first);
+    expect(first.cdnPath).toMatch(/^[A-Za-z0-9]{16}$/);
+    // generate: external 的密钥（cdnCert / cdnKey / cdnHostname）由本地动作写入：不生成，库里有才加载
+    expect(first.cdnCert).toBeUndefined();
+    await vault.setMany({
+      'deploy/h1/single-3xui/cdnCert': 'CERT',
+      'deploy/h1/single-3xui/cdnHostname': 'a.example.com',
+    });
+    const third = (await ensureSchemeSecrets(vault, scheme, { main: 'h1' })).main as Record<
+      string,
+      string
+    >;
+    expect(third.cdnCert).toBe('CERT');
+    expect(third.cdnHostname).toBe('a.example.com');
+    expect(third.cdnKey).toBeUndefined();
+    expect(Object.fromEntries(Object.entries(third).filter(([k]) => k in first))).toEqual(first);
   });
 });
 

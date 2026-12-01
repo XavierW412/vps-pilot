@@ -1,6 +1,6 @@
 # 方案 relay-landing：中转 + 落地
 
-> 版本 0.3.0（正式方案，入口：Reality + Hysteria2；可选配置 `relayOwnNode`）。设计见 [docs/specs/next-phase.md](../../../docs/specs/next-phase.md)、[docs/specs/schemes.md](../../../docs/specs/schemes.md)。
+> 版本 0.4.0（正式方案，入口：Reality + Hysteria2 + 可选 CDN；可选配置 `relayOwnNode`、`cdn`）。设计见 [docs/specs/next-phase.md](../../../docs/specs/next-phase.md)、[docs/specs/schemes.md](../../../docs/specs/schemes.md)。
 > CDN（P4）还没有；转发 / 放行规则同时覆盖 TCP 和 UDP，Hysteria2 与 Reality 同端口号（UDP）。
 
 ## 结构
@@ -58,6 +58,15 @@
 
 - 独立表 `inet vps_pilot_landing`：节点端口列表（`ports`，逗号分隔）的 TCP + UDP 只接受中转机来源地址集合（配置地址解析结果 ∪ 探测到的公网地址 ∪ 中转机访问落地机的出口地址，NAT 时不一致会警告；出口地址是内网地址而落地机在公网时不放行；`public_ipv4` / `relay_egress_ip` 事实缺失时取空，单独 `--only` 执行也可以），其余丢弃（CDN 回源端口将来另加 Cloudflare 规则，不在这个列表）；由 `vps-pilot-landing-allow.service` 开机加载。
 - **错误码**：`E_ALLOW_RESOLVE`、`E_ALLOW_PORTS`、`E_ALLOW_NFT`、`E_ALLOW_NOT_LOADED`
+
+## CDN 备用入口（`features.cdn`）
+
+落地机的备用入口：客户端 → Cloudflare → 落地机，**不经中转机**（中转机被墙时仍可用，出口 IP 仍是落地机）。步骤与说明见 [single-3xui 的“CDN 备用入口”](../single-3xui/README.md)，这里只写差异：
+
+- 本地动作 `cdn-prepare` 在 `landing` 阶段里执行（上下文是落地机角色）：DNS 指向落地机的公网 IPv4，证书、私钥、UUID、路径都存在落地机的密钥键下，**只注入落地机的脚本**，中转机上没有任何 CDN 步骤或密钥。
+- `add-cdn-inbound` 在 `landing` 阶段（xray-hardening 之前）；`common/cdn-allow` 在 `lockdown` 之后的独立阶段 `cdn-allow`：回源端口只放行 Cloudflare 网段，与 `landing-allow-relay`（只放行中转机）是两张互不影响的 nft 表，CDN 端口不放进 `landing-allow-relay` 的 `ports`。
+- `finish` 阶段的 `cdn-probe` 用 `exitRole: landing` 取落地机的域名与路径；导出的 `share-links.txt` 里多一条 `…-cdn` 链接（地址是 Cloudflare 域名，不是中转机）。
+- 云厂商安全组：落地机要放行 `cdnPort`（TCP，对 Cloudflare 网段即可）。
 
 ## 注意
 

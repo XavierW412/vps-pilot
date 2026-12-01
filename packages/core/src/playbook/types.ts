@@ -98,6 +98,8 @@ export const SecretDefSchema = z.discriminatedUnion('generate', [
     on: onField,
   }),
   z.object({ generate: z.literal('x25519'), pair: z.string(), on: onField }),
+  /** 由本地动作写入密钥库（例如 CDN 的 Origin 证书）：有就加载，没有不生成 */
+  z.object({ generate: z.literal('external'), on: onField }),
 ]);
 export type SecretDef = z.infer<typeof SecretDefSchema>;
 

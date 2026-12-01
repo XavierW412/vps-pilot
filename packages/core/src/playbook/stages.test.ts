@@ -42,24 +42,26 @@ describe('旧写法', () => {
     expect(s.stages[0]?.id).toBe('main');
     expect(s.stages[0]?.on).toEqual(['main']);
     expect(s.stages[0]?.steps).toEqual(s.steps);
-    expect(s.steps).toHaveLength(38);
+    expect(s.steps).toHaveLength(42);
   });
 });
 
 describe('relay-landing 正式方案', () => {
   const s = loadScheme('relay-landing');
 
-  it('解析为 6 个 stage，on 正确', () => {
+  it('解析为 7 个 stage，on 正确', () => {
     expect(s.stages.map((x) => [x.id, x.on])).toEqual([
       ['prepare', ['relay', 'landing']],
       ['landing', ['landing']],
       ['relay-own', ['relay']],
       ['relay', ['relay']],
       ['lockdown', ['landing']],
+      ['cdn-allow', ['landing']],
       ['finish', 'local'],
     ]);
     expect(s.stages[2]?.whenRaw).toBe('${features.relayOwnNode}');
     expect(s.stages[4]?.whenRaw).toBeUndefined();
+    expect(s.stages[5]?.whenRaw).toBe('${features.cdn}');
     expect(s.steps).toEqual(s.stages.flatMap((x) => x.steps));
   });
 

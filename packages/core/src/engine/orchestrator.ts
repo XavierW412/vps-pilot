@@ -95,6 +95,15 @@ export type DeployResult = RunResult;
 const NEEDS_USER_CODES: Record<string, string | ((step: ResolvedStep) => string)> = {
   E_SSH_PORT_BLOCKED:
     '到云厂商控制台的安全组 / 防火墙放行新的 SSH 端口（TCP 入站），然后用 --resume 继续',
+  // Cloudflare 相关：都要用户到 Cloudflare 或本机处理，agent 无能为力（也不能碰 Token）
+  E_CF_TOKEN_MISSING:
+    '运行 vps-pilot 时按提示保存 Cloudflare API Token（只存本机密钥库），然后用 --resume 继续',
+  E_CF_TOKEN_INVALID: '到 Cloudflare 重新创建 API Token 并保存到本机密钥库，然后用 --resume 继续',
+  E_CF_PERMISSION: '到 Cloudflare 给 API Token 补上缺少的权限（见失败信息），然后用 --resume 继续',
+  E_CF_ZONE_NOT_FOUND:
+    '确认域名托管在这个 Cloudflare 账号下，且 Token 的权限范围包含它，然后用 --resume 继续',
+  E_CF_SSL_NOT_STRICT:
+    '到 Cloudflare 把该域名的 SSL/TLS 加密模式设为 Full (strict)，或在计划里设置 cdn.setSslStrict: true 让工具修改，然后用 --resume 继续',
   // 新连接连不上：VPS 上的自动回滚还在计时，agent 不能碰它（取消回滚会导致永久失联）
   E_SSH_RECHECK: (step) => {
     const raw = step.withRaw.rollbackSec;
@@ -233,6 +242,9 @@ export async function ensureSchemeSecrets(
         continue;
       }
       switch (def.generate) {
+        case 'external':
+          // 由本地动作写入密钥库；还没有就不生成（对应的步骤只会在动作之后运行）
+          continue;
         case 'token':
           out[name] = randomToken(def.length);
           break;
@@ -856,6 +868,7 @@ export class Orchestrator {
       security: securityTemplateValues(plan.security, hostId),
       features: featuresTemplateValues(plan.features),
       planOptions: { agent: plan.options.agent, agentConfirm: plan.options.agentConfirm },
+      cdn: plan.cdn,
       ssh: p.session,
       isRoot: who.stdout.trim() === '0',
       secrets: p.secrets,

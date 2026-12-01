@@ -80,7 +80,7 @@ function inboundOf(stdin: string): { port: number; tag: string; settings: string
 describe('relay-landing 方案：计划与总览', () => {
   const scheme = loadScheme('relay-landing');
 
-  it('方案能加载；relayOwnNode 在能力声明里（validatePlan 通过），cdn 仍被拒绝', () => {
+  it('方案能加载；relayOwnNode 和 cdn 都在能力声明里（validatePlan 通过）', () => {
     const hosts = { get: (id: string) => ({ id }) as never };
     expect(validatePlan(relayPlan(false), scheme, hosts)).toEqual([]);
     expect(validatePlan(relayPlan(true), scheme, hosts)).toEqual([]);
@@ -89,7 +89,7 @@ describe('relay-landing 方案：计划与总览', () => {
       cdn: { domain: 'example.com' },
       inputs: { ...PORTS, cdnPort: '2053' },
     });
-    expect(validatePlan(cdn, scheme, hosts).join('\n')).toMatch(/cdn/);
+    expect(validatePlan(cdn, scheme, hosts)).toEqual([]);
   });
 
   it('总览：prepare 两台并行（时间取最大），各阶段步骤与入口都在', () => {

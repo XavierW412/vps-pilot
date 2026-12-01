@@ -17,6 +17,7 @@ done: # 当前里程碑里已完成的
   - 5 个 PR 已合并进 main（#5–#9）
   - P2 中转 + 落地接入引擎（分支 feat/relay-landing，待审查合并）：同名密钥按角色各一份、钩子按步骤来源方案、relay-landing 0.2.0、reset 撤销转发
   - P3 Hysteria2 入口（分支 feat/hysteria2，叠在 feat/relay-landing 之上，待审查合并）：add-hysteria2 步骤、single-3xui 0.7.0、relay-landing 0.3.0、hysteria2:// / mihomo / sing-box 导出
+  - P4 Cloudflare CDN 备用入口（分支 feat/cdn-entry，叠在 feat/hysteria2 之上，待审查合并）：cloudflare 客户端 + CSR、cdn-prepare / cdn-probe 本地动作、add-cdn-inbound、common/cdn-allow、single-3xui 0.8.0、relay-landing 0.4.0、reset 0.7.0
 
 next: # 接下来按顺序做的
   - 维护者在 lisa 上真机验证 M1（清单见 docs/roadmap.md “待验证”）
