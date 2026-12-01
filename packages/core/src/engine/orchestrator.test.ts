@@ -675,23 +675,21 @@ describe('agent 只能使用本角色的密钥', () => {
 });
 
 describe('复用上次状态时检查计划变化', () => {
-  it('换了主机的角色：清掉它的进度和事实并提示；其他角色保留', async () => {
+  it('换了主机：续跑和 --from / --only 都要求 --fresh', async () => {
     const h = await harness();
     h.net.rules['h-landing/duo/expose'] = EXPOSE;
     expect((await h.orch.run(duoPlan())).ok).toBe(true);
-    h.net.calls.clear();
     const plan2 = duoPlan({
-      hosts: { relay: 'h-relay2', landing: 'h-landing' },
-      systemState: { 'h-relay2': 'fresh', 'h-landing': 'existing' },
+      hosts: { relay: 'h-relay', landing: 'h-relay2' },
+      systemState: { 'h-relay': 'fresh', 'h-relay2': 'fresh' },
     });
-    const res = await h.orch.run(plan2, { resume: true });
-    expect(res.ok).toBe(true);
-    expect(h.ui.lines.some((l) => l.startsWith('warn') && l.includes('角色 relay'))).toBe(true);
-    expect(h.net.calls.get('h-relay2/tmod/probe/probe')).toBe(1);
-    expect(h.net.calls.get('h-relay2/duo/connect')).toBe(1);
-    expect(h.net.calls.get('h-landing/duo/prep')).toBeUndefined();
-    expect(res.state.hosts.relay).toBe('h-relay2');
-    expect(res.state.facts.landing?.public_ipv4).toBe('1.2.3.4');
+    await expect(h.orch.run(plan2, { resume: true })).rejects.toThrow(/landing.*--fresh/);
+    await expect(h.orch.run(plan2, { only: 'relay:connect' })).rejects.toThrow(/--fresh/);
+    // 重新开始时依赖落地机的中转步骤会重跑
+    h.net.calls.clear();
+    h.net.rules['h-relay2/duo/expose'] = EXPOSE;
+    expect((await h.orch.run(plan2)).ok).toBe(true);
+    expect(h.net.calls.get('h-relay/duo/connect')).toBe(1);
   });
 
   it('方案变了：要求 --fresh', async () => {

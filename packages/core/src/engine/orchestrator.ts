@@ -340,18 +340,15 @@ export class Orchestrator {
           startedAt: now,
           updatedAt: now,
         };
-    // 复用上次状态时，换了主机的角色：清掉它的进度和事实（别的机器上的进度不能沿用）
-    const changedRoles: Array<[string, string | undefined]> = [];
+    // 复用上次状态时，任何角色换了主机都要求重新开始：别的角色的步骤可能用过它的地址或事实
+    // （例如中转机转发到落地机地址），只清掉被换角色的进度会让这些步骤被错误地跳过。
     if (reuse) {
-      for (const role of roles) {
-        const old = previous.hosts[role];
-        if (old !== plan.hosts[role]) {
-          changedRoles.push([role, old]);
-          for (const k of Object.keys(state.steps)) {
-            if (k.startsWith(`${role}:`)) delete state.steps[k];
-          }
-          delete state.facts[role];
-        }
+      const changed = roles.filter((role) => previous.hosts[role] !== plan.hosts[role]);
+      if (changed.length) {
+        const detail = changed
+          .map((r) => `${r}：${previous.hosts[r] ?? '（无）'} → ${plan.hosts[r]}`)
+          .join('；');
+        throw new Error(`计划里的主机变了（${detail}），不能续跑，请用 --fresh 重新开始`);
       }
     }
     state.planName = plan.name;
@@ -438,12 +435,6 @@ export class Orchestrator {
       },
     });
     ui.beginRun?.({ roles: [...roles] });
-    for (const [role, old] of changedRoles) {
-      if (old === undefined) continue;
-      ui.warn(
-        `角色 ${role} 的主机从 ${old} 换成了 ${plan.hosts[role]}，已清除该角色之前的进度和事实`,
-      );
-    }
 
     const roleHosts: Record<string, HostRecord> = {};
     for (const role of roles) roleHosts[role] = hosts.require(plan.hosts[role] as string);
