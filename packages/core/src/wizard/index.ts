@@ -3,6 +3,8 @@ export {
   buildOverview,
   DEFAULT_STEP_SEC,
   type Overview,
+  type OverviewEntry,
+  type OverviewOpenPorts,
   type OverviewStep,
   type PreflightFailure,
 } from './overview.js';
@@ -15,6 +17,9 @@ export {
   draftToPlan,
   newDraft,
   selectableSchemes,
+  suggestedPorts,
+  suggestSshPort,
+  suggestSshPorts,
   type WizardContext,
   type WizardNode,
   type WizardOption,

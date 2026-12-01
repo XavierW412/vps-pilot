@@ -20,11 +20,13 @@ const scheme = loadScheme('single-3xui');
 
 function plan(over: Partial<Plan> = {}): Plan {
   return PlanSchema.parse({
-    schemaVersion: 1,
+    schemaVersion: 2,
+    topology: 'single',
     name: 'my-plan',
     scheme: 'single-3xui',
     hosts: { main: 'h1' },
     systemState: { h1: 'fresh' },
+    inputs: { inboundPort: '23456', cdnPort: '2053' },
     ...over,
   });
 }
@@ -37,14 +39,16 @@ describe('PlanSchema', () => {
     const p = plan();
     expect(p.security).toEqual(LEGACY_SECURITY);
     expect(p.options).toEqual({ agent: true, agentConfirm: true });
-    expect(p.inputs).toEqual({});
+    expect(p.features).toEqual({ cdn: false, relayOwnNode: false });
+    expect(p.cdn).toBeUndefined();
   });
 
   it('security 部分字段时其余取默认值', () => {
     expect(plan({ security: { sshPort: 2222 } as Plan['security'] }).security.sshPort).toBe(2222);
     expect(
       PlanSchema.parse({
-        schemaVersion: 1,
+        schemaVersion: 2,
+        topology: 'single',
         name: 'a',
         scheme: 's',
         hosts: {},
@@ -59,7 +63,7 @@ describe('PlanSchema', () => {
   });
 
   it('securityTemplateValues', () => {
-    expect(securityTemplateValues(LEGACY_SECURITY)).toEqual({
+    expect(securityTemplateValues(LEGACY_SECURITY, 'h1')).toEqual({
       sshKeyLogin: 'true',
       disablePassword: 'true',
       sshPort: '22',
@@ -67,7 +71,7 @@ describe('PlanSchema', () => {
       firewall: 'false',
       sshPortChanged: 'false',
     });
-    expect(securityTemplateValues({ ...LEGACY_SECURITY, sshPort: 2222 }).sshPortChanged).toBe(
+    expect(securityTemplateValues({ ...LEGACY_SECURITY, sshPort: 2222 }, 'h1').sshPortChanged).toBe(
       'true',
     );
   });
@@ -137,16 +141,17 @@ describe('PlanStore', () => {
 
 describe('validatePlan：SSH 端口与节点端口', () => {
   const single = loadScheme('single-3xui');
-  it('SSH 端口等于 port 类型输入（含默认值 443）时报错；22 或不同端口通过', () => {
+  it('SSH 端口等于节点端口时报错；22 或不同端口通过', () => {
     const mk = (security: Record<string, unknown>, inputs: Record<string, string> = {}) =>
       PlanSchema.parse({
-        schemaVersion: 1,
+        schemaVersion: 2,
+        topology: 'single',
         name: 'p',
         scheme: 'single-3xui',
         hosts: { main: 'h1' },
         systemState: { h1: 'fresh' },
         security,
-        inputs,
+        inputs: { inboundPort: '443', cdnPort: '2053', ...inputs },
       });
     expect(validatePlan(mk({ sshPort: 443 }), single, hosts).join()).toMatch(/不能与节点端口相同/);
     expect(

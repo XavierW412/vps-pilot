@@ -8,14 +8,15 @@
 
 ## 你需要填写的
 
-| 输入              | 说明                                                           | 默认              |
-| ----------------- | -------------------------------------------------------------- | ----------------- |
-| `inboundPort`     | 入站端口。443 通常最自然；被干扰时可以换                       | 443               |
-| `realityTarget`   | 伪装目标网站，必须支持 TLS 1.3 + HTTP/2，部署时会从 VPS 上检测 | www.microsoft.com |
-| `fingerprint`     | 客户端 TLS 指纹                                                | chrome            |
-| `remark`          | 节点名称                                                       | vps-pilot-reality |
-| `timezone`        | 时区；`auto` = 按 VPS 位置自动设置                             | auto              |
-| `allowUntestedOs` | 是否允许未验证过的系统版本                                     | false             |
+| 输入              | 说明                                                             | 默认              |
+| ----------------- | ---------------------------------------------------------------- | ----------------- |
+| `inboundPort`     | 节点端口（Reality TCP；以后 Hysteria2 UDP 同号）。可指定，如 443 | 20000–29999 随机  |
+| `cdnPort`         | CDN 回源端口（开启 CDN 备用入口时用）                            | 2053 等随机       |
+| `realityTarget`   | 伪装目标网站，必须支持 TLS 1.3 + HTTP/2，部署时会从 VPS 上检测   | www.microsoft.com |
+| `fingerprint`     | 客户端 TLS 指纹                                                  | chrome            |
+| `remark`          | 节点名称                                                         | vps-pilot-reality |
+| `timezone`        | 时区；`auto` = 按 VPS 位置自动设置                               | auto              |
+| `allowUntestedOs` | 是否允许未验证过的系统版本                                       | false             |
 
 ## 安全选项（来自部署计划，不是方案输入）
 
@@ -37,7 +38,7 @@ SSH 与防火墙相关的选项由部署计划的 `security` 提供（模板 `${
 | 密钥                                     | 用途                                      |
 | ---------------------------------------- | ----------------------------------------- |
 | `panelUsername` / `panelPassword`        | 面板登录账号（12 位 / 24 位随机字母数字） |
-| `panelPort`                              | 面板端口（20000–60000 随机）              |
+| `panelPort`                              | 面板端口（40000–59999 随机）              |
 | `panelBasePath`                          | 面板访问路径（18 位随机）                 |
 | `clientUuid`                             | VLESS 用户 ID                             |
 | `realityPrivateKey` / `realityPublicKey` | Reality X25519 密钥对（在你本机生成）     |

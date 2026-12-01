@@ -1,4 +1,4 @@
-import type { Conflict, Overview } from '@vps-pilot/core';
+import type { Conflict, Overview, OverviewEntry, OverviewOpenPorts } from '@vps-pilot/core';
 import pc from 'picocolors';
 
 export function formatDuration(sec: number): string {
@@ -15,6 +15,29 @@ function conflictLine(c: Conflict): string {
   const lines = [`${tag} ${color(`${where}：${c.message}`)}`];
   if (c.suggestion) lines.push(`     ${pc.dim(`建议：${c.suggestion}`)}`);
   return lines.join('\n');
+}
+
+function entryLine(e: OverviewEntry): string {
+  const where = e.port
+    ? `${e.connectAddress || e.connectRole}:${e.port}`
+    : `${e.connectAddress || e.connectRole}（端口未定）`;
+  const origin = e.originPort ? `，Cloudflare 回源到 :${e.originPort}` : '';
+  return `  ${e.label}  ${pc.cyan(where)}  ${e.transport.toUpperCase()}${pc.dim(origin)}`;
+}
+
+/** 某台机器要放行的端口，例如 `TCP 12345, 2053（2053 只需对 Cloudflare 开放）`。 */
+export function openPortsLines(o: OverviewOpenPorts): string[] {
+  const cf = new Set(o.cloudflareOnly);
+  const fmt = (ports: number[]) => ports.join(', ');
+  const lines = [`  ${o.hostId}（${o.role}）${o.address}`];
+  const tcp = `    TCP ${fmt(o.tcp)}`;
+  lines.push(
+    o.cloudflareOnly.length
+      ? `${tcp}${pc.dim(`（${fmt(o.tcp.filter((p) => cf.has(p)))} 只需对 Cloudflare 开放）`)}`
+      : tcp,
+  );
+  if (o.udp.length) lines.push(`    UDP ${fmt(o.udp)}`);
+  return lines;
 }
 
 /** 总览页文本（纯函数）：每台主机的步骤、自动回滚保护、预计时间、需要你做的事、冲突。 */
@@ -34,6 +57,14 @@ export function renderOverview(o: Overview): string {
     out.push('');
   }
   out.push(`预计总耗时：${pc.bold(formatDuration(o.estimateSec))}（实际取决于网络和机器）`);
+  if (o.entries.length) {
+    out.push('', pc.bold('入口（按你的选择自动添加）：'));
+    for (const e of o.entries) out.push(entryLine(e));
+  }
+  if (o.openPorts.length) {
+    out.push('', pc.bold('需要在云厂商安全组放行的端口：'));
+    for (const h of o.openPorts) out.push(...openPortsLines(h));
+  }
   if (o.userActions.length) {
     out.push('', pc.bold('需要你做的事：'));
     for (const a of o.userActions) out.push(`  - ${a}`);

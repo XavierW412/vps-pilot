@@ -107,6 +107,36 @@ async function probeLogin(ctx: RunContext, target: SshTarget): Promise<void> {
   }
 }
 
+export type KeyPairGenerator = (comment: string) => { private: string; public: string };
+
+const defaultKeyGen: KeyPairGenerator = (comment) =>
+  utils.generateKeyPairSync('ed25519', { comment });
+
+/**
+ * 生成 ed25519 密钥对并立即用 parseKey 自检（ssh2 约 0.5% 概率生成无法解析的私钥）；
+ * 解析失败或推不出公钥就重新生成，最多 maxTries 次。
+ */
+export function generateValidKeyPair(
+  comment: string,
+  gen: KeyPairGenerator = defaultKeyGen,
+  maxTries = 10,
+): { private: string; public: string } {
+  for (let i = 0; i < maxTries; i++) {
+    const pair = gen(comment);
+    const parsed = utils.parseKey(pair.private);
+    const key = Array.isArray(parsed) ? parsed[0] : parsed;
+    if (key && !(key instanceof Error)) {
+      try {
+        key.getPublicSSH();
+        return pair;
+      } catch {
+        // 推不出公钥：重新生成
+      }
+    }
+  }
+  throw new Error(`生成的 SSH 私钥连续 ${maxTries} 次无法解析`);
+}
+
 /**
  * 在本机生成这台主机专用的 ed25519 密钥对，保存到密钥库；库里已有就沿用。
  * 私钥只注册到脱敏器；公钥作为 SECRET_SSH_PUBLIC_KEY 交给 install-key.sh。
@@ -133,7 +163,12 @@ registerLocalAction('ssh-keygen', async (ctx) => {
     return outcome('satisfied', { log: ['已从库里的私钥推出公钥并补回密钥库'] });
   }
   const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const pair = utils.generateKeyPairSync('ed25519', { comment: `vps-pilot@${id}-${date}` });
+  let pair: { private: string; public: string };
+  try {
+    pair = generateValidKeyPair(`vps-pilot@${id}-${date}`);
+  } catch (err) {
+    return failed('E_SSH_KEYGEN', err instanceof Error ? err.message : String(err));
+  }
   const publicKey = pair.public.trim();
   await ctx.vault.setMany({
     [hostSecretKeys.sshPrivateKey(id)]: pair.private,

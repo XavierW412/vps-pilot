@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { withAllCapabilities } from '../engine/test-helpers.js';
 import { type Conflict, detectConflicts } from '../plan/conflicts.js';
 import { type Plan, PlanSchema } from '../plan/types.js';
 import { loadScheme } from '../playbook/loader.js';
@@ -17,14 +18,18 @@ const host: HostRecord = {
   createdAt: '2026-01-01T00:00:00Z',
 };
 const hosts = { h1: host };
+// 真实方案目前只声明 reality；用声明全部能力的拷贝测试 hysteria2 / cdn 入口
+const allSingle = withAllCapabilities(single);
 
 const plan = (over: Record<string, unknown> = {}): Plan =>
   PlanSchema.parse({
-    schemaVersion: 1,
+    schemaVersion: 2,
+    topology: 'single',
     name: 'p',
     scheme: 'single-3xui',
     hosts: { main: 'h1' },
     systemState: { h1: 'fresh' },
+    inputs: { inboundPort: '23456', cdnPort: '2053' },
     ...over,
   });
 
@@ -89,7 +94,12 @@ describe('buildOverview', () => {
       origin: { id: 'x', version: '1' },
     });
     const fake = {
-      def: { id: 'fake', hosts: ['a', 'b'], inputs: {} },
+      def: {
+        id: 'fake',
+        hosts: ['a', 'b'],
+        inputs: {},
+        capabilities: { features: [], protocols: ['reality'] },
+      },
       lock: {},
       stages: [
         { id: 's1', on: ['a', 'b'], steps: [mk('a1', 10), mk('a2', 20)] },
@@ -100,7 +110,8 @@ describe('buildOverview', () => {
       ],
     } as unknown as LoadedScheme;
     const p = PlanSchema.parse({
-      schemaVersion: 1,
+      schemaVersion: 2,
+      topology: 'relay',
       name: 'p',
       scheme: 'fake',
       hosts: { a: 'h1', b: 'h2' },
@@ -203,5 +214,82 @@ describe('deployedByUs', () => {
     // 两者都没有：报冲突
     const foreign = { main: { ...facts.main, inv_3xui_ours: '0' } };
     expect(detectConflicts(p, single, foreign, { deployedByUs: none }).length).toBeGreaterThan(0);
+  });
+});
+
+describe('buildOverview：入口与需要放行的端口', () => {
+  it('single：Reality + Hysteria2 连接主机地址与节点端口；放行 SSH + 节点端口', () => {
+    const o = buildOverview(plan({ security: { sshPort: 12345 } }), allSingle, hosts);
+    expect(o.entries.map((e) => [e.label, e.connectAddress, e.port, e.transport])).toEqual([
+      ['Reality（直连）', '1.2.3.4', '23456', 'tcp'],
+      ['Hysteria2（直连）', '1.2.3.4', '23456', 'udp'],
+    ]);
+    expect(o.openPorts).toEqual([
+      {
+        role: 'main',
+        hostId: 'h1',
+        address: '1.2.3.4',
+        tcp: [12345, 23456],
+        udp: [23456],
+        cloudflareOnly: [],
+      },
+    ]);
+  });
+
+  it('single + cdn：CDN 入口连域名 443，回源端口只对 Cloudflare 开放', () => {
+    const o = buildOverview(
+      plan({ features: { cdn: true }, cdn: { domain: 'example.com' } }),
+      allSingle,
+      hosts,
+    );
+    const cdn = o.entries.find((e) => e.protocol === 'cdn-xhttp');
+    expect(cdn).toMatchObject({
+      connectRole: 'cdn',
+      connectAddress: 'example.com',
+      port: '443',
+      originPort: '2053',
+    });
+    expect(o.openPorts[0]?.cloudflareOnly).toEqual([2053]);
+    expect(o.userActions.join('\n')).toContain('Cloudflare');
+  });
+
+  it('改端口提示用该主机的端口', () => {
+    const p = plan({ security: { sshPort: 12345, sshPorts: { h1: 12345 } } });
+    const o = buildOverview(p, single, hosts);
+    expect(o.userActions[0]).toContain('TCP 12345');
+    expect(o.userActions[1]).toContain('ssh -p 12345');
+  });
+
+  it('改端口的 when 条件按当前主机的端口求值（sshPorts 为 22 时不改）', () => {
+    const keys = (p: Plan) =>
+      buildOverview(p, single, hosts).hosts[0]?.steps.map((s) => s.key) ?? [];
+    expect(
+      keys(plan({ security: { sshPort: 2222, sshPorts: { h1: 22 } } })).some((k) =>
+        k.includes('ssh-port'),
+      ),
+    ).toBe(false);
+    expect(
+      keys(plan({ security: { sshPort: 22, sshPorts: { h1: 2222 } } })).some((k) =>
+        k.includes('ssh-port'),
+      ),
+    ).toBe(true);
+  });
+});
+
+describe('buildOverview：只显示方案声明支持的入口', () => {
+  it('single-3xui 目前只有 Reality：没有 Hysteria2 / CDN 入口，也不放行 UDP', () => {
+    const o = buildOverview(
+      plan({
+        features: { cdn: true },
+        cdn: { domain: 'example.com' },
+        security: { sshPort: 12345 },
+      }),
+      single,
+      hosts,
+    );
+    expect(o.entries.map((e) => e.protocol)).toEqual(['reality']);
+    expect(o.openPorts[0]?.udp).toEqual([]);
+    expect(o.openPorts[0]?.tcp).toEqual([12345, 23456]);
+    expect(o.userActions.join('\n')).not.toContain('Cloudflare');
   });
 });

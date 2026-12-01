@@ -1,27 +1,32 @@
 import { existsSync, readFileSync } from 'node:fs';
 import * as p from '@clack/prompts';
 import {
+  allocatePorts,
   buildOverview,
   buildTree,
   type Conflict,
   type DeploymentState,
   deployedByUs,
   detectConflicts,
+  type LoadedScheme,
   listSchemes,
   loadScheme,
   Orchestrator,
   type Overview,
   type Plan,
+  type PlanStore,
   type PreflightFailure,
   type RunResult,
   refFor,
   runWizard,
   selectableSchemes,
+  sshPortFor,
   validatePlan,
   type WizardContext,
 } from '@vps-pilot/core';
 import type { Command } from 'commander';
 import pc from 'picocolors';
+import { ensureCloudflareToken } from '../cloudflare.js';
 import type { Env } from '../env.js';
 import { renderOverview } from '../overview-render.js';
 import { askConfirm } from '../prompts.js';
@@ -78,6 +83,29 @@ export function assertPlanNameFree(exists: boolean, name: string): void {
   if (exists) throw new Error(`已存在同名计划文件：${name}（不会覆盖，请换一个名字）`);
 }
 
+/**
+ * 计划里缺失的随机端口：自动分配并写回计划文件（打印一行提示），返回补齐后的计划。
+ * 用户已填的端口保留；没有缺失时不写文件。
+ */
+export function completePlanPorts(
+  plans: Pick<PlanStore, 'save'>,
+  plan: Plan,
+  scheme: LoadedScheme,
+  log: (message: string) => void = (m) => p.log.info(m),
+  random?: (min: number, max: number) => number,
+  /** 同主机同方案上次部署的 inputs：缺的端口先沿用它（已部署的机器不换端口） */
+  previous?: Record<string, string>,
+): Plan {
+  const { plan: completed, allocated } = allocatePorts(plan, scheme, { random, previous });
+  const names = Object.keys(allocated);
+  if (!names.length) return plan;
+  plans.save(completed);
+  log(
+    `计划里缺少端口，已补齐并写回计划文件（沿用上次部署的端口，没有则随机）：${names.map((n) => `${n}=${allocated[n]}`).join('、')}`,
+  );
+  return completed;
+}
+
 function loadPlanScheme(env: Env, plan: Plan) {
   const scheme = loadScheme(plan.scheme);
   const errors = validatePlan(plan, scheme, env.hosts);
@@ -112,6 +140,8 @@ export async function executePlan(
   rerunCommand: string,
 ): Promise<void> {
   const scheme = loadPlanScheme(env, plan);
+  // 开启 CDN 备用入口：执行前确认本机密钥库里有 Cloudflare API Token（没有就让用户输入）
+  if (plan.features.cdn) await ensureCloudflareToken(env.vault);
   const previous = env.deployments.load(refFor(plan, scheme));
   const partial = Boolean(opts.from || opts.only);
   let resume = Boolean(opts.resume);
@@ -191,7 +221,11 @@ export async function newInteractive(env: Env, opts: PlanRunCliOptions = {}): Pr
     hosts: env.hosts.list(),
     hasProvider: Boolean(env.providers.active()),
     existingPlanNames: env.plans.names(),
-    previousSshPort: (hostId, schemeId) => env.deployments.load(hostId, schemeId)?.security.sshPort,
+    previousInputs: (hostId, schemeId) => env.deployments.load(hostId, schemeId)?.inputs,
+    previousSshPort: (hostId, schemeId) => {
+      const security = env.deployments.load(hostId, schemeId)?.security;
+      return security ? sshPortFor(security, hostId) : undefined;
+    },
   };
   if (!selectableSchemes(ctx).length) throw new Error('没有可用的方案');
   const plan = await runWizard(buildTree(ctx), createWizardIO(env), ctx);
@@ -265,7 +299,17 @@ export function registerPlanCommands(program: Command, getEnv: () => Promise<Env
     .option('--only <step>', '只执行指定步骤（多主机用 角色:步骤）')
     .action(async (name: string, o: PlanRunCliOptions) => {
       const env = await getEnv();
-      await executePlan(env, env.plans.require(name), o, `vps-pilot plan run ${name}`);
+      let pl = env.plans.require(name);
+      const scheme = loadScheme(pl.scheme);
+      pl = completePlanPorts(
+        env.plans,
+        pl,
+        scheme,
+        undefined,
+        undefined,
+        env.deployments.load(refFor(pl, scheme))?.inputs,
+      );
+      await executePlan(env, pl, o, `vps-pilot plan run ${name}`);
     });
 
   plan

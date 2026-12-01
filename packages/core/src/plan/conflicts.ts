@@ -1,6 +1,6 @@
-import { resolveInputs } from '../playbook/inputs.js';
 import type { LoadedScheme } from '../playbook/types.js';
-import type { Plan } from './types.js';
+import { nodePortUses, resolvePlanInputs } from './ports.js';
+import { type Plan, sshPortFor } from './types.js';
 
 export interface Conflict {
   role: string;
@@ -10,15 +10,6 @@ export interface Conflict {
   message: string;
   suggestion?: string;
 }
-
-/** 方案 → 要监听公网端口的（角色，输入名）。未知方案不检查端口。 */
-const SCHEME_PORTS: Record<string, Array<{ role: string; input: string }>> = {
-  'single-3xui': [{ role: 'main', input: 'inboundPort' }],
-  'relay-landing': [
-    { role: 'relay', input: 'relayPort' },
-    { role: 'landing', input: 'landingPort' },
-  ],
-};
 
 /** ss 里的进程名是内核截断的 comm（例如 3x-ui 的 xray 显示为 xray-linux-amd6），所以按前缀匹配 */
 const PROXY_OWNER_RE = /^(xray|x-ui|sing-box)/;
@@ -61,7 +52,7 @@ export function detectConflicts(
   const out: Conflict[] = [];
   let inputs: Record<string, string>;
   try {
-    inputs = resolveInputs(scheme, plan.inputs);
+    inputs = resolvePlanInputs(plan, scheme, plan.inputs);
   } catch {
     inputs = { ...plan.inputs };
   }
@@ -76,11 +67,11 @@ export function detectConflicts(
     // 本工具自己装的：本地记录的已完成部署，或远端的安装标记（不受续跑 / --only 影响）
     const ours = Boolean(opts.deployedByUs?.[role]) || f.inv_3xui_ours === '1';
 
-    // 方案端口
-    for (const { role: r, input } of SCHEME_PORTS[scheme.def.id] ?? []) {
-      if (r !== role) continue;
-      const port = inputs[input];
-      if (!port || !ports.has(port)) continue;
+    // 节点端口（按拓扑与可选配置：Reality / Hysteria2 / 中转 / CDN 回源……）
+    const nodePorts = nodePortUses(plan, scheme, inputs).filter((u) => u.role === role);
+    for (const { port: portNum } of nodePorts) {
+      const port = String(portNum);
+      if (!ports.has(port)) continue;
       const owner = owners.get(port);
       if (ours && isProxyOwner(owner)) continue;
       const who = owner && owner !== '?' ? `（占用者：${owner}）` : '';
@@ -94,7 +85,7 @@ export function detectConflicts(
     }
 
     // 新的 SSH 端口
-    const sshPort = plan.security.sshPort;
+    const sshPort = sshPortFor(plan.security, hostId);
     if (sshPort !== 22 && ports.has(String(sshPort))) {
       const owner = owners.get(String(sshPort));
       // socket 激活时监听者显示为 systemd；之前已改过端口时这正是 sshd 自己
@@ -146,7 +137,9 @@ export function detectConflicts(
         code: 'W_UFW_ACTIVE',
         message:
           'ufw 已开启，本工具不会关闭它；会为节点端口和新的 SSH 端口添加放行规则' +
-          (plan.security.sshPort !== 22 ? '。改 SSH 端口后会删除旧端口（例如 22）的放行规则' : ''),
+          (sshPortFor(plan.security, hostId) !== 22
+            ? '。改 SSH 端口后会删除旧端口（例如 22）的放行规则'
+            : ''),
       });
     }
 

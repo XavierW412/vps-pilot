@@ -1,6 +1,12 @@
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadScheme, PlanSchema, PlanStore } from '@vps-pilot/core';
 import { describe, expect, it } from 'vitest';
+import { stringify } from 'yaml';
 import {
   assertPlanNameFree,
+  completePlanPorts,
   isBlocked,
   needsPreflight,
   planStatusLabel,
@@ -50,5 +56,81 @@ describe('planStatusLabel', () => {
     expect(planStatusLabel({ ...base, completedAt: '2026-01-02T03:04:05Z' })).toContain(
       '已完成（2026-01-02 03:04）',
     );
+  });
+});
+
+describe('completePlanPorts（plan run 自动补端口并写回）', () => {
+  const scheme = loadScheme('single-3xui');
+  const mk = (inputs: Record<string, string> = {}) =>
+    PlanSchema.parse({
+      schemaVersion: 2,
+      name: 'my-plan',
+      topology: 'single',
+      scheme: 'single-3xui',
+      hosts: { main: 'h1' },
+      systemState: { h1: 'fresh' },
+      security: { sshPort: 12345 },
+      inputs,
+    });
+
+  it('缺端口：补齐、写回计划文件、打印一行提示；再次读取已有端口', () => {
+    const store = new PlanStore(mkdtempSync(join(tmpdir(), 'vp-cli-plan-')));
+    const logs: string[] = [];
+    const done = completePlanPorts(store, mk(), scheme, (m) => logs.push(m));
+    expect(done.inputs.inboundPort).toMatch(/^2\d{4}$/);
+    // 没开 cdn：cdnPort 用不到，不分配
+    expect(done.inputs.cdnPort).toBeUndefined();
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain('inboundPort=');
+    const saved = store.require('my-plan');
+    expect(saved.inputs).toEqual(done.inputs);
+    expect(readFileSync(store.path('my-plan'), 'utf8')).toContain('inboundPort');
+  });
+
+  it('用户已填的端口保留；没有缺失时不写文件、不提示', () => {
+    const store = new PlanStore(mkdtempSync(join(tmpdir(), 'vp-cli-plan-')));
+    const logs: string[] = [];
+    const full = mk({ inboundPort: '443' });
+    expect(completePlanPorts(store, full, scheme, (m) => logs.push(m))).toBe(full);
+    expect(logs).toEqual([]);
+    expect(store.names()).toEqual([]);
+  });
+
+  it('已部署过：缺的端口先沿用上次部署的 inputs，不重新随机，并写回', () => {
+    const store = new PlanStore(mkdtempSync(join(tmpdir(), 'vp-cli-plan-')));
+    const logs: string[] = [];
+    const done = completePlanPorts(
+      store,
+      mk(),
+      scheme,
+      (m) => logs.push(m),
+      () => 25000,
+      {
+        inboundPort: '443',
+      },
+    );
+    expect(done.inputs.inboundPort).toBe('443');
+    expect(store.require('my-plan').inputs.inboundPort).toBe('443');
+    expect(logs).toHaveLength(1);
+  });
+
+  it('手写 v1 计划省略 inboundPort：迁移补回旧默认 443，plan run 不会换端口', () => {
+    const store = new PlanStore(mkdtempSync(join(tmpdir(), 'vp-cli-plan-')));
+    store.save(mk({ inboundPort: '1' }));
+    writeFileSync(
+      store.path('my-plan'),
+      stringify({
+        schemaVersion: 1,
+        name: 'my-plan',
+        scheme: 'single-3xui',
+        hosts: { main: 'h1' },
+        systemState: { h1: 'fresh' },
+      }),
+    );
+    const loaded = store.require('my-plan');
+    expect(loaded.inputs.inboundPort).toBe('443');
+    const logs: string[] = [];
+    expect(completePlanPorts(store, loaded, scheme, (m) => logs.push(m))).toBe(loaded);
+    expect(logs).toEqual([]);
   });
 });

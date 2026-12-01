@@ -42,14 +42,28 @@ export const ModuleSchema = z.object({
 });
 export type ModuleDef = z.infer<typeof ModuleSchema>;
 
-export const InputDefSchema = z.object({
-  type: z.enum(['string', 'port', 'hostname', 'enum', 'boolean']),
-  title: z.string(),
-  description: z.string().optional(),
-  default: z.string().optional(),
-  options: z.array(z.string()).optional(),
-  suggestions: z.array(z.string()).optional(),
-});
+export const InputDefSchema = z
+  .object({
+    type: z.enum(['string', 'port', 'hostname', 'enum', 'boolean']),
+    title: z.string(),
+    description: z.string().optional(),
+    default: z.string().optional(),
+    options: z.array(z.string()).optional(),
+    suggestions: z.array(z.string()).optional(),
+    /** port 类型：没有填写时在 [min, max] 内随机分配（allocatePorts） */
+    random: z
+      .object({ min: z.number().int().min(1).max(65535), max: z.number().int().min(1).max(65535) })
+      .refine((r) => r.min <= r.max, { message: 'random.min 不能大于 max' })
+      .optional(),
+    /** port 类型：没有填写时从这些端口里随机选一个 */
+    choices: z.array(z.string().regex(/^\d+$/)).min(1).optional(),
+  })
+  .refine((d) => (d.random === undefined && d.choices === undefined) || d.type === 'port', {
+    message: 'random / choices 只能用于 port 类型的输入',
+  })
+  .refine((d) => d.random === undefined || d.choices === undefined, {
+    message: 'random 与 choices 只能二选一',
+  });
 export type InputDef = z.infer<typeof InputDefSchema>;
 
 /** 多主机方案里，密钥属于哪个角色。 */
@@ -125,6 +139,15 @@ export type PipelineStep = z.infer<typeof PipelineStepSchema>;
 export type PipelineUse = z.infer<typeof PipelineUseSchema>;
 export type Stage = z.infer<typeof StageSchema>;
 
+/** 方案当前的剧本真正实现了哪些可选配置与协议（P3/P4 加剧本时再打开）。 */
+export const CapabilitiesSchema = z
+  .object({
+    features: z.array(z.enum(['cdn', 'relayOwnNode'])).default([]),
+    protocols: z.array(z.enum(['reality', 'hysteria2', 'cdn-xhttp'])).default([]),
+  })
+  .strict();
+export type Capabilities = z.infer<typeof CapabilitiesSchema>;
+
 export const SchemeSchema = z.object({
   id: z.string().regex(kebab),
   version: z.string(),
@@ -135,6 +158,7 @@ export const SchemeSchema = z.object({
     .min(1)
     .refine((h) => !h.includes('local'), { message: 'local 是保留名，不能作为角色名' })
     .refine((h) => new Set(h).size === h.length, { message: '角色名不能重复' }),
+  capabilities: CapabilitiesSchema.prefault({}),
   inputs: z.record(z.string(), InputDefSchema).default({}),
   secrets: z.record(z.string(), SecretDefSchema).default({}),
   pipeline: z

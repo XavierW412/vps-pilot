@@ -1,5 +1,5 @@
 /**
- * 参数模板：${inputs.x}、${facts.x}、${lock.a.b.c}、${host.x}、${hosts.<角色>.x}、${security.x}；
+ * 参数模板：${inputs.x}、${facts.x}、${lock.a.b.c}、${host.x}、${hosts.<角色>.x}、${security.x}、${features.x}；
  * ${facts.<角色>.x} 在第一段是角色名时取该角色的事实，否则整个路径是当前主机的事实键。
  * 解析结果统一是字符串：数组用逗号连接；对象（值为数组）用 "k:v1,v2;k2:..." 表示。
  */
@@ -17,6 +17,8 @@ export interface TemplateContext {
   roleFacts?: Record<string, Record<string, string>>;
   /** 部署计划的安全选项（securityTemplateValues 的结果） */
   security?: Record<string, string>;
+  /** 部署计划的可选配置（featuresTemplateValues 的结果：'true' / 'false'） */
+  features?: Record<string, string>;
 }
 
 function stringify(value: unknown): string {
@@ -68,6 +70,9 @@ export function resolveTemplate(template: string, ctx: TemplateContext): string 
         break;
       case 'security':
         value = ctx.security?.[path];
+        break;
+      case 'features':
+        value = ctx.features?.[path];
         break;
       case 'lock':
         value = lookup(ctx.lock, parts);
