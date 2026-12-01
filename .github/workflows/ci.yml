@@ -20,6 +20,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      - name: smoke (CLI starts under plain Node ESM)
+        run: pnpm smoke
       - run: pnpm lint
       - run: pnpm test
       - name: shellcheck

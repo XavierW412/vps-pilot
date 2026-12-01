@@ -1,8 +1,11 @@
-import { utils } from 'ssh2';
+import ssh2 from 'ssh2';
 import type { SshLike, SshTarget } from '../ssh/client.js';
 import { type HostRecord, hostSecretKeys, sshTargetFor } from '../store/hosts.js';
 import { failed, outcome, type RunContext, sleep } from './context.js';
 import { registerLocalAction } from './runner.js';
+
+// ssh2 是 CommonJS 包，Node 的 ESM 只识别出部分命名导出（没有 utils），所以从默认导出里取
+const { utils } = ssh2;
 
 /**
  * 通用本地动作：用一个全新的 SSH 连接确认没有失联。

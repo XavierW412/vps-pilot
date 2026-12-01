@@ -14,9 +14,10 @@
     "lint": "biome check .",
     "format": "biome check --write .",
     "lint:sh": "node scripts/lint-shell.mjs",
-    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm lint:sh",
+    "check": "pnpm typecheck && pnpm smoke && pnpm lint && pnpm test && pnpm lint:sh",
     "dev": "tsx packages/cli/src/index.ts",
-    "next": "node scripts/next.mjs"
+    "next": "node scripts/next.mjs",
+    "smoke": "node packages/cli/dist/index.js --help"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
