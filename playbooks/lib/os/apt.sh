@@ -83,15 +83,35 @@ fw_allows_tcp() {
   ufw status 2>/dev/null | grep -E "^${1}/tcp[[:space:]]+ALLOW" >/dev/null
 }
 
-# fw_allows_tcp_anywhere <port>：该 TCP 端口是否对任意来源放行（IPv4 行，IPv6 行也接受）。
+# fw__allows_anywhere <port> <tcp|udp>：该端口是否对任意来源放行（IPv4 行，IPv6 行也接受）。
 # 限定来源的规则（例如 443/tcp ALLOW 10.0.0.0/8）不算；该端口在放行规则之前出现过 DENY / REJECT 也不算。
-fw_allows_tcp_anywhere() {
-  ufw status 2>/dev/null | awk -v port="$1" '
-    BEGIN { pre = "^" port "/tcp([[:space:]]|$)" }
+fw__allows_anywhere() {
+  ufw status 2>/dev/null | awk -v port="$1" -v proto="$2" '
+    BEGIN { pre = "^" port "/" proto "([[:space:]]|$)" }
     $0 ~ pre && $0 ~ /(DENY|REJECT)/ && !allowed { blocked = 1 }
-    $0 ~ pre && $0 ~ ("^" port "/tcp([[:space:]]+\\(v6\\))?[[:space:]]+ALLOW( IN)?[[:space:]]+Anywhere") && !blocked { allowed = 1 }
+    $0 ~ pre && $0 ~ ("^" port "/" proto "([[:space:]]+\\(v6\\))?[[:space:]]+ALLOW( IN)?[[:space:]]+Anywhere") && !blocked { allowed = 1 }
     END { exit !(allowed && !blocked) }
   '
+}
+
+# fw_allows_tcp_anywhere <port>：该 TCP 端口是否对任意来源放行。
+fw_allows_tcp_anywhere() {
+  fw__allows_anywhere "$1" tcp
+}
+
+# fw_allow_udp <port>
+fw_allow_udp() {
+  ufw allow "${1}/udp" >/dev/null
+}
+
+# fw_allows_udp_anywhere <port>：该 UDP 端口是否对任意来源放行（规则同 fw_allows_tcp_anywhere）。
+fw_allows_udp_anywhere() {
+  fw__allows_anywhere "$1" udp
+}
+
+# fw_delete_allow_udp <port>：删除放行该 UDP 端口的规则（规则不存在也算成功）。
+fw_delete_allow_udp() {
+  ufw --force delete allow "${1}/udp" >/dev/null 2>&1 || true
 }
 
 # fw_enable：开启防火墙（默认拒绝入站、允许出站）。调用前必须已放行 SSH 端口并安排回滚。

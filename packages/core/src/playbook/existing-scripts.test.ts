@@ -444,3 +444,89 @@ describe.skipIf(!hasBash)('probe/inventory：inv_3xui_ours', () => {
     expect(facts(null)).toContain('::fact::inv_3xui_ours=0');
   });
 });
+
+describe.skipIf(!hasBash)('适配层：UDP 放行函数', () => {
+  const allows = (status: string, port: string): boolean => {
+    const u = ufwEnv(status);
+    const r = run(
+      'lib/os/apt.sh',
+      `if fw_allows_udp_anywhere ${port}; then echo YES; else echo NO; fi`,
+      u.env,
+    );
+    expect(r.status, r.err).toBe(0);
+    return r.out.trim() === 'YES';
+  };
+
+  it('fw_allows_udp_anywhere：只认 udp 规则，规则判定同 TCP（任意来源、DENY 在前不算、端口前缀不混淆）', () => {
+    expect(allows(`${UFW_ACTIVE}443/udp   ALLOW   Anywhere\n`, '443')).toBe(true);
+    expect(allows(`${UFW_ACTIVE}443/udp (v6)   ALLOW   Anywhere (v6)\n`, '443')).toBe(true);
+    // 只放行了 tcp 不算放行 udp（反之亦然）
+    expect(allows(`${UFW_ACTIVE}443/tcp   ALLOW   Anywhere\n`, '443')).toBe(false);
+    expect(allows(`${UFW_ACTIVE}443/udp   ALLOW   10.0.0.0/8\n`, '443')).toBe(false);
+    expect(allows(`${UFW_ACTIVE}1443/udp   ALLOW   Anywhere\n`, '443')).toBe(false);
+    expect(
+      allows(`${UFW_ACTIVE}443/udp   DENY   1.2.3.4\n443/udp   ALLOW   Anywhere\n`, '443'),
+    ).toBe(false);
+    expect(allows(UFW_ACTIVE, '443')).toBe(false);
+  });
+
+  it('fw_allow_udp / fw_delete_allow_udp 调用对应的 ufw 命令', () => {
+    const u = ufwEnv(UFW_ACTIVE);
+    const r = run('lib/os/apt.sh', 'fw_allow_udp 443; fw_delete_allow_udp 443', u.env);
+    expect(r.status, r.err).toBe(0);
+    expect(u.log()).toEqual(['ufw allow 443/udp', 'ufw --force delete allow 443/udp']);
+  });
+});
+
+describe.skipIf(!hasBash)('reset：Hysteria2 的 UDP 规则与证书目录', () => {
+  const script = 'schemes/reset/steps/reset.sh';
+
+  it('reset__firewall 删除 fw-inbound-udp-port 记录的 UDP 规则（与 TCP 记录分开，非法行忽略）', () => {
+    const u = ufwEnv(UFW_ACTIVE);
+    const dir = join(root, `rudp-${caseNo++}`);
+    const base = join(dir, 'baseline');
+    const state = join(dir, 'state');
+    mkdirSync(base, { recursive: true });
+    mkdirSync(state, { recursive: true });
+    writeFileSync(join(state, 'fw-inbound-port'), '443\n');
+    writeFileSync(join(state, 'fw-inbound-udp-port'), '443\nbad\n8443\n');
+    writeStub('systemctl', 'exit 0');
+    const r = run(script, `${APT}; BASELINE_DIR='${base}'; reset__firewall`, {
+      ...u.env,
+      VP_STATE_DIR: state,
+    });
+    expect(r.status, r.err).toBe(0);
+    expect(u.log().slice(0, 3)).toEqual([
+      'ufw --force delete allow 443/tcp',
+      'ufw --force delete allow 443/udp',
+      'ufw --force delete allow 8443/udp',
+    ]);
+  });
+
+  it('没有 UDP 记录时不调用 ufw 删除 UDP 规则', () => {
+    const u = ufwEnv(UFW_ACTIVE);
+    const dir = join(root, `rudp-${caseNo++}`);
+    mkdirSync(join(dir, 'state'), { recursive: true });
+    const r = run(script, `${APT}; reset__fw_inbound_udp`, {
+      ...u.env,
+      VP_STATE_DIR: join(dir, 'state'),
+    });
+    expect(r.status, r.err).toBe(0);
+    expect(u.log()).toEqual([]);
+  });
+
+  it('证书目录存在时算本工具的残留（reset__our_files_present），apply 会删除它', () => {
+    const dir = join(root, `rhy2-${caseNo++}`);
+    const hy2 = join(dir, 'vps-pilot-hy2');
+    mkdirSync(hy2, { recursive: true });
+    const r = run(
+      script,
+      `OUR_FILES=(); RESET_HY2_DIR='${hy2}'; if reset__our_files_present; then echo PRESENT; else echo GONE; fi`,
+    );
+    expect(r.status, r.err).toBe(0);
+    expect(r.out.trim()).toBe('PRESENT');
+    // apply 里删除该目录（reset 的 apply 依赖真实系统，这里只确认脚本里有这一步）
+    const src = readFileSync(join(playbooksDir(), script), 'utf8');
+    expect(src).toContain('rm -rf "$RESET_HY2_DIR"');
+  });
+});

@@ -1,22 +1,23 @@
-# 方案 single-3xui：单机 3x-ui（VLESS + Reality + Vision）
+# 方案 single-3xui：单机 3x-ui（VLESS + Reality + Vision，加 Hysteria2）
 
 一台全新的 Ubuntu 22.04 / 24.04 或 Debian 12 / 13 VPS，部署完成后得到：
 
 - 一个 **VLESS + Reality + Vision** 节点（不需要域名和证书）；
+- 一个 **Hysteria2** 节点（UDP，端口号与 Reality 相同，自签证书 + 指纹钉扎，见下文“Hysteria2 入口”）；
 - **3x-ui 面板**，只监听 VPS 的 127.0.0.1，只能通过 `vps-pilot tunnel <主机>` 建 SSH 隧道访问；
 - 客户端配置：分享链接 + 二维码、Mihomo（Clash Meta）完整配置、sing-box 出站片段。
 
 ## 你需要填写的
 
-| 输入              | 说明                                                             | 默认              |
-| ----------------- | ---------------------------------------------------------------- | ----------------- |
-| `inboundPort`     | 节点端口（Reality TCP；以后 Hysteria2 UDP 同号）。可指定，如 443 | 20000–29999 随机  |
-| `cdnPort`         | CDN 回源端口（开启 CDN 备用入口时用）                            | 2053 等随机       |
-| `realityTarget`   | 伪装目标网站，必须支持 TLS 1.3 + HTTP/2，部署时会从 VPS 上检测   | www.microsoft.com |
-| `fingerprint`     | 客户端 TLS 指纹                                                  | chrome            |
-| `remark`          | 节点名称                                                         | vps-pilot-reality |
-| `timezone`        | 时区；`auto` = 按 VPS 位置自动设置                               | auto              |
-| `allowUntestedOs` | 是否允许未验证过的系统版本                                       | false             |
+| 输入              | 说明                                                           | 默认              |
+| ----------------- | -------------------------------------------------------------- | ----------------- |
+| `inboundPort`     | 节点端口（Reality TCP；Hysteria2 UDP 同号）。可指定，如 443    | 20000–29999 随机  |
+| `cdnPort`         | CDN 回源端口（开启 CDN 备用入口时用）                          | 2053 等随机       |
+| `realityTarget`   | 伪装目标网站，必须支持 TLS 1.3 + HTTP/2，部署时会从 VPS 上检测 | www.microsoft.com |
+| `fingerprint`     | 客户端 TLS 指纹                                                | chrome            |
+| `remark`          | 节点名称                                                       | vps-pilot-reality |
+| `timezone`        | 时区；`auto` = 按 VPS 位置自动设置                             | auto              |
+| `allowUntestedOs` | 是否允许未验证过的系统版本                                     | false             |
 
 ## 安全选项（来自部署计划，不是方案输入）
 
@@ -43,6 +44,7 @@ SSH 与防火墙相关的选项由部署计划的 `security` 提供（模板 `${
 | `clientUuid`                             | VLESS 用户 ID                             |
 | `realityPrivateKey` / `realityPublicKey` | Reality X25519 密钥对（在你本机生成）     |
 | `realityShortId`                         | Reality shortId（8 位十六进制）           |
+| `hy2Password`                            | Hysteria2 认证密码（32 位随机字母数字）   |
 
 同一台主机重新部署时沿用这些值，客户端配置不用改。
 
@@ -63,10 +65,11 @@ SSH 与防火墙相关的选项由部署计划的 `security` 提供（模板 `${
 | 28    | panel-lockdown          | VPS        | 面板只监听 127.0.0.1                                                                                                        |
 | 29    | reality-target          | VPS        | 检测伪装目标                                                                                                                |
 | 30    | add-inbound             | VPS        | 创建入站                                                                                                                    |
-| 31    | xray-hardening          | VPS        | 加固 xray 出站（屏蔽 BT / 邮件端口、仅 IPv4）                                                                               |
-| 32–34 | common/firewall         | VPS + 本机 | `security.firewall` 为真时（[说明](../../common/firewall/README.md)）                                                       |
-| 35    | client-probe            | 本机       | 从你的电脑验证节点                                                                                                          |
-| 36    | export                  | 本机       | 生成客户端配置                                                                                                              |
+| 31    | add-hysteria2           | VPS        | 创建 Hysteria2 入站（UDP，自签证书）                                                                                        |
+| 32    | xray-hardening          | VPS        | 加固 xray 出站（屏蔽 BT / 邮件端口、仅 IPv4）                                                                               |
+| 33–35 | common/firewall         | VPS + 本机 | `security.firewall` 为真时（[说明](../../common/firewall/README.md)）                                                       |
+| 36    | client-probe            | 本机       | 从你的电脑验证节点                                                                                                          |
+| 37    | export                  | 本机       | 生成客户端配置                                                                                                              |
 
 序号按全部模块都启用时计算；未启用的模块整段跳过。
 
@@ -141,6 +144,23 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 嗅探   开启（http / tls / quic / fakedns）
 ```
 
+### add-hysteria2：Hysteria2 入口
+
+用 3x-ui 自带的 `hysteria` 入站（Xray 原生实现，version 2），**不安装 apernet 二进制**。入站 JSON 在本机生成（含 `hy2Password`），base64 传给脚本（`SECRET_HY2_INBOUND_JSON_B64`）。
+
+- **端口**：与 Reality 同一个端口号，走 UDP（single 用 `inboundPort`；relay-landing 的落地机用 `landingPort`、中转自有节点用 `relayOwnPort`，中转机已按 TCP + UDP 转发 `relayPort`）。**云厂商安全组要放行该端口的 UDP**（总览会列出）。
+- **证书钉扎**：自签 ECDSA P-256 证书（10 年），CN / SAN 取 Reality 伪装目标域名，放在 `/etc/x-ui/vps-pilot-hy2/server.{crt,key}`（目录 0700、key 0600）。证书已存在且 CN 与当前伪装目标一致（并与私钥成对、有效期 ≥ 30 天）就复用，指纹不变；否则重新生成并重建入站。客户端用证书 SHA-256 指纹校验（`pinSHA256` / mihomo `fingerprint`），**不使用 `insecure`**；sing-box 配置里内嵌这张证书。
+- **masquerade**：`type: proxy`，反代到 `https://<伪装目标>`，被主动探测时看起来像一个普通的 HTTP/3 网站。ALPN 固定 `h3`。
+- **为什么不开 salamander 混淆**：混淆会让流量不再像 QUIC，反而更显眼，且需要额外的共享密码；默认只靠 QUIC 本身 + masquerade。也不做端口跳跃、不声明带宽（服务端用系统默认的 BBR，不启用 Brutal）。
+- **sniffing** 开启（http / tls / quic），让 xray 的 BT 屏蔽规则对该入站也生效。
+- **check**：证书满足要求且权限正确；已存在 tag 为 `vps-pilot-hy2-<端口>` 的入站，已启用，关键字段（端口、密码、证书路径、masquerade、ALPN）与本地期望一致；xray 在该 UDP 端口监听；ufw 已开启时 UDP 端口已放行。
+- **apply**：端口被面板里的其他入站（同端口的 Reality 入站除外）或其他程序占用 UDP → `E_PORT_IN_USE`；经适配层安装 openssl；复用或生成证书；已有入站且配置一致、证书没变则保留，否则删除重建；`POST /inbounds/add`；ufw 已开启时先把端口记到 `/var/lib/vps-pilot/fw-inbound-udp-port`，再通过适配层放行 UDP（reset 据此撤销）。
+- **verify**：证书与私钥成对、CN 正确、权限正确；入站存在、启用、配置一致；最多等 90 秒直到 xray 在 UDP 端口监听（`ss -Hlunp "sport = :<端口>"`）；ufw 规则存在。
+- **错误码**：`E_PORT_IN_USE`、`E_HY2_CERT`、`E_HY2_CERT_PERM`、`E_HY2_TARGET_MISSING`、`E_HY2_INBOUND_JSON`、`E_XUI_API_TOKEN`、`E_XUI_API`、`E_XUI_ADD_INBOUND`、`E_XUI_INBOUND_MISSING`、`E_XUI_INBOUND_DISABLED`、`E_XUI_INBOUND_MISMATCH`、`E_XRAY_NOT_LISTENING`、`E_FW_RULE_MISSING`
+- **输出的事实**：`hy2_pin_sha256`（冒号分隔大写十六进制）、`hy2_cert_b64`（证书 PEM 的 base64，公开内容）、`hy2_sni`、`hy2_inbound_tag`
+- **client-probe 不探测 UDP**（Node 没有 QUIC 客户端），日志里会写明；以服务端确认监听为准。真正的连通性请用客户端测试。
+- **reset**：删除证书目录与记录的 UDP 放行规则；入站随 3x-ui 卸载消失。
+
 ### xray-hardening：安全出站
 
 出口机的流量会被滥用（BT 下载、发垃圾邮件、扫描内网），这些会给 VPS 带来滥用投诉甚至封机。本步骤通过面板 API 修改 xray 配置模板（不直接改数据库）：
@@ -189,11 +209,15 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 
 写入 `<数据目录>/deployments/<主机>/single-3xui/outputs/`：
 
-| 文件                     | 用途                                                                                           |
-| ------------------------ | ---------------------------------------------------------------------------------------------- |
-| `share-link.txt`         | `vless://…` 分享链接，v2rayN / v2rayNG / Shadowrocket / NekoBox 等可直接导入                   |
-| `mihomo.yaml`            | 完整的 Mihomo 配置：节点 + 手动选择 / 自动测速分组 + 国内直连规则（原版 Clash 不支持 Reality） |
-| `sing-box-outbound.json` | sing-box 出站片段，放进你自己的配置里                                                          |
+| 文件                      | 用途                                                                                           |
+| ------------------------- | ---------------------------------------------------------------------------------------------- |
+| `share-link.txt`          | `vless://…` 分享链接（Reality 主节点），v2rayN / v2rayNG / Shadowrocket / NekoBox 等可直接导入 |
+| `share-links.txt`         | 每行一个节点：Reality 节点在前，`hysteria2://…`（名字带 `-hy2`，带 `pinSHA256`）在后           |
+| `mihomo.yaml`             | 完整的 Mihomo 配置：Reality + Hysteria2 节点 + 手动选择 / 自动测速分组 + 国内直连规则          |
+| `sing-box-outbounds.json` | sing-box 出站片段数组（含 Hysteria2，内嵌服务端证书），放进你自己的配置里                      |
+| `sing-box-outbound.json`  | 只含 Reality 主节点的 sing-box 出站片段                                                        |
+
+找不到出口的 Hysteria2 事实（例如旧部署没有跑过 add-hysteria2）时只导出 Reality 节点并给出警告。
 
 部署完成后 CLI 会显示分享链接和终端二维码，之后可以随时用 `vps-pilot show <主机>` 再看。
 
@@ -211,6 +235,7 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 | 位置                                                                                            | 内容                                                                            |
 | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | `/usr/local/x-ui/`、`/etc/x-ui/`                                                                | 3x-ui 程序和数据库                                                              |
+| `/etc/x-ui/vps-pilot-hy2/`                                                                      | Hysteria2 自签证书和私钥（reset 会删除）                                        |
 | `/var/backups/vps-pilot/baseline/`                                                              | 基线记录（reset 用，不会被 reset 删除）                                         |
 | `/var/lib/vps-pilot/`                                                                           | 标记文件（apt 刷新时间、安装标记）                                              |
 | `/etc/sysctl.d/90-vps-pilot-net.conf`、`90-vps-pilot-swap.conf`                                 | BBR、swappiness                                                                 |
@@ -230,4 +255,4 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 
 ## 被其他方案复用（参数）
 
-`add-inbound`、`xray-hardening`、`client-probe`、`export` 的入站端口优先取 `with.inboundPort`（脚本里是 `WITH_INBOUND_PORT`），没有再退回方案输入 `inboundPort`；本方案显式传 `inboundPort: ${inputs.inboundPort}`。`client-probe` / `export` 另支持 `with.server`、`with.port`、`with.exitRole`（客户端连的地址 / 端口，以及密钥所属角色），供 relay-landing 经中转模式使用。
+`add-inbound`、`add-hysteria2`、`xray-hardening`、`client-probe`、`export` 的入站端口优先取 `with.inboundPort`（脚本里是 `WITH_INBOUND_PORT`），没有再退回方案输入 `inboundPort`；本方案显式传 `inboundPort: ${inputs.inboundPort}`。`client-probe` / `export` 另支持 `with.server`、`with.port`、`with.exitRole`（客户端连的地址 / 端口，以及密钥所属角色），供 relay-landing 经中转模式使用。

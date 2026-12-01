@@ -54,6 +54,7 @@ describe('ensureSchemeSecrets', () => {
     expect(Object.keys(first).sort()).toEqual(
       [
         'clientUuid',
+        'hy2Password',
         'panelBasePath',
         'panelPassword',
         'panelPort',
@@ -66,6 +67,7 @@ describe('ensureSchemeSecrets', () => {
     expect(first.panelPassword).toMatch(/^[A-Za-z0-9]{24}$/);
     expect(Number(first.panelPort)).toBeGreaterThanOrEqual(20000);
     expect(first.realityShortId).toMatch(/^[0-9a-f]{8}$/);
+    expect(first.hy2Password).toMatch(/^[A-Za-z0-9]{32}$/);
     const second = (await ensureSchemeSecrets(vault, scheme, { main: 'h1' })).main;
     expect(second).toEqual(first);
   });

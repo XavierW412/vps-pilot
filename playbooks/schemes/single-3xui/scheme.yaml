@@ -1,16 +1,17 @@
 id: single-3xui
-version: 0.6.0
+version: 0.7.0
 title: 单机 3x-ui（VLESS + Reality + Vision）
 description: |
-  一台全新的 Ubuntu / Debian VPS：基线备份、系统更新与初始化、优化、fail2ban、安装 3x-ui，创建 VLESS + Reality + Vision 入站，
+  一台全新的 Ubuntu / Debian VPS：基线备份、系统更新与初始化、优化、fail2ban、安装 3x-ui，创建 VLESS + Reality + Vision 入站
+  和 Hysteria2 入站（同端口号，UDP），
   面板只监听 127.0.0.1（通过 SSH 隧道访问），最后从本机验证并导出客户端配置。
 hosts: [main]
 
 # 这个方案的剧本目前真正实现了什么；入口、向导选项、总览都按它过滤。
-# 剧本加入 Hysteria2 / CDN 时，把对应项加进来。
+# 剧本加入 CDN 时，把对应项加进来。
 capabilities:
   features: []
-  protocols: [reality]
+  protocols: [reality, hysteria2]
 
 inputs:
   inboundPort:
@@ -58,6 +59,7 @@ secrets:
   clientUuid: { generate: uuid }
   realityPrivateKey: { generate: x25519, pair: realityPublicKey }
   realityShortId: { generate: hex, length: 8 }
+  hy2Password: { generate: token, length: 32 }
 
 pipeline:
   - module: common/probe
@@ -114,6 +116,14 @@ pipeline:
     risk: normal
     timeoutSec: 180
     estimateSec: 10
+    with:
+      inboundPort: ${inputs.inboundPort}
+  - step: add-hysteria2
+    title: 创建 Hysteria2 入站（UDP，自签证书 + 指纹钉扎）
+    script: steps/add-hysteria2.sh
+    risk: normal
+    timeoutSec: 240
+    estimateSec: 12
     with:
       inboundPort: ${inputs.inboundPort}
   - step: xray-hardening

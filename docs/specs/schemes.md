@@ -63,12 +63,12 @@
 ## 4. 方案的能力声明（capabilities）
 
 `scheme.yaml` 的 `capabilities: { features: [...], protocols: [...] }` 声明剧本**目前真正实现**的可选配置和协议（默认空）。
-当前 `single-3xui` 只有 `protocols: [reality]`、`features: []`；`relay-landing`（0.2.0）是 `protocols: [reality]`、`features: [relayOwnNode]`：
+当前 `single-3xui`（0.7.0）是 `protocols: [reality, hysteria2]`、`features: []`；`relay-landing`（0.3.0）是 `protocols: [reality, hysteria2]`、`features: [relayOwnNode]`：
 
-- `entriesFor` / `openPorts` 只生成方案声明的协议（所以现在没有 Hysteria2 / CDN 入口，也不放行 UDP）。
+- `entriesFor` / `openPorts` 只生成方案声明的协议（现在有 Reality 与 Hysteria2 入口，Hysteria2 同端口号走 UDP；还没有 CDN 入口）。
 - 向导里方案没声明的可选配置，“是”选项禁用并提示“下一版提供”；`validatePlan` 拒绝方案没声明的 `features`。
 - 没声明 cdn 时不要求、也不提示 Cloudflare Token。
-- P3 / P4 给剧本加 Hysteria2 / CDN 时，把对应项加进声明。
+- P3 已加入 Hysteria2（3x-ui 自带 hysteria 入站，自签证书 + 指纹钉扎，见 `playbooks/schemes/single-3xui/README.md`）；P4 给剧本加 CDN 时，把对应项加进声明。
 
 ## 5. validatePlan 的规则（节选）
 

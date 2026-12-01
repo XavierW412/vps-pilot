@@ -251,11 +251,14 @@ describe('只要求当前会用到的端口（旧部署缺 cdnPort 也能续跑�
 });
 
 describe('能力声明 capabilities', () => {
-  it('loader 解析：真实方案目前只声明 reality；relay-landing 开了 relayOwnNode；省略时默认空', () => {
-    expect(realSingle.def.capabilities).toEqual({ features: [], protocols: ['reality'] });
+  it('loader 解析：真实方案声明 reality + hysteria2；relay-landing 开了 relayOwnNode；省略时默认空', () => {
+    expect(realSingle.def.capabilities).toEqual({
+      features: [],
+      protocols: ['reality', 'hysteria2'],
+    });
     expect(realRelay.def.capabilities).toEqual({
       features: ['relayOwnNode'],
-      protocols: ['reality'],
+      protocols: ['reality', 'hysteria2'],
     });
     expect(CapabilitiesSchema.parse({})).toEqual({ features: [], protocols: [] });
     expect(CapabilitiesSchema.safeParse({ protocols: ['nope'] }).success).toBe(false);

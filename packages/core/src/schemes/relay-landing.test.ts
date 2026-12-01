@@ -107,10 +107,21 @@ describe('relay-landing 方案：计划与总览', () => {
     expect(relay?.steps.map((s) => s.key)).toContain('single-3xui/add-inbound');
     expect(relay?.steps.map((s) => s.key)).toContain('common/exit-fingerprint/apply');
     expect(landing?.steps.map((s) => s.key)).toContain('relay-landing/landing-allow-relay');
-    expect(ov.entries.map((e) => e.id)).toEqual(['landing-reality-via-relay', 'relay-reality-own']);
-    // 入口：经中转的连中转机 relayPort，自有节点连 relayOwnPort
+    expect(ov.entries.map((e) => e.id)).toEqual([
+      'landing-reality-via-relay',
+      'landing-hysteria2-via-relay',
+      'relay-reality-own',
+      'relay-hysteria2-own',
+    ]);
+    // 入口：经中转的连中转机 relayPort，自有节点连 relayOwnPort（Hysteria2 与 Reality 同端口号，UDP）
     expect(ov.entries[0]).toMatchObject({ connectAddress: '10.0.0.1', port: '24001' });
-    expect(ov.entries[1]).toMatchObject({ connectAddress: '10.0.0.1', port: '26001' });
+    expect(ov.entries[1]).toMatchObject({ connectAddress: '10.0.0.1', port: '24001' });
+    expect(ov.entries[2]).toMatchObject({ connectAddress: '10.0.0.1', port: '26001' });
+    expect(ov.entries[3]).toMatchObject({ connectAddress: '10.0.0.1', port: '26001' });
+    // 放行端口：中转机 UDP = relayPort + relayOwnPort；落地机 UDP = landingPort
+    const udp = (role: string) => ov.openPorts.find((o) => o.role === role)?.udp;
+    expect(udp('relay')).toEqual([24001, 26001]);
+    expect(udp('landing')).toEqual([25001]);
     // 防火墙选项对本方案无效：总览提示
     const fw = buildOverview(
       relayPlan(false, {
@@ -128,7 +139,10 @@ describe('relay-landing 方案：计划与总览', () => {
     const offRelay = off.hosts.find((x) => x.role === 'relay');
     expect(offRelay?.steps.map((s) => s.key)).not.toContain('single-3xui/add-inbound');
     expect(offRelay?.steps.map((s) => s.key)).not.toContain('common/exit-fingerprint/apply');
-    expect(off.entries.map((e) => e.id)).toEqual(['landing-reality-via-relay']);
+    expect(off.entries.map((e) => e.id)).toEqual([
+      'landing-reality-via-relay',
+      'landing-hysteria2-via-relay',
+    ]);
   });
 });
 
@@ -351,5 +365,131 @@ describe('密钥日志脱敏：同名密钥两个角色各一份', () => {
     }
     expect(log).toContain('{{secret:relay.panelPassword}}');
     expect(log).toContain('{{secret:landing.panelPassword}}');
+  });
+});
+
+// Hysteria2：落地机与中转自有节点各有证书事实和密码
+const pinOf = (byte: string) => (byte.repeat(32).toUpperCase().match(/../g) as string[]).join(':');
+const hy2Rule = (byte: string, sni = 'www.microsoft.com') => ({
+  out: [
+    `::fact::hy2_pin_sha256=${pinOf(byte)}`,
+    `::fact::hy2_cert_b64=${Buffer.from(`PEM-${byte}\n`).toString('base64')}`,
+    `::fact::hy2_sni=${sni}`,
+    '::result::ok',
+  ],
+});
+
+describe('relay-landing：Hysteria2', () => {
+  it('落地机 / 中转自有节点各自 add-hysteria2：端口、密码按角色隔离，不进对方脚本', async () => {
+    const h = await setup();
+    h.net.rules['h-landing/single-3xui/add-hysteria2'] = hy2Rule('aa');
+    h.net.rules['h-relay/single-3xui/add-hysteria2'] = hy2Rule('bb');
+    const res = await h.orch.run(relayPlan(true));
+    expect(res.ok, res.message).toBe(true);
+
+    const hy2Json = (stdin: string) => {
+      const b64 = /export SECRET_HY2_INBOUND_JSON_B64=(\S+)/.exec(stdin)?.[1] ?? '';
+      return JSON.parse(Buffer.from(b64.replace(/'/g, ''), 'base64').toString('utf8'));
+    };
+    const landScript = scriptOf(h, 'h-landing', 'single-3xui/add-hysteria2');
+    const relayScript = scriptOf(h, 'h-relay', 'single-3xui/add-hysteria2');
+    expect(landScript).toMatch(/export WITH_INBOUND_PORT=25001\n/);
+    expect(relayScript).toMatch(/export WITH_INBOUND_PORT=26001\n/);
+    expect(hy2Json(landScript)).toMatchObject({ port: 25001, tag: 'vps-pilot-hy2-25001' });
+    expect(hy2Json(relayScript)).toMatchObject({ port: 26001, tag: 'vps-pilot-hy2-26001' });
+
+    const landPw = await secretOf(h, 'h-landing', 'hy2Password');
+    const relayPw = await secretOf(h, 'h-relay', 'hy2Password');
+    expect(landPw).toMatch(/^[A-Za-z0-9]{32}$/);
+    expect(relayPw).not.toBe(landPw);
+    expect(JSON.parse(hy2Json(landScript).settings).clients[0].auth).toBe(landPw);
+    expect(JSON.parse(hy2Json(relayScript).settings).clients[0].auth).toBe(relayPw);
+    // 隔离：落地机密码不进中转机的任何脚本，反之亦然
+    for (const stdin of h.net.scriptsOf('h-relay')) expect(stdin).not.toContain(landPw);
+    for (const stdin of h.net.scriptsOf('h-landing')) expect(stdin).not.toContain(relayPw);
+    // 顺序：中转自有节点的 add-hysteria2 在 relay-forward 之前
+    const ev = h.net.events;
+    expect(ev.indexOf('end h-relay/single-3xui/add-hysteria2')).toBeLessThan(
+      ev.indexOf('start h-relay/relay-landing/relay-forward'),
+    );
+    // 日志不含明文密码
+    const log = readFileSync(res.logFile as string, 'utf8');
+    expect(log).not.toContain(landPw);
+    expect(log).not.toContain(relayPw);
+  });
+
+  it('relayOwnNode 关：中转机没有 add-hysteria2', async () => {
+    const h = await setup();
+    h.net.rules['h-landing/single-3xui/add-hysteria2'] = hy2Rule('aa');
+    const res = await h.orch.run(relayPlan(false));
+    expect(res.ok, res.message).toBe(true);
+    expect(h.net.calls.get('h-relay/single-3xui/add-hysteria2')).toBeUndefined();
+    expect(h.net.calls.get('h-landing/single-3xui/add-hysteria2')).toBe(1);
+  });
+
+  it('导出（经中转）：Hysteria2 地址 = 中转机、端口 = relayPort，指纹 / 密码取落地机', async () => {
+    const h = await setup();
+    h.net.rules['h-landing/single-3xui/add-hysteria2'] = hy2Rule('aa');
+    const res = await h.orch.run(relayPlan(false));
+    expect(res.ok, res.message).toBe(true);
+    const landPw = await secretOf(h, 'h-landing', 'hy2Password');
+    const links = readFileSync(join(res.outputsDir, 'share-links.txt'), 'utf8').trim().split('\n');
+    expect(links).toHaveLength(2);
+    expect(links[0]).toContain('@10.0.0.1:24001?');
+    expect(links[1]).toBe(
+      `hysteria2://${landPw}@10.0.0.1:24001/?sni=www.microsoft.com&insecure=0&pinSHA256=${pinOf('aa')}#vps-pilot-relay-hy2`,
+    );
+    expect(readFileSync(join(res.outputsDir, 'share-link.txt'), 'utf8').trim()).toBe(links[0]);
+    const mihomo = parse(readFileSync(join(res.outputsDir, 'mihomo.yaml'), 'utf8')) as {
+      proxies: Array<{ name: string; server: string; port: number }>;
+    };
+    expect(mihomo.proxies.map((p) => `${p.name}@${p.server}:${p.port}`)).toEqual([
+      'vps-pilot-relay@10.0.0.1:24001',
+      'vps-pilot-relay-hy2@10.0.0.1:24001',
+    ]);
+  });
+
+  it('导出（relay + own）：四个节点，自有节点的 Hysteria2 用中转机的证书和密码、端口 relayOwnPort', async () => {
+    const h = await setup();
+    h.net.rules['h-landing/single-3xui/add-hysteria2'] = hy2Rule('aa');
+    h.net.rules['h-relay/single-3xui/add-hysteria2'] = hy2Rule('bb');
+    const res = await h.orch.run(relayPlan(true));
+    expect(res.ok, res.message).toBe(true);
+    const relayPw = await secretOf(h, 'h-relay', 'hy2Password');
+    const landPw = await secretOf(h, 'h-landing', 'hy2Password');
+
+    const links = readFileSync(join(res.outputsDir, 'share-links.txt'), 'utf8').trim().split('\n');
+    expect(links.map((l) => l.split('://')[0])).toEqual([
+      'vless',
+      'vless',
+      'hysteria2',
+      'hysteria2',
+    ]);
+    expect(links[2]).toContain(`${landPw}@10.0.0.1:24001/`);
+    expect(links[2]).toContain(`pinSHA256=${pinOf('aa')}#vps-pilot-relay-hy2`);
+    expect(links[3]).toContain(`${relayPw}@10.0.0.1:26001/`);
+    expect(links[3]).toContain(`pinSHA256=${pinOf('bb')}#vps-pilot-relay-own-hy2`);
+    const outs = JSON.parse(
+      readFileSync(join(res.outputsDir, 'sing-box-outbounds.json'), 'utf8'),
+    ) as Array<{ type: string; tag: string; server_port: number; tls: { certificate?: string } }>;
+    expect(outs.map((o) => `${o.type}:${o.tag}:${o.server_port}`)).toEqual([
+      'vless:vps-pilot-relay:24001',
+      'vless:vps-pilot-relay-own:26001',
+      'hysteria2:vps-pilot-relay-hy2:24001',
+      'hysteria2:vps-pilot-relay-own-hy2:26001',
+    ]);
+    expect(outs[2]?.tls.certificate).toBe('PEM-aa\n');
+    expect(outs[3]?.tls.certificate).toBe('PEM-bb\n');
+    const mihomo = parse(readFileSync(join(res.outputsDir, 'mihomo.yaml'), 'utf8')) as {
+      proxies: Array<{ name: string; fingerprint?: string }>;
+    };
+    expect(mihomo.proxies.map((p) => p.name)).toEqual([
+      'vps-pilot-relay',
+      'vps-pilot-relay-own',
+      'vps-pilot-relay-hy2',
+      'vps-pilot-relay-own-hy2',
+    ]);
+    expect(mihomo.proxies[2]?.fingerprint).toBe('aa'.repeat(32));
+    expect(mihomo.proxies[3]?.fingerprint).toBe('bb'.repeat(32));
   });
 });

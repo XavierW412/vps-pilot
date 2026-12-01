@@ -129,8 +129,12 @@ export function mihomoProxy(n: RealityNode): Record<string, unknown> {
 }
 
 /** 完整的 Mihomo 配置：一个节点 + 基础分流规则（国内直连，其余走代理）。 */
-export function mihomoConfig(nodes: RealityNode[]): string {
-  const names = nodes.map((n) => n.name);
+export function mihomoConfig(
+  nodes: RealityNode[],
+  /** 其他协议的 proxies 条目（例如 Hysteria2），排在 Reality 节点之后 */
+  extraProxies: Array<Record<string, unknown> & { name: string }> = [],
+): string {
+  const names = [...nodes.map((n) => n.name), ...extraProxies.map((x) => x.name)];
   const config = {
     'mixed-port': 7890,
     'allow-lan': false,
@@ -148,7 +152,7 @@ export function mihomoConfig(nodes: RealityNode[]): string {
       nameserver: ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
       'proxy-server-nameserver': ['https://dns.alidns.com/dns-query'],
     },
-    proxies: nodes.map(mihomoProxy),
+    proxies: [...nodes.map(mihomoProxy), ...extraProxies],
     'proxy-groups': [
       { name: 'PROXY', type: 'select', proxies: [...names, 'DIRECT'] },
       {
