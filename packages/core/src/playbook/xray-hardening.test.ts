@@ -438,12 +438,13 @@ prev=""
 for a in "$@"; do
   if [[ "$prev" == "-H" && "$a" == @* ]]; then
     f="\${a#@}"
-    [[ "$(stat -c %a "$f")" == "600" ]] && echo "HDR_MODE_OK" >>"$STUB_LOG"
-    grep -q "Bearer " "$f" && echo "HDR_HAS_BEARER" >>"$STUB_LOG"
+    if [[ -n "$(find "$f" -perm 600)" ]]; then echo "HDR_MODE_OK" >>"$STUB_LOG"; fi
+    if grep "Bearer " "$f" >/dev/null; then echo "HDR_HAS_BEARER" >>"$STUB_LOG"; fi
     echo "$f" >>"$STUB_LOG.hdrfiles"
   fi
   if [[ "$prev" == "--data-urlencode" && "$a" == xraySetting@* ]]; then
-    cp "\${a#xraySetting@}" "$STUB_LOG.put.$(date +%s%N)"
+    n=$(ls "$STUB_LOG".put.* 2>/dev/null | wc -l)
+    cp "\${a#xraySetting@}" "$STUB_LOG.put.$((n + 1))"
   fi
   if [[ "$prev" == "--data-urlencode" && "$a" == outboundTestUrl=* ]]; then echo "FORM_TESTURL \${a#outboundTestUrl=}" >>"$STUB_LOG"; fi
   prev="$a"
@@ -456,7 +457,18 @@ esac
 `,
     );
     chmodSync(stub, 0o755);
-    // 假的 xray：参数里带 FAIL 标记的配置预检失败
+    // 假的 systemctl：记录参数；STUB_SYSTEMCTL_FAIL 非空时失败
+    const sc = join(dir, 'bin', 'systemctl');
+    writeFileSync(
+      sc,
+      `#!/bin/bash
+echo "SYSTEMCTL $*" >>"$STUB_LOG"
+if [[ -n "\${STUB_SYSTEMCTL_FAIL:-}" ]]; then exit 1; fi
+exit 0
+`,
+    );
+    chmodSync(sc, 0o755);
+    // 假的 xray：STUB_XRAY_FAIL 非空时预检失败；记录是否收到 -format json 和 .json 文件
     const xbin = join(dir, 'xbin');
     mkdirSync(xbin, { recursive: true });
     const arch = { x86_64: 'amd64', aarch64: 'arm64' }[
@@ -467,6 +479,7 @@ esac
       x,
       `#!/bin/bash
 echo "XRAY $*" >>"$STUB_LOG"
+case "\${@: -1}" in *.json) echo "XRAY_JSON_EXT" >>"$STUB_LOG" ;; esac
 if [[ -n "\${STUB_XRAY_FAIL:-}" ]]; then echo "bad config: boom"; exit 1; fi
 exit 0
 `,
@@ -493,6 +506,7 @@ exit 0
     listening?: boolean;
     tpl?: unknown;
     preOrig?: string;
+    systemctlFail?: boolean;
   }) {
     const dir = join(root, `apply-${caseNo++}`);
     mkdirSync(dir, { recursive: true });
@@ -521,6 +535,7 @@ exit 0
       STUB_UPDATE_RESP: opts.update ?? '{"success":true}',
       STUB_RESTART_RESP: opts.restart ?? '{"success":true}',
       VP_STATE_DIR: join(dir, 'state'),
+      ...(opts.systemctlFail ? { STUB_SYSTEMCTL_FAIL: '1' } : {}),
       ...(opts.xrayFail ? { STUB_XRAY_FAIL: '1' } : {}),
       FACT_LOCAL_IPV4: '10.0.0.5',
       IN_INBOUND_PORT: '24443',
@@ -544,15 +559,20 @@ exit 0
     expect(r.out).toContain('APPLY_DONE');
     const lines = r.log.split('\n');
     const idx = (k: string) => lines.findIndex((l) => l.startsWith(k));
-    expect(idx('XRAY run -test -c')).toBeGreaterThanOrEqual(0);
+    expect(idx('XRAY run -test -format json -c')).toBeGreaterThanOrEqual(0);
     expect(idx('PUT')).toBeGreaterThan(idx('XRAY'));
     expect(idx('RESTART')).toBeGreaterThan(idx('PUT'));
+    expect(r.log).toContain('XRAY_JSON_EXT');
     expect(r.log).toContain('FORM_TESTURL https://example.test/204');
     expect(r.log).toContain('--data-urlencode xraySetting@');
     // 备份的是原模板，权限 0600
     const orig = join(r.dir, 'state', 'xray-template.orig.json');
     expect(JSON.parse(readFileSync(orig, 'utf8'))).toEqual(defaultTemplate);
     expect(statSync(orig).mode & 0o777).toBe(0o600);
+    // prev：本次运行前的模板，0600
+    const prev = join(r.dir, 'state', 'xray-template.prev.json');
+    expect(JSON.parse(readFileSync(prev, 'utf8'))).toEqual(defaultTemplate);
+    expect(statSync(prev).mode & 0o777).toBe(0o600);
   });
 
   it('备份已存在时不覆盖', () => {
@@ -590,9 +610,42 @@ exit 0
     expect(r.log).not.toContain('RESTART');
   });
 
-  it('重启失败：报 E_XUI_API', () => {
+  it('面板 API 重启失败：退回 systemctl restart x-ui，成功则继续', () => {
     const r = runApply({ restart: '{"success":false,"msg":"nope"}', live: patched() });
-    expect(errorOf(r.out)).toBe('E_XUI_API');
+    expect(r.status, r.out + r.err).toBe(0);
+    expect(r.log).toContain('SYSTEMCTL restart x-ui');
+    expect(r.log.split('\n').filter((l) => l === 'PUT')).toHaveLength(1);
+  });
+
+  it('API 和 systemctl 重启都失败：回滚到 prev 模板并报错', () => {
+    const r = runApply({
+      restart: '{"success":false,"msg":"nope"}',
+      systemctlFail: true,
+      live: patched(),
+    });
+    expect(r.status).not.toBe(0);
+    expect(errorOf(r.out)).toBe('E_XRAY_HARDENING_ROLLED_BACK');
+    expect(r.log.split('\n').filter((l) => l === 'PUT')).toHaveLength(2);
+    const puts = readdirSync(r.dir)
+      .filter((f) => f.startsWith('log.txt.put.'))
+      .sort();
+    expect(JSON.parse(readFileSync(join(r.dir, puts[1] as string), 'utf8'))).toEqual(
+      defaultTemplate,
+    );
+  });
+
+  it('已有 orig 且本次模板不同：回滚写回的是本次运行前的模板，不是 orig', () => {
+    const r = runApply({ live: defaultTemplate, preOrig: '{"first":true}', tpl: bareTemplate });
+    expect(errorOf(r.out)).toBe('E_XRAY_HARDENING_ROLLED_BACK');
+    const puts = readdirSync(r.dir)
+      .filter((f) => f.startsWith('log.txt.put.'))
+      .sort();
+    expect(puts).toHaveLength(2);
+    expect(JSON.parse(readFileSync(join(r.dir, puts[1] as string), 'utf8'))).toEqual(bareTemplate);
+    // orig 保持最初状态
+    expect(readFileSync(join(r.dir, 'state', 'xray-template.orig.json'), 'utf8')).toBe(
+      '{"first":true}',
+    );
   });
 
   it('config.json 没有生效：写回原模板并重启，报 E_XRAY_HARDENING_ROLLED_BACK', () => {

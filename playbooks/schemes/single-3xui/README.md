@@ -163,10 +163,10 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 - **apply**：
   1. 没有本机 IPv4（`local_ipv4` 与 `public_ipv4` 都空）→ `E_NO_LOCAL_IPV4`（本工具暂不支持纯 IPv6 出口）；
   2. 读模板 → jq 打补丁；模板里没有 tag 为 `direct` 的 freedom 出站时不擅自添加，直接失败；
-  3. 原模板首次保存到 `/var/lib/vps-pilot/xray-template.orig.json`（0600，已存在不覆盖）；
-  4. 预检：用 3x-ui 自带的 `/usr/local/x-ui/bin/xray-linux-<当前架构>` 执行 `run -test -c <新模板>`，失败 → `E_XRAY_TEMPLATE` 且**不写回**（找不到二进制时警告并跳过预检）；
-  5. 写回，`success` 不为 true → `E_XUI_API`；显式重启 xray，失败 → `E_XUI_API`；
-  6. 等待 `config.json` 生效、xray 在节点端口监听（最长 90 / 60 秒）；任一项不满足 → 写回原模板并重启，报 `E_XRAY_HARDENING_ROLLED_BACK`。
+  3. 备份：本次读到的模板保存为 `/var/lib/vps-pilot/xray-template.prev.json`（0600，每次覆盖，回滚写它）；`xray-template.orig.json` 只在第一次保存（0600，已存在不覆盖），作为最初状态的参考；
+  4. 预检：用 3x-ui 自带的 `/usr/local/x-ui/bin/xray-linux-<当前架构>` 执行 `run -test -format json -c <新模板>`（临时文件带 `.json` 扩展名，并显式指定格式），失败 → `E_XRAY_TEMPLATE` 且**不写回**（找不到二进制时警告并跳过预检）；
+  5. 写回，`success` 不为 true → `E_XUI_API`；显式重启 xray（面板 API 失败时退回 `systemctl restart x-ui`，仍失败则回滚）；
+  6. 等待 `config.json` 生效、xray 在节点端口监听（最长 90 / 60 秒）；任一项不满足（含重启失败）→ 写回 prev 模板并重启，报 `E_XRAY_HARDENING_ROLLED_BACK`。
 - **verify**：重新读取模板确认各项存在；`config.json` 已更新；xray 仍在节点端口监听。
 - **错误码**：`E_XUI_API_TOKEN`、`E_XUI_API`、`E_NO_LOCAL_IPV4`、`E_XRAY_TEMPLATE`（模板读不出来、结构不符合预期或预检失败）、`E_XRAY_HARDENING_ROLLED_BACK`（加固没有生效，已回滚到原模板）、`E_XRAY_HARDENING_MISSING`（verify 发现缺项，消息里列出缺什么）、`E_XRAY_NOT_LISTENING`
 - **输出的事实**：`xray_hardened`、`xray_send_through`

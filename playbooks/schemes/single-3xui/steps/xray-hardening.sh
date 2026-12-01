@@ -9,8 +9,8 @@
 #   - blocked（blackhole）出站存在
 # 读：POST <api>/xray/（obj 是 JSON 字符串，要解析两次）；写：POST <api>/xray/update（表单字段 xraySetting），
 # 写回后显式 POST <api>/server/restartXrayService（update 是否自动重启没有证实，重启本身幂等）。
-# 安全网：原模板首次保存到 ${VP_STATE_DIR}/xray-template.orig.json；写回前用 3x-ui 自带的 xray 预检；
-# 写回并重启后 xray 不监听节点端口、或 config.json 没有生效，就写回原模板并重启，然后报 E_XRAY_HARDENING_ROLLED_BACK。
+# 安全网：本次运行前的模板保存到 ${VP_STATE_DIR}/xray-template.prev.json（每次覆盖，回滚写它），最初的模板保存到 xray-template.orig.json（只存一次）；写回前用 3x-ui 自带的 xray 预检；
+# 写回并重启后 xray 不监听节点端口、config.json 没有生效、或重启失败（API 与 systemctl 都失败），就写回 prev 模板并重启，然后报 E_XRAY_HARDENING_ROLLED_BACK。
 # 面板 Token 不进命令行参数：请求头写入 0600 临时文件，用 curl -H @文件 读取，用完删除。
 # 步骤脚本是逐个拼接执行的，不能 source 其他文件，所以 token / API 的最小实现在这里保留一份（add-inbound.sh 里还有一份）。
 # 输入：IN_INBOUND_PORT、SECRET_PANEL_PORT、SECRET_PANEL_BASE_PATH；事实 FACT_LOCAL_IPV4、FACT_PUBLIC_IPV4
@@ -19,7 +19,9 @@ XUI_BIN=/usr/local/x-ui/x-ui
 XH_BIN_DIR=/usr/local/x-ui/bin
 XH_CONFIG=/usr/local/x-ui/bin/config.json
 XH_SMTP_PORTS="25,465,587"
+# 最初的模板（只在第一次保存，仅作“最初状态”参考）；prev 是本次运行前读到的模板（每次覆盖），回滚写它
 XH_ORIG_FILE="${VP_STATE_DIR}/xray-template.orig.json"
+XH_PREV_FILE="${VP_STATE_DIR}/xray-template.prev.json"
 
 # 补丁：输入完整的 xray 模板（JSON），输出补丁后的模板。--arg st <sendThrough 或空> --arg ports
 # shellcheck disable=SC2016  # $ 是 jq 变量，不是 shell 变量
@@ -158,12 +160,16 @@ xh__put() {
   [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" == "true" ]]
 }
 
-# 重启 xray（幂等）。失败时消息在 XH_PUT_MSG
+# 重启 xray（幂等）：先调面板 API；失败就退回 systemctl restart x-ui。都失败返回 1，消息在 XH_PUT_MSG
 xh__restart() {
   local resp
   resp="$(xh__post /server/restartXrayService </dev/null || true)"
   XH_PUT_MSG="$(jq -r '.msg // empty' <<<"$resp" 2>/dev/null || true)"
-  [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" == "true" ]]
+  if [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" == "true" ]]; then
+    return 0
+  fi
+  vp_warn "面板 API 重启 xray 失败（${XH_PUT_MSG:-无响应}），改用 systemctl restart x-ui"
+  systemctl restart x-ui </dev/null
 }
 
 # 输出模板的缺失项（每行一个）
@@ -230,20 +236,20 @@ xh__all_ok() {
 # 写回原模板并重启 xray，然后以 E_XRAY_HARDENING_ROLLED_BACK 失败。参数：原因
 xh__rollback() {
   local why="$1"
-  vp_warn "加固没有生效（${why}），写回原 xray 模板并重启"
-  if [[ ! -s "$XH_ORIG_FILE" ]]; then
-    vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；找不到原模板备份 ${XH_ORIG_FILE}，无法自动回滚，请在面板「Xray 设置」里手动检查"
+  vp_warn "加固没有生效（${why}），写回本次运行前的 xray 模板并重启"
+  if [[ ! -s "$XH_PREV_FILE" ]]; then
+    vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；找不到回滚用的模板备份 ${XH_PREV_FILE}，无法自动回滚，请在面板「Xray 设置」里手动检查"
   fi
-  if ! xh__put "$XH_ORIG_FILE"; then
-    vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；写回原模板失败（${XH_PUT_MSG:-无响应}）。恢复方法见 AGENT.md：用 ${XH_ORIG_FILE} 恢复面板里的 xray 模板"
+  if ! xh__put "$XH_PREV_FILE"; then
+    vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；写回原模板失败（${XH_PUT_MSG:-无响应}）。恢复方法见 AGENT.md：用 ${XH_PREV_FILE} 恢复面板里的 xray 模板"
   fi
   if ! xh__restart; then
     vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；原模板已写回但重启 xray 失败（${XH_PUT_MSG:-无响应}），查看：journalctl -u x-ui -n 100"
   fi
   if vp_wait_until 60 3 xh__xray_listening; then
-    vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；已写回原 xray 模板并重启，xray 已恢复监听 ${IN_INBOUND_PORT}。原模板备份：${XH_ORIG_FILE}"
+    vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；已写回本次运行前的 xray 模板并重启，xray 已恢复监听 ${IN_INBOUND_PORT}。备份：${XH_PREV_FILE}"
   fi
-  vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；已写回原 xray 模板，但 xray 仍没有在 ${IN_INBOUND_PORT} 监听，查看：journalctl -u x-ui -n 100；恢复方法见 AGENT.md"
+  vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；已写回原模板，但 xray 仍没有在 ${IN_INBOUND_PORT} 监听，查看：journalctl -u x-ui -n 100；恢复方法见 AGENT.md"
 }
 
 step_check() {
@@ -267,6 +273,9 @@ step_apply() {
   local tpl new rc=0
   tpl="$(mktemp)"
   new="$(mktemp)"
+  # xray 的 -format auto 按扩展名判断格式，临时文件要带 .json（mktemp --suffix 不是所有系统都有，所以改名）
+  mv "$new" "${new}.json"
+  new="${new}.json"
   chmod 600 "$tpl" "$new"
   xh__fetch "$tpl" || rc=$?
   if ((rc == 1)); then
@@ -282,17 +291,19 @@ step_apply() {
     vp_fail E_XRAY_TEMPLATE "无法给 xray 模板打补丁（模板结构不符合预期，例如没有 tag 为 direct 的 freedom 出站）"
   fi
 
-  # 备份原模板（只在第一次保存，已存在不覆盖，避免把已加固的模板当成“原模板”）
+  # 备份：orig 只在第一次保存（最初状态，已存在不覆盖）；prev 每次覆盖，是本次运行前的模板，回滚写它
+  mkdir -p "$VP_STATE_DIR"
   if [[ ! -s "$XH_ORIG_FILE" ]]; then
-    mkdir -p "$VP_STATE_DIR"
     (umask 077 && cp "$tpl" "$XH_ORIG_FILE")
     chmod 600 "$XH_ORIG_FILE"
   fi
+  (umask 077 && cp "$tpl" "$XH_PREV_FILE")
+  chmod 600 "$XH_PREV_FILE"
 
   # 预检：用 3x-ui 自带的 xray 校验新模板，失败就不写回
   local bin out
   if bin="$(xh__xray_bin)"; then
-    if ! out="$(XRAY_LOCATION_ASSET="$XH_BIN_DIR" "$bin" run -test -c "$new" </dev/null 2>&1)"; then
+    if ! out="$(XRAY_LOCATION_ASSET="$XH_BIN_DIR" "$bin" run -test -format json -c "$new" </dev/null 2>&1)"; then
       rm -f "$tpl" "${tpl}.raw" "$new"
       vp_fail E_XRAY_TEMPLATE "xray 预检没有通过，没有写回模板：$(printf '%s' "$out" | tail -n 5)"
     fi
@@ -310,7 +321,7 @@ step_apply() {
 
   # update 接口是否自动重启 xray 没有证实，显式重启一次（幂等）
   if ! xh__restart; then
-    vp_fail E_XUI_API "模板已写回，但重启 xray 失败：${XH_PUT_MSG:-无响应}。原模板备份：${XH_ORIG_FILE}"
+    xh__rollback "重启 xray 失败（面板 API 和 systemctl 都失败）"
   fi
 
   # 等 config.json 重新生成、xray 重新监听；任何一项不满足就回滚到原模板
