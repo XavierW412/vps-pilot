@@ -41,11 +41,16 @@ inb__ours() {
   inb__api GET /inbounds/list | jq -c --arg tag "$INB_TAG" '.obj[]? | select(.tag == $tag)'
 }
 
-# 端口被其他入站占用（不是我们的）
+# 端口被其他入站占用（不是我们的）。只有占用 TCP 的入站才算冲突：纯 UDP 的入站
+# （hysteria、wireguard、amneziawg、tuic，以及传输层为 kcp / quic 的入站，与 3x-ui port_conflict.go 的判定一致）
+# 可以和 TCP 入站共用端口号，例如同端口的 Hysteria2 入站（add-hysteria2 创建）。
 inb__port_taken_by_other() {
   inb__api GET /inbounds/list |
-    jq -e --argjson port "$INB_PORT" --arg tag "$INB_TAG" \
-      '[.obj[]? | select(.port == $port and .tag != $tag)] | length > 0' >/dev/null
+    jq -e --argjson port "$INB_PORT" --arg tag "$INB_TAG" '
+      def udp_only:
+        (.protocol | IN("hysteria", "wireguard", "amneziawg", "tuic")) or
+        (((.streamSettings // "{}") | (try fromjson catch {}) | .network // "") | IN("kcp", "quic"));
+      [.obj[]? | select(.port == $port and .tag != $tag and (udp_only | not))] | length > 0' >/dev/null
 }
 
 inb__xray_listening() {
@@ -91,7 +96,7 @@ step_apply() {
 
   # 之前创建过但状态不对（断点续跑），删掉重建，保证与本地密钥库一致
   local ours id
-  ours="$(inb__ours)"
+  ours="$(inb__ours)" || vp_fail E_XUI_API "面板 API 无法访问"
   if [[ -n "$ours" ]]; then
     id="$(jq -r '.id' <<<"$ours")"
     vp_log "删除旧的入站 #${id} 后重建"

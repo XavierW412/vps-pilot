@@ -190,10 +190,11 @@ step_apply() {
 
   # 之前创建过：配置一致且证书没变就保留（断点续跑），否则删掉重建，保证与本地密钥库、证书一致
   local ours id
-  ours="$(hy2__ours)"
+  ours="$(hy2__ours)" || vp_fail E_XUI_API "面板 API 无法访问"
   if [[ -n "$ours" ]]; then
-    if ((HY2_CERT_NEW == 0)) && [[ "$(jq -r '.enable' <<<"$ours")" == "true" ]] && hy2__inbound_matches "$ours"; then
-      vp_log "Hysteria2 入站已存在且配置一致，保留"
+    if ((HY2_CERT_NEW == 0)) && [[ "$(jq -r '.enable' <<<"$ours")" == "true" ]] &&
+      hy2__inbound_matches "$ours" && hy2__xray_listening; then
+      vp_log "Hysteria2 入站已存在、配置一致且 xray 正在监听，保留"
       hy2__fw_open
       return 0
     fi

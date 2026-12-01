@@ -1,5 +1,5 @@
 id: common/firewall
-version: 1.0.3
+version: 1.1.0
 title: 防火墙
 description: |
   开启 ufw，只放行 SSH 端口和指定端口。开启前先安排定时回滚（防失联），
@@ -8,6 +8,9 @@ params:
   openTcpPorts:
     description: 需要放行的 TCP 端口，逗号分隔（SSH 端口自动放行，不用写）
     required: true
+  openUdpPorts:
+    description: 需要放行的 UDP 端口，逗号分隔（例如 Hysteria2）；可以不填
+    default: ""
   rollbackSec:
     description: 回滚等待时间（秒）
     default: "300"

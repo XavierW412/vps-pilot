@@ -96,7 +96,10 @@ path="\${url#*/panel/api}"
 f="$STUB_DIR/inbounds.json"
 [ -f "$f" ] || echo '[]' >"$f"
 case "$method $path" in
-  "GET /inbounds/list") jq -c '{success: true, obj: .}' "$f" ;;
+  "GET /inbounds/list")
+    n=$(cat "$STUB_DIR/list.count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$STUB_DIR/list.count"
+    if [ "$n" = "$STUB_LIST_FAIL_AT" ]; then exit 22; fi
+    jq -c '{success: true, obj: .}' "$f" ;;
   "POST /inbounds/add")
     if [ -n "$STUB_ADD_FAIL" ]; then echo '{"success":false,"msg":"boom"}'; exit 0; fi
     echo "add" >>"$STUB_DIR/api.log"
@@ -380,6 +383,27 @@ describe.skipIf(!hasTools)('add-hysteria2：check 与续跑', () => {
     const r = c.run(APPLY_VERIFY);
     expect(r.status, `${r.out}\n${r.err}`).toBe(0);
     expect(c.count('openssl.log', /^openssl ecparam/)).toBe(1);
+  });
+});
+
+describe.skipIf(!hasTools)('add-hysteria2：续跑的其他情形', () => {
+  it('入站配置一致但 xray 没在 UDP 监听 -> 删除重建（与 add-inbound 一致）', () => {
+    const c = makeCase({ listening: true });
+    expect(c.run(APPLY_VERIFY).status).toBe(0);
+    c.setListening(false);
+    expect(c.run('step_check').status).toBe(1);
+    const r = c.run('step_apply');
+    expect(r.status, `${r.out}\n${r.err}`).toBe(0);
+    expect(c.lines('api.log')).toEqual(['add', 'del 1', 'add']);
+    expect(c.count('openssl.log', /^openssl ecparam/)).toBe(1);
+  });
+
+  it('读入站列表时 curl 失败（apply 里第 3 次调用）-> E_XUI_API', () => {
+    const c = makeCase({ listening: true });
+    const r = c.run('step_apply', { STUB_LIST_FAIL_AT: '3' });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('::error::E_XUI_API::');
+    expect(c.inbounds()).toEqual([]);
   });
 });
 

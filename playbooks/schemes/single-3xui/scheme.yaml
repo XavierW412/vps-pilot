@@ -138,6 +138,7 @@ pipeline:
     when: ${security.firewall}
     with:
       openTcpPorts: ${inputs.inboundPort}
+      openUdpPorts: ${inputs.inboundPort}
   - step: client-probe
     title: 从本机验证连通性
     local: client-probe
