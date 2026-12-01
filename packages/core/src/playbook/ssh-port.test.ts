@@ -1,5 +1,12 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -65,7 +72,8 @@ esac`,
     // sshd -T：每个端口一行 port，再带一个无关选项
     writeStub(
       'sshd',
-      `echo 'passwordauthentication no'
+      `if [ "$1" = -t ] && [ -n "\${STUB_SSHD_T_FAIL:-}" ]; then exit 1; fi
+echo 'passwordauthentication no'
 for p in $STUB_SSHD_PORTS; do echo "port $p"; done
 echo 'listenaddress 0.0.0.0:22'`,
     );
@@ -306,14 +314,115 @@ step_apply`,
     it('其他配置里还有 Port 行：恢复配置并报 E_SSH_PORT_OTHER_CONFIG', () => {
       const r = apply(
         { STUB_LISTENING: '22 3333' },
-        `os_ssh_other_port_lines() { echo '/etc/ssh/sshd_config:12:Port 22'; }`,
+        `os_ssh_other_port_lines() { echo '/etc/ssh/sshd_config.d/50-x.conf:12:Port 22'; }`,
       );
       expect(r.status).toBe(1);
       expect(r.out).toContain('APPLY 22 3333');
       expect(r.out).toContain('REVERTED');
       expect(r.out).toMatch(
-        /::error::E_SSH_PORT_OTHER_CONFIG::.*\/etc\/ssh\/sshd_config:12:Port 22/,
+        /::error::E_SSH_PORT_OTHER_CONFIG::.*\/etc\/ssh\/sshd_config.d\/50-x.conf:12:Port 22/,
       );
+    });
+
+    describe('主配置里的 Port 行（厂商镜像）', () => {
+      const original = '# header\nInclude /etc/ssh/sshd_config.d/*.conf\nPort 22\nUsePAM yes\n';
+      const mainCase = (extra: string, env: Record<string, string> = {}, content = original) => {
+        const main = join(root, `main-${caseNo++}`);
+        writeFileSync(main, content);
+        const r = apply(
+          {
+            STUB_LISTENING: '22 3333',
+            STUB_SSHD_PORTS: '22 3333',
+            OS_SSH_MAIN_CONFIG: main,
+            ...env,
+          },
+          `os_ssh_old_ports() { echo 22; }
+${extra.replaceAll('MAIN', main)}`,
+        );
+        return { ...r, main, backup: join(r.state, 'sshd_config.before-port') };
+      };
+      const mainLines = `os_ssh_other_port_lines() { if grep -E '^[[:space:]]*Port ' "MAIN" >/dev/null; then echo "MAIN:3:Port 22"; fi; }`;
+
+      it('只在主配置、端口在 OLD 里：注释并备份，不报错', () => {
+        const r = mainCase(mainLines);
+        expect(r.status).toBe(0);
+        expect(r.out).toContain('APPLY 22 3333');
+        expect(r.out).not.toContain('::error::');
+        expect(readFileSync(r.main, 'utf8')).toBe(
+          original.replace('Port 22', '# vps-pilot: Port 22'),
+        );
+        expect(readFileSync(r.backup, 'utf8')).toBe(original);
+      });
+
+      it('Port 行在 drop-in 里：仍报 E_SSH_PORT_OTHER_CONFIG，主配置不动', () => {
+        const r = mainCase(
+          `os_ssh_other_port_lines() { echo '/etc/ssh/sshd_config.d/50-x.conf:1:Port 22'; }`,
+        );
+        expect(r.out).toContain('::error::E_SSH_PORT_OTHER_CONFIG::');
+        expect(readFileSync(r.main, 'utf8')).toBe(original);
+        expect(existsSync(r.backup)).toBe(false);
+      });
+
+      it('主配置和 drop-in 都有：不动主配置', () => {
+        const r = mainCase(
+          `os_ssh_other_port_lines() { echo "MAIN:3:Port 22"; echo '/etc/ssh/sshd_config.d/50-x.conf:1:Port 22'; }`,
+        );
+        expect(r.out).toContain('E_SSH_PORT_OTHER_CONFIG');
+        expect(readFileSync(r.main, 'utf8')).toBe(original);
+      });
+
+      it('主配置的端口不在 OLD 里：仍报 E_SSH_PORT_OTHER_CONFIG', () => {
+        const r = mainCase(
+          `os_ssh_other_port_lines() { echo "MAIN:3:Port 4444"; }`,
+          {},
+          original.replace('Port 22', 'Port 4444'),
+        );
+        expect(r.out).toContain('::error::E_SSH_PORT_OTHER_CONFIG::');
+        expect(readFileSync(r.main, 'utf8')).toContain('\nPort 4444\n');
+        expect(existsSync(r.backup)).toBe(false);
+      });
+
+      it('重跑幂等：备份不被覆盖，注释不重复', () => {
+        const r1 = mainCase(mainLines);
+        expect(r1.status).toBe(0);
+        const commented = readFileSync(r1.main, 'utf8');
+        // 第二次：主配置已无未注释的 Port 行；备份已存在，内容保持原样
+        const again = apply(
+          { STUB_LISTENING: '22 3333', STUB_SSHD_PORTS: '22 3333', OS_SSH_MAIN_CONFIG: r1.main },
+          `os_ssh_old_ports() { echo 22; }
+${mainLines.replaceAll('MAIN', r1.main)}
+mkdir -p "$VP_STATE_DIR"; printf 'ORIGINAL' > "$VP_STATE_DIR/sshd_config.before-port"
+os_ssh_main_port_fix 22; os_ssh_main_port_fix 22`,
+        );
+        expect(again.status).toBe(0);
+        expect(readFileSync(r1.main, 'utf8')).toBe(commented);
+        expect(commented.match(/# vps-pilot: /g)).toHaveLength(1);
+        expect(readFileSync(join(again.state, 'sshd_config.before-port'), 'utf8')).toBe('ORIGINAL');
+      });
+
+      it('已有备份时再次注释不覆盖备份', () => {
+        const r = mainCase(
+          `mkdir -p "$VP_STATE_DIR"; printf 'ORIGINAL' > "$VP_STATE_DIR/sshd_config.before-port"
+${mainLines}`,
+        );
+        expect(r.status).toBe(0);
+        expect(readFileSync(r.backup, 'utf8')).toBe('ORIGINAL');
+      });
+
+      it('sshd -t 失败：主配置从备份还原并报 E_SSHD_CONFIG', () => {
+        const r = mainCase(mainLines, { STUB_SSHD_T_FAIL: '1' });
+        expect(r.status).toBe(1);
+        expect(r.out).toContain('::error::E_SSHD_CONFIG::');
+        expect(r.out).not.toContain('APPLY');
+        expect(readFileSync(r.main, 'utf8')).toBe(original);
+      });
+
+      it('应用失败：主配置从备份还原', () => {
+        const r = mainCase(`${mainLines}\nos_ssh_apply_ports() { return 1; }`);
+        expect(r.status).toBe(1);
+        expect(r.out).toContain('::error::E_SSHD_CONFIG::');
+        expect(readFileSync(r.main, 'utf8')).toBe(original);
+      });
     });
 
     it('实际监听多出我们没写的端口：同样恢复并报错', () => {

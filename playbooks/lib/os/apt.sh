@@ -131,6 +131,7 @@ fw_delete_allow_tcp() {
 OS_SSH_PORT_CONF=/etc/ssh/sshd_config.d/00-vps-pilot-port.conf
 OS_SSH_SOCKET_DROPIN_DIR=/etc/systemd/system/ssh.socket.d
 OS_SSH_SOCKET_DROPIN="${OS_SSH_SOCKET_DROPIN_DIR}/vps-pilot-port.conf"
+OS_SSH_MAIN_CONFIG="${OS_SSH_MAIN_CONFIG:-/etc/ssh/sshd_config}"
 
 # os_ssh_unit：sshd 的 systemd 服务名（Debian 系是 ssh）。
 os_ssh_unit() {
@@ -297,7 +298,7 @@ os_ssh_other_port_lines() {
   if [[ "$(os_ssh_listen_mode)" == socket-dropin ]]; then
     return 0
   fi
-  for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do
+  for f in "$OS_SSH_MAIN_CONFIG" /etc/ssh/sshd_config.d/*.conf; do
     if [[ ! -f "$f" || "$f" == "$OS_SSH_PORT_CONF" ]]; then
       continue
     fi
@@ -306,6 +307,76 @@ os_ssh_other_port_lines() {
       printf '%s\n' "$out" | sed "s|^|${f}:|"
     fi
   done
+}
+
+# 主配置文件被注释掉的 Port 行带这个标记（reset 保留，见 common/ssh-port/README）。
+OS_SSH_COMMENT_MARK='# vps-pilot: '
+# 本次是否改写过主配置（调用方读取）
+export OS_SSH_MAIN_CHANGED=0
+
+os_ssh_main_backup() {
+  printf '%s/sshd_config.before-port' "${VP_STATE_DIR}"
+}
+
+# os_ssh_main_port_fix <OLD 端口...>：厂商镜像常在主配置里留一行未注释的 Port 22。
+# 若“其他配置里的 Port 行”只在主配置里、且端口都在 OLD 里，就把它们注释掉
+# （加 "# vps-pilot: " 前缀），改动前备份到状态目录（已有备份不覆盖，重跑幂等）。
+# 之后监听集合由 00-vps-pilot-port.conf（OLD ∪ {新}）决定。
+# 返回：0 没有需要处理的行，或已处理（处理时置 OS_SSH_MAIN_CHANGED=1）；
+#       1 不满足条件（Port 行在别的文件，或端口不在 OLD 里），没有改动；
+#       2 注释后 sshd -t 失败，已从备份还原。
+os_ssh_main_port_fix() {
+  local lines line file rest val p found backup tmp
+  lines="$(os_ssh_other_port_lines)"
+  if [[ -z "$lines" ]]; then
+    return 0
+  fi
+  while IFS= read -r line; do
+    if [[ -z "$line" ]]; then
+      continue
+    fi
+    file="${line%%:*}"
+    rest="${line#*:}"
+    rest="${rest#*:}"
+    if [[ "$file" != "$OS_SSH_MAIN_CONFIG" ]]; then
+      return 1
+    fi
+    read -r _ val _ <<<"$rest"
+    found=0
+    for p in "$@"; do
+      if [[ "$p" == "$val" ]]; then
+        found=1
+      fi
+    done
+    if ((found == 0)); then
+      return 1
+    fi
+  done <<<"$lines"
+  backup="$(os_ssh_main_backup)"
+  mkdir -p "${VP_STATE_DIR}"
+  if [[ ! -f "$backup" ]]; then
+    cp -p "$OS_SSH_MAIN_CONFIG" "$backup"
+  fi
+  tmp="${VP_STATE_DIR}/sshd_config.new"
+  sed -E "s/^[[:space:]]*([Pp][Oo][Rr][Tt][[:space:]].*)$/${OS_SSH_COMMENT_MARK}\\1/" "$OS_SSH_MAIN_CONFIG" >"$tmp"
+  cat "$tmp" >"$OS_SSH_MAIN_CONFIG"
+  rm -f "$tmp"
+  OS_SSH_MAIN_CHANGED=1
+  if ! sshd -t </dev/null; then
+    os_ssh_restore_main_config
+    return 2
+  fi
+  return 0
+}
+
+# os_ssh_restore_main_config：把主配置从备份还原（没有备份就什么都不做）。
+os_ssh_restore_main_config() {
+  local backup
+  backup="$(os_ssh_main_backup)"
+  if [[ -f "$backup" ]]; then
+    cat "$backup" >"$OS_SSH_MAIN_CONFIG"
+  fi
+  OS_SSH_MAIN_CHANGED=0
 }
 
 # os_ssh_ports_script <模式> <端口...>：输出一段 sh 脚本，把 sshd 监听端口设为给定列表并生效。
@@ -402,4 +473,21 @@ os_ssh_apply_ports() {
     return 1
   fi
   return 0
+}
+
+# os_f2b_set_sshd_ports <jail 文件> <端口,逗号分隔> <注释行>：修改 fail2ban sshd jail 保护的端口。
+# 只 reload 不会重建已有的 iptables 规则（2026-12-01 lisa 实测：配置改成 2222，规则仍是 22）。
+# 所以先按旧配置 stop sshd jail（删除旧端口的规则），写入新配置后再 reload（按新端口重建）。
+os_f2b_set_sshd_ports() {
+  local file="$1" ports="$2" comment="$3" active=0
+  if systemctl is-active --quiet fail2ban; then
+    active=1
+    fail2ban-client stop sshd >/dev/null 2>&1 || true
+  fi
+  mkdir -p "$(dirname "$file")"
+  printf '%s\n' "$comment" '[sshd]' "port = ${ports}" >"$file"
+  chmod 644 "$file"
+  if ((active == 1)); then
+    fail2ban-client reload >/dev/null 2>&1 || vp_warn "fail2ban 重载失败，端口规则可能还没有生效"
+  fi
 }

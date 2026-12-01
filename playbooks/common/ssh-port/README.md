@@ -41,6 +41,11 @@ OLD 的取法：配置值（service / socket-generator 读 `sshd -T` 的 `port` 
 socket 模式下 `reload ssh` 对监听器**无效**，所以回滚脚本也按模式处理。这些命令都在 `lib/os/apt.sh` 的 `os_ssh_*` 里。
 文件名 `00-` 开头，和 sshd-harden 的 `01-vps-pilot.conf` 互不冲突（多个 `Port` 会累加）。
 
+## 真机现象（2026-12-01，lisa，全新 Ubuntu 22.04 厂商镜像，ssh.service 模式）
+
+`/etc/ssh/sshd_config` 第 14 行有未注释的 `Port 22`（`Include /etc/ssh/sshd_config.d/*.conf` 在第 12 行）。0.2.1 的 add-port 检测到后报 `E_SSH_PORT_OTHER_CONFIG` 并恢复配置停下。
+这在厂商镜像里很常见，0.2.2 起对“只在主配置、端口在 OLD 里”的情况自动注释（见 add-port 第 3.5 条）。**需要真机验证**。
+
 ## 步骤
 
 ### add-port
@@ -52,10 +57,14 @@ socket 模式下 `reload ssh` 对监听器**无效**，所以回滚脚本也按�
      算不出当前端口，或 `currentPort` 不在 OLD 里（sshd 配置与实际连接不一致）→ `E_SSH_PORT_OLD_UNKNOWN`；被其他进程占用 → `E_PORT_IN_USE`；
   2. 算出 OLD 并保存到 `/var/lib/vps-pilot/ssh-old-ports`（第一行 `new=<新端口>`；重跑且当前实际端口仍在 OLD ∪ {新} 内时沿用，不会在关闭旧端口后把 OLD 变成 {新}）；
   3. ufw 开启时、新端口还没有对任意来源放行就 `ufw allow <新>/tcp`；
+     3.5. **主配置里的 Port 行自动处理**：若其他配置里未注释的 `Port` 行**只**出现在 `/etc/ssh/sshd_config`，且端口都在 OLD 里，
+     就把这些行改写成 `# vps-pilot: Port 22`（行首加标记），改动前把原文件备份为 `/var/lib/vps-pilot/sshd_config.before-port`（已存在不覆盖，重跑幂等）；
+     注释后先 `sshd -t`，失败则从备份还原并报 `E_SSHD_CONFIG`。之后监听集合由我们的 `00-vps-pilot-port.conf`（OLD ∪ {新}）决定，OLD 端口仍在其中，所以 add-port 不会断开当前连接。
+     Port 行出现在别的 drop-in、或端口不在 OLD 里时不处理，仍走第 5 条报 `E_SSH_PORT_OTHER_CONFIG`；
   4. 按模式写 OLD ∪ {新} 的配置、`sshd -t` 校验、生效；校验或生效失败会恢复原配置（`E_SSHD_CONFIG`）；
   5. 检查其他配置里的 Port：生效后用 `sshd -T`（socket-dropin 模式用 ssh.socket 的 Listen）得到实际端口，若多出我们没写的端口，
      或 `/etc/ssh/sshd_config`、`sshd_config.d/*.conf`（本工具的文件除外）里还有值不是新端口的未注释 `Port` 行，
-     就恢复到 add-port 之前的配置并报 `E_SSH_PORT_OTHER_CONFIG`（消息里列出端口和文件:行号）。否则关闭旧端口之后它们仍会开着；
+     就恢复到 add-port 之前的配置（含从备份还原被注释的主配置）并报 `E_SSH_PORT_OTHER_CONFIG`（消息里列出端口和文件:行号）。否则关闭旧端口之后它们仍会开着；
   6. fail2ban 已安装时写 `/etc/fail2ban/jail.d/vps-pilot-sshd-port.local`（`[sshd]` `port = <OLD...>,<新>`）并 reload。
 - **verify**：配置里的端口（OLD ∪ {新}）在 `ss -ltn` 里都在监听（最多等 20 秒）。
 - **输出的事实**：`ssh_listen_mode`、`ssh_new_port`、`ssh_old_ports`（逗号分隔）
@@ -93,13 +102,14 @@ socket 模式下 `reload ssh` 对监听器**无效**，所以回滚脚本也按�
 
 ## 写入了哪些文件
 
-| 文件                                                                                                 | 内容                                                 |
-| ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| `/etc/ssh/sshd_config.d/00-vps-pilot-port.conf`                                                      | `Port` 列表（service / socket-generator 模式）       |
-| `/etc/systemd/system/ssh.socket.d/vps-pilot-port.conf`                                               | `ListenStream` 列表（socket-dropin 模式）            |
-| `/etc/fail2ban/jail.d/vps-pilot-sshd-port.local`                                                     | `[sshd]` 的 `port`（fail2ban 已安装时）              |
-| ufw 规则                                                                                             | 放行新端口、删除旧端口的放行（ufw 开启时）           |
-| `/var/lib/vps-pilot/ssh-old-ports`、`ssh-port-rollback.sh`、`ssh-ports-apply.sh`、`ssh-port-backup/` | 旧端口集合 OLD、回滚脚本、应用脚本、应用前的配置备份 |
+| 文件                                                                                                 | 内容                                                                                                     |
+| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `/etc/ssh/sshd_config.d/00-vps-pilot-port.conf`                                                      | `Port` 列表（service / socket-generator 模式）                                                           |
+| `/etc/systemd/system/ssh.socket.d/vps-pilot-port.conf`                                               | `ListenStream` 列表（socket-dropin 模式）                                                                |
+| `/etc/ssh/sshd_config`（仅厂商镜像主配置里有 `Port` 行时）                                           | 这些 `Port` 行被注释为 `# vps-pilot: Port 22`；原文件备份在 `/var/lib/vps-pilot/sshd_config.before-port` |
+| `/etc/fail2ban/jail.d/vps-pilot-sshd-port.local`                                                     | `[sshd]` 的 `port`（fail2ban 已安装时）                                                                  |
+| ufw 规则                                                                                             | 放行新端口、删除旧端口的放行（ufw 开启时）                                                               |
+| `/var/lib/vps-pilot/ssh-old-ports`、`ssh-port-rollback.sh`、`ssh-ports-apply.sh`、`ssh-port-backup/` | 旧端口集合 OLD、回滚脚本、应用脚本、应用前的配置备份                                                     |
 
 ## 撤销
 
@@ -110,5 +120,12 @@ socket 模式 `systemctl daemon-reload && systemctl restart ssh.socket`；再把
 ## 已知限制
 
 - 只支持 sshd 监听全部地址的机器；自定义 `ListenAddress` 会套用到所有 `Port`，直接报 `E_SSH_LISTEN_ADDRESS`。
-- 其他配置文件里的 `Port` 行不会被自动改写，只会报 `E_SSH_PORT_OTHER_CONFIG` 让你处理。
+- 只有主配置 `/etc/ssh/sshd_config` 里、端口都在 OLD 里的 `Port` 行会被自动注释；`sshd_config.d/*.conf` 里的 `Port` 行或不在 OLD 里的端口不会被改写，只会报 `E_SSH_PORT_OTHER_CONFIG` 让你处理。
+- 主配置里被注释的 `Port` 行带 `# vps-pilot:` 标记，**reset 保留**（reset 保留改过的端口 `00-vps-pilot-port.conf`，若还原 Port 行会重新多出 22）。想手动恢复：把标记去掉，或用 `sshd_config.before-port` 覆盖回去。
+- 回滚（drop-old-port 的自动回滚）只恢复 OLD ∪ {新} 的 `00-vps-pilot-port.conf`，主配置保持注释状态，因为 OLD 已在我们的配置里，监听集合不变。
 - 命令的“已有连接是否保留”（service 模式的 `reload`、socket 模式的 `restart ssh.socket`）基于文档推断，需要真机验证。
+
+### fail2ban 端口（2026-12-01 lisa 实测）
+
+只改 jail 配置再 `fail2ban-client reload` 不会重建已有的 iptables 规则：配置已是 2222，`f2b-sshd` 规则仍挂在 22 上。
+现在通过适配层 `os_f2b_set_sshd_ports`：先 `fail2ban-client stop sshd`（按旧端口删除规则），写入新配置后再 reload（按新端口重建）；回滚脚本同理。
