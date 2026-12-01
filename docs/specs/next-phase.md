@@ -78,7 +78,7 @@ for stage in pipeline:            # stage 之间顺序执行
 - 每个角色一个 `HostRunContext`（自己的 SSH 连接、事实、日志前缀），共享同一个 `RunRecorder`（日志行带 `[角色]`）。
 - 事实存储改为 `state.facts[role][key]`；脚本里本主机事实仍是 `FACT_*`，其他角色的通过 `with:` 模板传入。
 - 并行中一台失败：另一台**跑完当前 stage 再停**（不打断正在执行的步骤），整体结果为失败，状态可续跑。
-- 状态文件按计划保存：`deployments/<计划名>/state.json`（兼容旧的按主机 + 方案路径）。
+- 状态文件（D48）：单角色计划沿用 `deployments/<主机>/<方案>/state.json`；多角色计划用 `deployments/_plans/<计划名>/state.json`（主机 id 不能叫 `_plans`）。
 - UI：`stepStart/stepEnd` 增加 `role` 参数；CLI 用分组显示两台机器各自的进度。
 
 ### A4. 无人值守（减少确认）

@@ -1,0 +1,178 @@
+import { copyFileSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { loadScheme } from '../playbook/loader.js';
+import type { HostRecord } from '../store/hosts.js';
+import { PlanStore } from './store.js';
+import { type Plan, PlanSchema, RECOMMENDED_SECURITY, securityTemplateValues } from './types.js';
+import { validatePlan } from './validate.js';
+
+const scheme = loadScheme('single-3xui');
+
+function plan(over: Partial<Plan> = {}): Plan {
+  return PlanSchema.parse({
+    schemaVersion: 1,
+    name: 'my-plan',
+    scheme: 'single-3xui',
+    hosts: { main: 'h1' },
+    systemState: { h1: 'fresh' },
+    ...over,
+  });
+}
+
+const known = new Set(['h1', 'h2']);
+const hosts = { get: (id: string) => (known.has(id) ? ({ id } as HostRecord) : undefined) };
+
+describe('PlanSchema', () => {
+  it('省略 security / options 时得到推荐值', () => {
+    const p = plan();
+    expect(p.security).toEqual(RECOMMENDED_SECURITY);
+    expect(p.options).toEqual({ agent: true, agentConfirm: true });
+    expect(p.inputs).toEqual({});
+  });
+
+  it('security 部分字段时其余取默认值', () => {
+    expect(plan({ security: { sshPort: 2222 } as Plan['security'] }).security.sshPort).toBe(2222);
+    expect(
+      PlanSchema.parse({
+        schemaVersion: 1,
+        name: 'a',
+        scheme: 's',
+        hosts: {},
+        security: { sshPort: 2200 },
+      }).security,
+    ).toEqual({ ...RECOMMENDED_SECURITY, sshPort: 2200 });
+  });
+
+  it('拒绝未知字段和非法 name', () => {
+    expect(() => PlanSchema.parse({ ...plan(), extra: 1 })).toThrow();
+    expect(() => PlanSchema.parse({ ...plan(), name: 'Bad Name' })).toThrow();
+  });
+
+  it('securityTemplateValues', () => {
+    expect(securityTemplateValues(RECOMMENDED_SECURITY)).toEqual({
+      sshKeyLogin: 'true',
+      disablePassword: 'true',
+      sshPort: '22',
+      fail2ban: 'true',
+      firewall: 'false',
+      sshPortChanged: 'false',
+    });
+    expect(securityTemplateValues({ ...RECOMMENDED_SECURITY, sshPort: 2222 }).sshPortChanged).toBe(
+      'true',
+    );
+  });
+});
+
+describe('PlanStore', () => {
+  const mk = () => new PlanStore(mkdtempSync(join(tmpdir(), 'vp-plan-')));
+
+  it('往返、权限 0600、list 排序、remove', () => {
+    const store = mk();
+    expect(store.load('b-plan')).toBeNull();
+    expect(() => store.require('b-plan')).toThrow(/找不到/);
+    store.save(plan({ name: 'b-plan' }));
+    store.save(plan({ name: 'a-plan', inputs: { inboundPort: '8443' } }));
+    expect(store.require('a-plan').inputs).toEqual({ inboundPort: '8443' });
+    expect(store.load('b-plan')).toEqual(plan({ name: 'b-plan' }));
+    expect(store.list().map((p) => p.name)).toEqual(['a-plan', 'b-plan']);
+    if (process.platform !== 'win32') {
+      expect(statSync(store.path('a-plan')).mode & 0o777).toBe(0o600);
+    }
+    store.remove('a-plan');
+    store.remove('a-plan');
+    expect(store.list().map((p) => p.name)).toEqual(['b-plan']);
+  });
+
+  it('文件名与 name 不一致', () => {
+    const store = mk();
+    store.save(plan({ name: 'one' }));
+    copyFileSync(store.path('one'), store.path('two'));
+    expect(() => store.load('two')).toThrow(/不一致/);
+    expect(store.list().map((p) => p.name)).toEqual(['one']);
+  });
+
+  it('list 跳过损坏文件；save 拒绝非法计划', () => {
+    const store = mk();
+    store.save(plan());
+    writeFileSync(store.path('broken'), 'not: [valid');
+    expect(store.list().map((p) => p.name)).toEqual(['my-plan']);
+    expect(() => store.save({ ...plan(), schemeVersion: 2 } as unknown as Plan)).toThrow();
+    expect(() => store.path('../evil')).toThrow();
+  });
+});
+
+describe('validatePlan', () => {
+  it('合法计划无错误', () => {
+    expect(validatePlan(plan(), scheme, hosts)).toEqual([]);
+  });
+
+  it('方案不一致', () => {
+    expect(validatePlan(plan({ scheme: 'other' }), scheme, hosts).join()).toMatch(/不一致/);
+  });
+
+  it('角色缺失与多余', () => {
+    const e = validatePlan(plan({ hosts: { relay: 'h1' } }), scheme, hosts).join();
+    expect(e).toMatch(/缺少角色的主机：main/);
+    expect(e).toMatch(/没有这个角色：relay/);
+  });
+
+  it('主机不存在、一机两角', () => {
+    expect(
+      validatePlan(
+        plan({ hosts: { main: 'zz' }, systemState: { zz: 'fresh' } }),
+        scheme,
+        hosts,
+      ).join(),
+    ).toMatch(/找不到主机：zz/);
+    const two = validatePlan(plan({ hosts: { main: 'h1', other: 'h1' } }), scheme, hosts).join();
+    expect(two).toMatch(/不能同时担任两个角色/);
+  });
+
+  it('systemState 覆盖', () => {
+    expect(validatePlan(plan({ systemState: {} }), scheme, hosts).join()).toMatch(
+      /缺少主机的系统状态.*h1/,
+    );
+    expect(
+      validatePlan(plan({ systemState: { h1: 'fresh', h2: 'existing' } }), scheme, hosts).join(),
+    ).toMatch(/计划之外的主机：h2/);
+  });
+
+  it('安全选项依赖', () => {
+    const sec = (o: Partial<Plan['security']>): Plan['security'] => ({
+      ...RECOMMENDED_SECURITY,
+      ...o,
+    });
+    expect(
+      validatePlan(plan({ security: sec({ sshKeyLogin: false }) }), scheme, hosts).join(),
+    ).toMatch(/禁用密码登录/);
+    expect(
+      validatePlan(
+        plan({ security: sec({ sshKeyLogin: false, disablePassword: false }) }),
+        scheme,
+        hosts,
+      ),
+    ).toEqual([]);
+    expect(
+      validatePlan(
+        plan({ security: sec({ sshKeyLogin: false, disablePassword: false, sshPort: 2222 }) }),
+        scheme,
+        hosts,
+      ).join(),
+    ).toMatch(/修改 SSH 端口/);
+    expect(validatePlan(plan({ security: sec({ sshPort: 2222 }) }), scheme, hosts)).toEqual([]);
+  });
+
+  it('未声明的输入键报错', () => {
+    expect(validatePlan(plan({ inputs: { nope: '1' } }), scheme, hosts).join()).toMatch(
+      /方案没有这个输入：nope/,
+    );
+  });
+
+  it('inputs 非法时报错', () => {
+    expect(validatePlan(plan({ inputs: { inboundPort: '99999' } }), scheme, hosts).join()).toMatch(
+      /合法端口/,
+    );
+  });
+});

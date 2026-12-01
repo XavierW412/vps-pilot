@@ -4,7 +4,7 @@
 updatedAt: 2026-11-30
 milestone: M1 # 当前里程碑（M1…M6，见 docs/roadmap.md）
 milestoneTitle: 地基：部署计划 + 多主机并行引擎 + SSH 安全 + 链式向导
-phase: 未开始 # 未开始 / 规划中 / 开发中 / 审查中 / 真机验证 / 已完成
+phase: 开发中 # 未开始 / 规划中 / 开发中 / 审查中 / 真机验证 / 已完成
 
 done: # 当前里程碑里已完成的
   - 前置讨论与设计（docs/specs/next-phase.md、perfection-checklist.md）

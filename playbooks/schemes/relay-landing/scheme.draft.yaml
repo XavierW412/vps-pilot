@@ -1,6 +1,6 @@
 # 草案：需要编排器支持多主机（阶段 A）后，改名为 scheme.yaml 才会被加载。
-# 新语法：顶层 hosts 声明角色；pipeline 每项用 on: 指定在哪个角色上执行；
-# stage 相同的项在不同主机上并行执行，stage 之间按顺序；
+# 新语法：顶层 hosts 声明角色；pipeline 由 stage 组成，每个 stage 用 on: 指定角色；
+# 同一 stage 在不同主机上并行执行，stage 之间按顺序；
 # 模板可以引用其他角色：${hosts.landing.address}、${facts.landing.public_ipv4}。
 # 设计说明见 docs/specs/next-phase.md。
 id: relay-landing
@@ -112,11 +112,13 @@ pipeline:
     on: local
     steps:
       - step: client-probe
+        title: 从本机经中转机验证连通性
         local: client-probe
         with:
           server: ${hosts.relay.address}
           port: ${inputs.relayPort}
       - step: export
+        title: 导出客户端配置（地址为中转机）
         local: export-reality
         with:
           server: ${hosts.relay.address}
