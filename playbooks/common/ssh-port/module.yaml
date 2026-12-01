@@ -1,5 +1,5 @@
 id: common/ssh-port
-version: 0.2.0
+version: 0.2.1
 title: 修改 SSH 端口（新旧并存 → 测通 → 关旧端口）
 description: |
   可选项，默认不启用（见 docs/design.md D24）。流程：先让 sshd 同时监听当前端口（OLD，不一定是 22）和新端口，

@@ -1,5 +1,5 @@
 id: reset
-version: 0.3.0
+version: 0.3.1
 title: 还原（撤销本工具的改动）
 description: |
   按基线记录撤销本工具做过的改动：卸载 3x-ui、删除写入的配置、关闭创建的 swap、恢复时区、

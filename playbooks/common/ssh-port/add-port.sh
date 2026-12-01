@@ -118,7 +118,7 @@ step_check() {
   for p in "${PORTS[@]}"; do
     vp_port_listening "$p" || return 1
   done
-  if fw_is_active && ! fw_allows_tcp "$NEW_PORT"; then
+  if fw_is_active && ! fw_allows_tcp_anywhere "$NEW_PORT"; then
     return 1
   fi
   if f2b__installed && ! f2b__jail_ok; then
@@ -199,7 +199,7 @@ step_verify() {
         vp_fail E_SSH_PORT_NOT_LISTENING "sshd 没有在端口 ${p} 上监听：$(ss -Hltn | awk '{print $4}' | tr '\n' ' ')"
       fi
     done
-    if fw_is_active && ! fw_allows_tcp "$NEW_PORT"; then
+    if fw_is_active && ! fw_allows_tcp_anywhere "$NEW_PORT"; then
       vp_fail E_FW_RULE_MISSING "防火墙没有放行新端口 ${NEW_PORT}/tcp"
     fi
   fi

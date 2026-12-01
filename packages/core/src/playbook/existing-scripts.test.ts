@@ -146,3 +146,301 @@ describe.skipIf(!hasBash)('reset：reset__xui_ours', () => {
     expect(ours({ inv3xui: '0', marker: true, present: false })).toBe(1);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 第二轮复审补充的测试：安装标记、fw_allows_tcp_anywhere、reset 防火墙、inb__fw_open、inv_3xui_ours
+// ---------------------------------------------------------------------------
+
+/** 假 ufw：status 输出取自 $UFW_STATUS_FILE；其余调用写进 $UFW_LOG。 */
+function writeFakeUfw() {
+  writeStub(
+    'ufw',
+    [
+      'if [ "$1" = status ]; then cat "$UFW_STATUS_FILE"; exit 0; fi',
+      'echo "ufw $*" >> "$UFW_LOG"',
+    ].join('\n'),
+  );
+}
+
+/** 准备假 ufw 的环境变量与文件，返回 env 和读日志函数。 */
+function ufwEnv(status: string) {
+  writeFakeUfw();
+  const dir = join(root, `ufw-${caseNo++}`);
+  mkdirSync(dir, { recursive: true });
+  const statusFile = join(dir, 'status');
+  const log = join(dir, 'log');
+  writeFileSync(statusFile, status);
+  writeFileSync(log, '');
+  return {
+    env: { UFW_STATUS_FILE: statusFile, UFW_LOG: log },
+    log: () => readFileSync(log, 'utf8').split('\n').filter(Boolean),
+  };
+}
+
+const APT = `source '${join(playbooksDir(), 'lib', 'os', 'apt.sh')}'`;
+const UFW_ACTIVE = 'Status: active\n\nTo   Action   From\n--   ------   ----\n';
+
+describe.skipIf(!hasBash)('install-3xui：安装标记', () => {
+  const script = 'schemes/single-3xui/steps/install-3xui.sh';
+
+  it('没有标记时 check 返回 1（即使二进制、版本、服务都满足）', () => {
+    writeStub('systemctl', 'exit 0');
+    const dir = join(root, `xui-${caseNo++}`);
+    mkdirSync(dir, { recursive: true });
+    const bin = join(dir, 'x-ui');
+    writeFileSync(bin, '#!/bin/sh\necho v3.12.0\n');
+    chmodSync(bin, 0o755);
+    const r = run(script, `XUI_BIN='${bin}'; if step_check; then echo SAT; else echo NOT; fi`, {
+      WITH_VERSION: 'v3.12.0',
+    });
+    expect(r.status, r.err).toBe(0);
+    expect(r.out.trim()).toBe('NOT');
+  });
+
+  it('标记为 pending 时 check 不算满足；时间戳标记才算', () => {
+    writeStub('systemctl', 'exit 0');
+    const dir = join(root, `xui-${caseNo++}`);
+    mkdirSync(join(dir, 'state'), { recursive: true });
+    const bin = join(dir, 'x-ui');
+    writeFileSync(bin, '#!/bin/sh\necho v3.12.0\n');
+    chmodSync(bin, 0o755);
+    const check = (content: string) => {
+      writeFileSync(join(dir, 'state', 'xui-installed'), content);
+      return run(script, `XUI_BIN='${bin}'; if step_check; then echo SAT; else echo NOT; fi`, {
+        WITH_VERSION: 'v3.12.0',
+        VP_STATE_DIR: join(dir, 'state'),
+      }).out.trim();
+    };
+    expect(check('pending\n')).toBe('NOT');
+    expect(check('1700000000\n')).toBe('SAT');
+  });
+
+  it('标记为 pending 且 3x-ui 已存在时 apply 不报 E_XUI_FOREIGN（继续往下走到下载）', () => {
+    writeStub('ss', 'exit 0');
+    writeStub('curl', 'exit 22');
+    const dir = join(root, `xui-${caseNo++}`);
+    mkdirSync(join(dir, 'state'), { recursive: true });
+    const bin = join(dir, 'x-ui');
+    writeFileSync(bin, '#!/bin/sh\necho v3.12.0\n');
+    chmodSync(bin, 0o755);
+    const body = `XUI_BIN='${bin}'; XUI_MARK='${join(dir, 'state', 'xui-installed')}'; step_apply`;
+    const env = {
+      VP_STATE_DIR: join(dir, 'state'),
+      WITH_INSTALL_SCRIPT_URL: 'http://x/install.sh',
+      SECRET_PANEL_PORT: '34567',
+    };
+    // 没有标记：外来 3x-ui
+    const foreign = run(script, body, env);
+    expect(foreign.out).toContain('E_XUI_FOREIGN');
+    // 有 pending 标记：通过检查，失败在下载
+    writeFileSync(join(dir, 'state', 'xui-installed'), 'pending\n');
+    const resumed = run(script, body, env);
+    expect(resumed.out).not.toContain('E_XUI_FOREIGN');
+    expect(resumed.out).toContain('E_DOWNLOAD');
+  });
+
+  it('全新机器：通过检查后、下载前写入 pending 标记', () => {
+    writeStub('ss', 'exit 0');
+    writeStub('curl', 'exit 22');
+    const dir = join(root, `xui-${caseNo++}`);
+    const state = join(dir, 'state');
+    mkdirSync(dir, { recursive: true });
+    const r = run(
+      script,
+      `XUI_BIN='${join(dir, 'none')}'; XUI_MARK='${join(state, 'xui-installed')}'; step_apply`,
+      { VP_STATE_DIR: state, WITH_INSTALL_SCRIPT_URL: 'http://x', SECRET_PANEL_PORT: '34567' },
+    );
+    expect(r.out).toContain('E_DOWNLOAD');
+    expect(readFileSync(join(state, 'xui-installed'), 'utf8').trim()).toBe('pending');
+  });
+});
+
+describe.skipIf(!hasBash)('适配层：fw_allows_tcp_anywhere', () => {
+  const allows = (status: string, port: string): boolean => {
+    const u = ufwEnv(status);
+    const r = run(
+      'lib/os/apt.sh',
+      `if fw_allows_tcp_anywhere ${port}; then echo YES; else echo NO; fi`,
+      u.env,
+    );
+    expect(r.status, r.err).toBe(0);
+    return r.out.trim() === 'YES';
+  };
+
+  it('对任意来源放行（IPv4 / IPv6 / ALLOW IN）算已放行', () => {
+    expect(allows(`${UFW_ACTIVE}443/tcp   ALLOW   Anywhere\n`, '443')).toBe(true);
+    expect(allows(`${UFW_ACTIVE}443/tcp (v6)   ALLOW   Anywhere (v6)\n`, '443')).toBe(true);
+    expect(allows(`${UFW_ACTIVE}443/tcp   ALLOW IN   Anywhere\n`, '443')).toBe(true);
+  });
+
+  it('限定来源的规则不算', () => {
+    expect(allows(`${UFW_ACTIVE}443/tcp   ALLOW   10.0.0.0/8\n`, '443')).toBe(false);
+  });
+
+  it('端口前缀不能混淆；没有规则不算', () => {
+    expect(allows(`${UFW_ACTIVE}1443/tcp   ALLOW   Anywhere\n`, '443')).toBe(false);
+    expect(allows(UFW_ACTIVE, '443')).toBe(false);
+  });
+
+  it('放行规则之前有 DENY / REJECT 不算；DENY 在放行之后不影响', () => {
+    expect(
+      allows(`${UFW_ACTIVE}443/tcp   DENY   1.2.3.4\n443/tcp   ALLOW   Anywhere\n`, '443'),
+    ).toBe(false);
+    expect(
+      allows(`${UFW_ACTIVE}443/tcp   REJECT   Anywhere\n443/tcp   ALLOW   Anywhere\n`, '443'),
+    ).toBe(false);
+    expect(
+      allows(`${UFW_ACTIVE}443/tcp   ALLOW   Anywhere\n443/tcp   DENY   1.2.3.4\n`, '443'),
+    ).toBe(true);
+  });
+});
+
+describe.skipIf(!hasBash)('add-inbound：inb__fw_open', () => {
+  const script = 'schemes/single-3xui/steps/add-inbound.sh';
+  const open = (status: string) => {
+    const u = ufwEnv(status);
+    const dir = join(root, `inb-${caseNo++}`);
+    const state = join(dir, 'state');
+    const r = run(
+      script,
+      // 日志里记录“记录文件写入”发生在 ufw allow 之前还是之后
+      `${APT}; fw_allow_tcp() { echo "recorded=$(cat "$INB_FW_FILE" 2>/dev/null || true)" >> "$UFW_LOG"; ufw allow "$1/tcp"; }; inb__fw_open`,
+      { ...u.env, VP_STATE_DIR: state, IN_INBOUND_PORT: '443' },
+    );
+    expect(r.status, r.err).toBe(0);
+    const f = join(state, 'fw-inbound-port');
+    return { log: u.log(), record: existsSync(f) ? readFileSync(f, 'utf8') : null };
+  };
+
+  it('规则已存在（任意来源）时不记录、不放行', () => {
+    const r = open(`${UFW_ACTIVE}443/tcp   ALLOW   Anywhere\n`);
+    expect(r.record).toBeNull();
+    expect(r.log).toEqual([]);
+  });
+
+  it('规则不存在时先记录再放行', () => {
+    const r = open(UFW_ACTIVE);
+    expect(r.record).toBe('443\n');
+    expect(r.log).toEqual(['recorded=443', 'ufw allow 443/tcp']);
+  });
+
+  it('只有限定来源的规则时视为未放行', () => {
+    const r = open(`${UFW_ACTIVE}443/tcp   ALLOW   10.0.0.0/8\n`);
+    expect(r.record).toBe('443\n');
+  });
+
+  it('ufw 未开启时不动', () => {
+    const r = open('Status: inactive\n');
+    expect(r.record).toBeNull();
+    expect(r.log).toEqual([]);
+  });
+});
+
+describe.skipIf(!hasBash)('reset：reset__firewall', () => {
+  const script = 'schemes/reset/steps/reset.sh';
+
+  function fw(opts: {
+    status: string;
+    inventory?: string;
+    marker?: boolean;
+    ports?: string;
+    ufwTxt?: string;
+  }) {
+    const u = ufwEnv(opts.status);
+    const dir = join(root, `rfw-${caseNo++}`);
+    const base = join(dir, 'baseline');
+    const state = join(dir, 'state');
+    mkdirSync(base, { recursive: true });
+    mkdirSync(state, { recursive: true });
+    if (opts.inventory !== undefined) writeFileSync(join(base, 'inventory.env'), opts.inventory);
+    if (opts.ufwTxt !== undefined) writeFileSync(join(base, 'ufw.txt'), opts.ufwTxt);
+    if (opts.marker) writeFileSync(join(state, 'firewall-enabled-by-us'), '');
+    if (opts.ports !== undefined) writeFileSync(join(state, 'fw-inbound-port'), opts.ports);
+    writeStub('systemctl', 'exit 0');
+    const r = run(script, `${APT}; BASELINE_DIR='${base}'; reset__firewall`, {
+      ...u.env,
+      VP_STATE_DIR: state,
+    });
+    expect(r.status, r.err).toBe(0);
+    return u.log();
+  }
+
+  it('基线 ufw active：只删记录的端口，不 reset / disable', () => {
+    const log = fw({
+      status: UFW_ACTIVE,
+      inventory: 'FACT_INV_UFW=active\n',
+      ports: '443\n8443\nbad\n',
+    });
+    expect(log).toEqual(['ufw --force delete allow 443/tcp', 'ufw --force delete allow 8443/tcp']);
+  });
+
+  it('inactive + 有 inventory.env + 无标记：不 reset，但仍删记录的端口', () => {
+    const log = fw({
+      status: 'Status: inactive\n',
+      inventory: 'FACT_INV_UFW=inactive\n',
+      ufwTxt: 'Status: inactive\n',
+      ports: '443\n',
+    });
+    expect(log).toEqual(['ufw --force delete allow 443/tcp']);
+  });
+
+  it('inactive + 有 inventory.env + 有标记：reset 并 disable', () => {
+    const log = fw({
+      status: 'Status: inactive\n',
+      inventory: 'FACT_INV_UFW=inactive\n',
+      ufwTxt: 'Status: inactive\n',
+      marker: true,
+    });
+    expect(log).toEqual(['ufw --force reset', 'ufw --force disable']);
+  });
+
+  it('没有 inventory.env：走旧逻辑直接 reset', () => {
+    const log = fw({ status: 'Status: inactive\n', ufwTxt: 'Status: inactive\n' });
+    expect(log).toEqual(['ufw --force reset', 'ufw --force disable']);
+  });
+});
+
+describe.skipIf(!hasBash)('reset：卸载 3x-ui 后重启 fail2ban', () => {
+  it('卸载了 3x-ui 且 fail2ban 在运行时重启 fail2ban', () => {
+    const dir = join(root, `rf2b-${caseNo++}`);
+    const log = join(dir, 'log');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(log, '');
+    writeStub('systemctl', 'echo "systemctl $*" >> "$SC_LOG"; exit 0');
+    for (const c of ['rm', 'sysctl', 'timedatectl']) writeStub(c, 'exit 0');
+    const r = run(
+      'schemes/reset/steps/reset.sh',
+      [
+        `BASELINE_DIR='${join(dir, 'baseline')}'`,
+        'reset__xui_ours() { return 0; }',
+        'reset__xui_present() { return 0; }',
+        'reset__uninstall_xui() { :; }',
+        'reset__firewall() { :; }',
+        'reset__swap() { :; }',
+        'reset__auto_upgrades() { :; }',
+        'reset__timezone() { :; }',
+        'reset__purge_new_packages() { :; }',
+        'step_apply',
+      ].join('\n'),
+      { SC_LOG: log },
+    );
+    expect(r.status, r.err).toBe(0);
+    expect(readFileSync(log, 'utf8')).toContain('systemctl restart fail2ban');
+  });
+});
+
+describe.skipIf(!hasBash)('probe/inventory：inv_3xui_ours', () => {
+  const facts = (markerContent: string | null) => {
+    const dir = join(root, `ino-${caseNo++}`);
+    const state = join(dir, 'state');
+    mkdirSync(state, { recursive: true });
+    if (markerContent !== null) writeFileSync(join(state, 'xui-installed'), markerContent);
+    writeStub('ss', 'exit 0');
+    return run('common/probe/inventory.sh', 'step_apply', { VP_STATE_DIR: state }).out;
+  };
+  it('标记存在（含 pending）为 1，否则 0', () => {
+    expect(facts('1700000000\n')).toContain('::fact::inv_3xui_ours=1');
+    expect(facts('pending\n')).toContain('::fact::inv_3xui_ours=1');
+    expect(facts(null)).toContain('::fact::inv_3xui_ours=0');
+  });
+});

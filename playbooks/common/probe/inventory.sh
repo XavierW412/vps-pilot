@@ -5,6 +5,7 @@
 INV_TCP_PORTS=""
 INV_TCP_OWNERS=""
 INV_3XUI=0
+INV_3XUI_OURS=0
 INV_XRAY=0
 INV_SINGBOX=0
 INV_WEB=""
@@ -76,6 +77,10 @@ inventory__collect() {
   if inventory__unit_exists x-ui || [[ -e /usr/local/x-ui ]]; then
     INV_3XUI=1
   fi
+  # 本工具的安装标记（含 pending）：说明 3x-ui 是本工具装的，续跑时不当作外来
+  if [[ -f "${VP_STATE_DIR:-/var/lib/vps-pilot}/xui-installed" ]]; then
+    INV_3XUI_OURS=1
+  fi
   if inventory__unit_exists xray || vp_have xray; then
     INV_XRAY=1
   fi
@@ -116,6 +121,7 @@ step_apply() {
   vp_fact inv_tcp_ports "$INV_TCP_PORTS"
   vp_fact inv_tcp_owners "$INV_TCP_OWNERS"
   vp_fact inv_3xui "$INV_3XUI"
+  vp_fact inv_3xui_ours "$INV_3XUI_OURS"
   vp_fact inv_xray "$INV_XRAY"
   vp_fact inv_singbox "$INV_SINGBOX"
   vp_fact inv_web "$INV_WEB"
@@ -132,7 +138,7 @@ step_verify() {
     active | inactive | absent) ;;
     *) vp_fail E_INVENTORY "inv_ufw 取值异常：${INV_UFW}" ;;
   esac
-  case "${INV_3XUI}${INV_XRAY}${INV_SINGBOX}${INV_DOCKER}${INV_NFTABLES}" in
+  case "${INV_3XUI}${INV_3XUI_OURS}${INV_XRAY}${INV_SINGBOX}${INV_DOCKER}${INV_NFTABLES}" in
     *[!01]*) vp_fail E_INVENTORY "盘点结果取值异常" ;;
     *) ;;
   esac

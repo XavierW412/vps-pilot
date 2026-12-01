@@ -50,6 +50,7 @@
 | `inv_tcp_ports`  | 逗号分隔、升序去重，如 `22,80,443` | 非回环地址上监听的 TCP 端口（排除 127.0.0.0/8、::1、::ffff:127.*）                                                                                              |
 | `inv_tcp_owners` | `端口:进程名` 逗号连接             | `ss -ltnpH` 取得，拿不到写 `?`；进程名含空格时保留整段（逗号换成空格）；ss 里是内核截断的 comm（如 `xray-linux-amd6`）；socket 激活的 sshd 进程名可能是 systemd |
 | `inv_3xui`       | `1` / `0`                          | 存在 x-ui 服务单元或 `/usr/local/x-ui`                                                                                                                          |
+| `inv_3xui_ours`  | `1` / `0`                          | 本工具的安装标记 `/var/lib/vps-pilot/xui-installed` 存在（含 `pending`）；用来在续跑时认出自己装的 3x-ui                                                        |
 | `inv_xray`       | `1` / `0`                          | 存在独立的 xray：xray 服务单元，或 PATH 中有 xray                                                                                                               |
 | `inv_singbox`    | `1` / `0`                          | sing-box 服务单元或二进制                                                                                                                                       |
 | `inv_web`        | 逗号分隔                           | `nginx`、`caddy`、`apache2`、`httpd` 中正在运行（`systemctl is-active`）的，没有则空                                                                            |

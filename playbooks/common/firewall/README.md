@@ -27,7 +27,7 @@ ssh-recheck  在你本机新开一条 SSH 连接
 
 风险等级 `dangerous`：执行前会先问你（用 `--yes` 运行时不问）。
 
-- **check**：ufw 已开启，并且 SSH 端口和所有指定端口都已放行。
+- **check**：ufw 已开启，并且 SSH 端口和所有指定端口都已对任意来源放行（限定来源的规则，或前面有 DENY / REJECT 的端口，不算已放行）。
 - **apply**：
   1. 安装 ufw；
   2. 放行 SSH 端口（事实 `ssh_port`：来自 probe；如果前面执行过 common/ssh-port，则是改后的新端口）和 `openTcpPorts`；

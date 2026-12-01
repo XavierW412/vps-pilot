@@ -48,10 +48,11 @@ inb__xray_listening() {
 inb__fw_open() {
   if fw_is_active; then
     # 规则原来就有（用户自己加的）时不记录，reset 不会删它
-    if ! fw_allows_tcp "$IN_INBOUND_PORT"; then
-      fw_allow_tcp "$IN_INBOUND_PORT"
+    if ! fw_allows_tcp_anywhere "$IN_INBOUND_PORT"; then
+      # 先记录再放行：中途中断时 reset 也能撤销（删除不存在的规则无害）
       mkdir -p "$VP_STATE_DIR"
       printf '%s\n' "$IN_INBOUND_PORT" >>"$INB_FW_FILE"
+      fw_allow_tcp "$IN_INBOUND_PORT"
     fi
   fi
 }
@@ -61,7 +62,7 @@ step_check() {
   [[ -n "$INB_TOKEN" ]] || return 1
   local ours
   ours="$(inb__ours)" || return 1
-  if fw_is_active && ! fw_allows_tcp "$IN_INBOUND_PORT"; then
+  if fw_is_active && ! fw_allows_tcp_anywhere "$IN_INBOUND_PORT"; then
     return 1
   fi
   [[ -n "$ours" ]] && [[ "$(jq -r '.enable' <<<"$ours")" == "true" ]] && inb__xray_listening
@@ -110,7 +111,7 @@ step_verify() {
   if ! vp_wait_until 90 3 inb__xray_listening; then
     vp_fail E_XRAY_NOT_LISTENING "xray 没有在 ${IN_INBOUND_PORT} 端口监听，查看日志：journalctl -u x-ui -n 100"
   fi
-  if fw_is_active && ! fw_allows_tcp "$IN_INBOUND_PORT"; then
+  if fw_is_active && ! fw_allows_tcp_anywhere "$IN_INBOUND_PORT"; then
     vp_fail E_FW_RULE_MISSING "ufw 已开启，但节点端口 ${IN_INBOUND_PORT}/tcp 没有放行"
   fi
   vp_fact inbound_id "$(jq -r '.id' <<<"$ours")"

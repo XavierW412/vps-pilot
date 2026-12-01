@@ -2,7 +2,7 @@
 # 按 /var/backups/vps-pilot/baseline 撤销本工具做过的改动。可以重复执行。
 # SSH：只删除 sshd-harden 的加固配置（恢复密码登录）；保留公钥和已修改的端口。
 # 防火墙只在基线里是关闭状态时才关闭（现状模式下还要求防火墙是本工具开启的）。
-# 基线时 ufw 就是开启的：保留用户的 ufw，只删除 add-inbound 为节点端口加的放行规则。
+# 基线时 ufw 就是开启的：保留用户的 ufw，只删除 add-inbound 为节点端口加的放行规则（任何情况下都会先删除这些记录的规则）。
 # 现状模式：基线的 inventory.env 记录了原来就有的服务（x-ui、web 服务、docker、ufw、fail2ban 等），
 # 这些一律不卸载、不停止、不禁用；只撤销本工具写入的东西。
 
@@ -86,18 +86,23 @@ reset__timezone() {
   fi
 }
 
+# 删除 add-inbound 记录的节点端口放行规则（ufw delete 只删完全相同的规则；不论 ufw 是否开启、走哪个分支都要处理）。
+# 必须在删除 /var/lib/vps-pilot 之前完成。
+reset__fw_inbound() {
+  local f="${VP_STATE_DIR}/fw-inbound-port" port
+  [[ -f "$f" ]] || return 0
+  while IFS= read -r port || [[ -n "$port" ]]; do
+    if [[ "$port" =~ ^[0-9]+$ ]]; then
+      fw_delete_allow_tcp "$port"
+    fi
+  done <"$f"
+}
+
 reset__firewall() {
   command -v ufw >/dev/null 2>&1 || return 0
+  reset__fw_inbound
   if [[ "$(reset__inv UFW)" == "active" ]]; then
-    vp_log "防火墙原本就是开启的，保留；只删除本工具为节点端口加的放行规则"
-    local f="${VP_STATE_DIR}/fw-inbound-port" port
-    if [[ -f "$f" ]] && fw_is_active; then
-      while IFS= read -r port || [[ -n "$port" ]]; do
-        if [[ "$port" =~ ^[0-9]+$ ]]; then
-          fw_delete_allow_tcp "$port"
-        fi
-      done <"$f"
-    fi
+    vp_log "防火墙原本就是开启的，保留；本工具为节点端口加的放行规则已删除"
   elif grep -E 'inactive|not installed' "${BASELINE_DIR}/ufw.txt" >/dev/null 2>&1; then
     # 现状模式（有 inventory.env）：只有本工具开启过防火墙才清空规则，否则保留用户原有的 ufw 规则
     if [[ -f "${BASELINE_DIR}/inventory.env" && ! -f "${VP_STATE_DIR}/firewall-enabled-by-us" ]]; then

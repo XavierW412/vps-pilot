@@ -114,6 +114,27 @@ describe('detectConflicts', () => {
     expect(codes(plan(), { inv_3xui: '0' })).toEqual([]);
   });
 
+  it('远端安装标记 inv_3xui_ours=1：等同本工具部署过（不依赖本地记录）', () => {
+    const facts = {
+      main: {
+        inv_3xui: '1',
+        inv_3xui_ours: '1',
+        inv_tcp_ports: '443',
+        inv_tcp_owners: '443:xray-linux-amd6',
+      },
+    };
+    expect(detectConflicts(plan({ systemState: { h1: 'fresh' } }), single, facts)).toEqual([]);
+    // 标记为 0 时仍然报
+    const foreign = { main: { ...facts.main, inv_3xui_ours: '0' } };
+    expect(detectConflicts(plan(), single, foreign).map((x) => x.code)).toEqual([
+      'E_PORT_IN_USE',
+      'E_EXISTING_3XUI',
+    ]);
+    // 别的程序占用节点端口仍然报
+    const nginx = { main: { ...facts.main, inv_tcp_owners: '443:nginx' } };
+    expect(detectConflicts(plan(), single, nginx).map((x) => x.code)).toEqual(['E_PORT_IN_USE']);
+  });
+
   it('本工具之前部署过：自己的 3x-ui 和节点端口不算冲突', () => {
     const facts = {
       main: { inv_3xui: '1', inv_tcp_ports: '443', inv_tcp_owners: '443:xray' },
@@ -151,6 +172,12 @@ describe('detectConflicts', () => {
     expect(c.map((x) => x.code)).toEqual(['W_UFW_ACTIVE']);
     expect(c[0]?.message).toBe(
       'ufw 已开启，本工具不会关闭它；会为节点端口和新的 SSH 端口添加放行规则',
+    );
+    const moved = detectConflicts(plan({ security: { sshPort: 2222 } }), single, {
+      main: { inv_ufw: 'active' },
+    });
+    expect(moved[0]?.message).toBe(
+      'ufw 已开启，本工具不会关闭它；会为节点端口和新的 SSH 端口添加放行规则。改 SSH 端口后会删除旧端口（例如 22）的放行规则',
     );
     expect(codes(plan({ security: { firewall: true } }), { inv_ufw: 'active' })).toEqual([]);
     expect(codes(plan(), { inv_ufw: 'inactive' })).toEqual([]);

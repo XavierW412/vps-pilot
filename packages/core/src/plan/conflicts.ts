@@ -73,7 +73,8 @@ export function detectConflicts(
     const add = (c: Omit<Conflict, 'role' | 'hostId'>) => out.push({ role, hostId, ...c });
     const ports = parsePorts(f.inv_tcp_ports);
     const owners = parseOwners(f.inv_tcp_owners);
-    const ours = Boolean(opts.deployedByUs?.[role]);
+    // 本工具自己装的：本地记录的已完成部署，或远端的安装标记（不受续跑 / --only 影响）
+    const ours = Boolean(opts.deployedByUs?.[role]) || f.inv_3xui_ours === '1';
 
     // 方案端口
     for (const { role: r, input } of SCHEME_PORTS[scheme.def.id] ?? []) {
@@ -143,7 +144,9 @@ export function detectConflicts(
       add({
         severity: 'warn',
         code: 'W_UFW_ACTIVE',
-        message: 'ufw 已开启，本工具不会关闭它；会为节点端口和新的 SSH 端口添加放行规则',
+        message:
+          'ufw 已开启，本工具不会关闭它；会为节点端口和新的 SSH 端口添加放行规则' +
+          (plan.security.sshPort !== 22 ? '。改 SSH 端口后会删除旧端口（例如 22）的放行规则' : ''),
       });
     }
 
