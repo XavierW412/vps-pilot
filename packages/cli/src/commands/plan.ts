@@ -222,9 +222,15 @@ export async function newInteractive(env: Env, opts: PlanRunCliOptions = {}): Pr
     hasProvider: Boolean(env.providers.active()),
     existingPlanNames: env.plans.names(),
     previousInputs: (hostId, schemeId) => env.deployments.load(hostId, schemeId)?.inputs,
+    previousPlanInputs: (schemeId, hosts) => env.deployments.findPlanState(schemeId, hosts)?.inputs,
     previousSshPort: (hostId, schemeId) => {
-      const security = env.deployments.load(hostId, schemeId)?.security;
-      return security ? sshPortFor(security, hostId) : undefined;
+      // 单机状态按“主机 + 方案”存放；多主机计划（中转 + 落地）的状态在 _plans/ 下，按包含该主机的计划查
+      const state =
+        env.deployments.load(hostId, schemeId) ??
+        env.deployments
+          .listPlanStates(schemeId)
+          .find((st) => Object.values(st.hosts).includes(hostId));
+      return state ? sshPortFor(state.security, hostId) : undefined;
     },
   };
   if (!selectableSchemes(ctx).length) throw new Error('没有可用的方案');

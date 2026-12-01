@@ -78,8 +78,9 @@ export async function runStep(
       result = failed('E_LOCAL_ACTION', err instanceof Error ? err.message : String(err));
     }
   } else {
-    const hooks = schemeHooks.get(ctx.scheme.def.id);
-    const secrets = { ...ctx.secrets, ...(hooks?.extraSecrets?.(ctx) ?? {}) };
+    // 钩子按步骤来源方案查找（复用其他方案的步骤时用它自己的钩子）
+    const hooks = schemeHooks.get(step.origin.id);
+    const secrets = { ...ctx.secrets, ...(hooks?.extraSecrets?.(ctx, withParams) ?? {}) };
     const script = composeScript(
       step,
       {

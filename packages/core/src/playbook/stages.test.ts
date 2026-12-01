@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -14,14 +14,6 @@ function tempRoot(): string {
     symlinkSync(join(real, n), join(root, n));
   mkdirSync(join(root, 'schemes'));
   symlinkSync(join(real, 'schemes', 'single-3xui'), join(root, 'schemes', 'single-3xui'));
-  return root;
-}
-
-function relayRoot(): string {
-  const root = tempRoot();
-  const dir = join(root, 'schemes', 'relay-landing');
-  cpSync(join(playbooksDir(), 'schemes', 'relay-landing'), dir, { recursive: true });
-  renameSync(join(dir, 'scheme.draft.yaml'), join(dir, 'scheme.yaml'));
   return root;
 }
 
@@ -54,36 +46,70 @@ describe('旧写法', () => {
   });
 });
 
-describe('relay-landing 草案', () => {
-  const s = loadScheme('relay-landing', relayRoot());
+describe('relay-landing 正式方案', () => {
+  const s = loadScheme('relay-landing');
 
-  it('解析为 5 个 stage，on 正确', () => {
+  it('解析为 6 个 stage，on 正确', () => {
     expect(s.stages.map((x) => [x.id, x.on])).toEqual([
       ['prepare', ['relay', 'landing']],
       ['landing', ['landing']],
+      ['relay-own', ['relay']],
       ['relay', ['relay']],
       ['lockdown', ['landing']],
       ['finish', 'local'],
     ]);
-    expect(s.stages[3]?.whenRaw).toBe('${inputs.landingAllowRelayOnly}');
+    expect(s.stages[2]?.whenRaw).toBe('${features.relayOwnNode}');
+    expect(s.stages[4]?.whenRaw).toBe('${inputs.landingAllowRelayOnly}');
     expect(s.steps).toEqual(s.stages.flatMap((x) => x.steps));
   });
 
-  it('use 展开：key、脚本路径、with 合并、origin', () => {
-    const step = s.stages[1]?.steps.find((x) => x.key === 'single-3xui/add-inbound');
-    expect(step).toBeDefined();
+  it('use 展开：key、脚本路径、with 合并、origin（落地机与中转自有节点各用自己的端口）', () => {
+    const land = s.stages[1]?.steps.find((x) => x.key === 'single-3xui/add-inbound');
+    expect(land).toBeDefined();
     expect(
-      step?.scriptFile?.endsWith(join('schemes', 'single-3xui', 'steps', 'add-inbound.sh')),
+      land?.scriptFile?.endsWith(join('schemes', 'single-3xui', 'steps', 'add-inbound.sh')),
     ).toBe(true);
-    expect(step?.withRaw).toEqual({ inboundPort: '${inputs.landingPort}' });
-    expect(step?.origin.id).toBe('single-3xui');
+    expect(land?.withRaw).toEqual({ inboundPort: '${inputs.landingPort}' });
+    expect(land?.origin.id).toBe('single-3xui');
+    const own = s.stages[2]?.steps.find((x) => x.key === 'single-3xui/add-inbound');
+    expect(own?.withRaw).toEqual({ inboundPort: '${inputs.relayOwnPort}' });
+    const hard = s.stages[1]?.steps.find((x) => x.key === 'single-3xui/xray-hardening');
+    expect(hard?.withRaw).toEqual({ inboundPort: '${inputs.landingPort}' });
     const lock = s.stages[1]?.steps.find((x) => x.key === 'single-3xui/install-3xui');
     expect(lock?.withRaw.version).toBe('${lock.components.3x-ui.version}');
   });
 
-  it('secrets 带 on', () => {
-    expect(s.def.secrets.panelPassword).toMatchObject({ on: 'landing' });
-    expect(s.def.secrets.realityPrivateKey).toMatchObject({ on: 'landing' });
+  it('exit-fingerprint 只在落地机与（relayOwnNode 时的）中转自有节点阶段，prepare 里没有', () => {
+    const keys = (i: number) => s.stages[i]?.steps.map((x) => x.key) ?? [];
+    expect(keys(0)).not.toContain('common/exit-fingerprint/apply');
+    expect(keys(1)[0]).toBe('common/exit-fingerprint/apply');
+    expect(keys(2)[0]).toBe('common/exit-fingerprint/apply');
+    expect(keys(3)).toEqual(['relay-landing/relay-forward']);
+  });
+
+  it('prepare 的模块顺序与 single-3xui 的安全模块一致，条件相同', () => {
+    const single = loadScheme('single-3xui');
+    const pick = (steps: Array<{ key: string; whenRaw?: string }>) =>
+      steps
+        .filter((x) => /^common\/(security|ssh-key|sshd-harden|ssh-port)\//.test(x.key))
+        .map((x) => [x.key, x.whenRaw]);
+    expect(pick(s.stages[0]?.steps ?? [])).toEqual(pick(single.steps));
+  });
+
+  it('secrets：关键密钥每个角色各一份（on 是数组）', () => {
+    expect(s.def.secrets.panelPassword).toMatchObject({ on: ['relay', 'landing'] });
+    expect(s.def.secrets.realityPrivateKey).toMatchObject({ on: ['relay', 'landing'] });
+  });
+
+  it('密钥 on 数组：重复或不存在的角色报错', () => {
+    const base = (on: string) =>
+      schemeRoot(`${head('[a, b]', `secrets:\n  k: { generate: uuid, on: ${on} }`)}  - stage: x
+    on: a
+    steps: [{ step: s, script: steps/a.sh, title: t }]
+`);
+    expect(() => loadScheme('demo', base('[a, a]'))).toThrow(/重复/);
+    expect(() => loadScheme('demo', base('[a, zzz]'))).toThrow(/zzz/);
+    expect(loadScheme('demo', base('[a, b]')).def.secrets.k).toMatchObject({ on: ['a', 'b'] });
   });
 });
 

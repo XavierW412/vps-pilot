@@ -1,7 +1,9 @@
 # shellcheck shell=bash
-# 落地机（可选）：节点端口只接受中转机的连接，其他来源直接丢弃。
-# 这样落地机 IP 即使被探测，也看不到节点端口在工作；只影响节点端口，不影响 SSH，没有失联风险。
-# 输入：WITH_RELAY_ADDRESS、WITH_PORT
+# 落地机（可选）：节点端口（TCP + UDP）只接受中转机的连接，其他来源直接丢弃。
+# 这样落地机 IP 即使被探测，也看不到节点端口在工作；只影响列表里的端口，不影响 SSH，没有失联风险。
+# Hysteria2 用同一端口号的 UDP，所以 TCP 和 UDP 一起处理。
+# 端口是列表（逗号分隔）：以后 CDN 回源端口会另加一条只放行 Cloudflare 的规则，不放进这个列表。
+# 输入：WITH_RELAY_ADDRESS、WITH_PORTS（例如 "24680" 或 "24680,24681"）
 
 ALLOW_DIR=/etc/vps-pilot
 ALLOW_NFT="${ALLOW_DIR}/landing-allow.nft"
@@ -16,17 +18,32 @@ allow__relay_ip() {
   fi
 }
 
+# 端口列表 "a,b" → nft 集合内容 "a, b"；任何一项不是数字就输出空并返回 1
+allow__port_set() {
+  local item out=""
+  local -a items
+  IFS=',' read -r -a items <<<"${WITH_PORTS:-}"
+  for item in "${items[@]}"; do
+    item="${item// /}"
+    [[ "$item" =~ ^[0-9]+$ ]] || return 1
+    out="${out:+${out}, }${item}"
+  done
+  [[ -n "$out" ]] || return 1
+  printf '%s' "$out"
+}
+
+# allow__ruleset <中转机 IP> <端口集合>
 allow__ruleset() {
-  cat <<EOF
+  cat <<EOT
 # 由 vps-pilot 生成（relay-landing/landing-allow-relay）
 table inet vps_pilot_landing {
   chain input {
     type filter hook input priority filter; policy accept;
-    tcp dport ${WITH_PORT} ip saddr ${1} accept
-    tcp dport ${WITH_PORT} drop
+    meta l4proto { tcp, udp } th dport { ${2} } ip saddr ${1} accept
+    meta l4proto { tcp, udp } th dport { ${2} } drop
   }
 }
-EOF
+EOT
 }
 
 allow__unit() {
@@ -48,20 +65,22 @@ EOF
 }
 
 step_check() {
-  local ip
+  local ip set
   ip="$(allow__relay_ip)" || return 1
-  [[ -n "$ip" && -f "$ALLOW_NFT" && "$(cat "$ALLOW_NFT")" == "$(allow__ruleset "$ip")" ]] &&
+  set="$(allow__port_set)" || return 1
+  [[ -n "$ip" && -f "$ALLOW_NFT" && "$(cat "$ALLOW_NFT")" == "$(allow__ruleset "$ip" "$set")" ]] &&
     nft list table inet vps_pilot_landing >/dev/null 2>&1 &&
     systemctl is-enabled --quiet vps-pilot-landing-allow
 }
 
 step_apply() {
-  local ip
+  local ip set
   ip="$(allow__relay_ip)"
   [[ -n "$ip" ]] || vp_fail E_ALLOW_RESOLVE "无法解析中转机地址：${WITH_RELAY_ADDRESS}"
+  set="$(allow__port_set)" || vp_fail E_ALLOW_PORTS "端口列表不合法：${WITH_PORTS:-（空）}"
   pkg_install nftables
   mkdir -p "$ALLOW_DIR"
-  allow__ruleset "$ip" >"$ALLOW_NFT"
+  allow__ruleset "$ip" "$set" >"$ALLOW_NFT"
   nft -c -f "$ALLOW_NFT" || vp_fail E_ALLOW_NFT "nftables 规则校验失败"
   allow__unit >"$ALLOW_UNIT"
   systemctl daemon-reload
@@ -70,6 +89,11 @@ step_apply() {
 }
 
 step_verify() {
-  nft list table inet vps_pilot_landing >/dev/null 2>&1 || vp_fail E_ALLOW_NOT_LOADED "放行规则没有加载"
+  local table
+  table="$(nft list table inet vps_pilot_landing 2>/dev/null </dev/null)" ||
+    vp_fail E_ALLOW_NOT_LOADED "放行规则没有加载"
+  if ! grep -E 'l4proto \{ ?tcp, udp ?\}' <<<"$table" >/dev/null; then
+    vp_fail E_ALLOW_NOT_LOADED "已加载的规则里没有同时覆盖 TCP 和 UDP 的限制"
+  fi
   vp_fact landing_allow_relay "$(allow__relay_ip)"
 }

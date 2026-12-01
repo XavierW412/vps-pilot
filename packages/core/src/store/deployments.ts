@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { LEGACY_SECURITY, type Plan, type Security, SecuritySchema } from '../plan/types.js';
 import type { StepStatus } from '../playbook/output.js';
@@ -126,6 +126,35 @@ export class DeploymentStore {
       null,
     );
     return raw ? migrateState(raw) : null;
+  }
+
+  /**
+   * 多主机计划（_plans/<计划名>/）里属于某方案的部署状态，最近更新的在前。
+   * 状态按计划名存放，向导还不知道计划名时（重建中转计划）要靠方案 + 主机组合找到它。
+   */
+  listPlanStates(schemeId: string): DeploymentState[] {
+    const dir = join(this.dir, 'deployments', PLANS_DIR);
+    if (!existsSync(dir)) return [];
+    const out: DeploymentState[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      let state: DeploymentState | null;
+      try {
+        state = this.load({ planName: entry.name });
+      } catch {
+        continue; // 损坏的状态文件：当作没有
+      }
+      if (state && state.schemeId === schemeId) out.push(state);
+    }
+    return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  /** 方案 + 角色→主机组合完全一致的最近一次多主机部署状态（用来沿用已部署的端口）。 */
+  findPlanState(schemeId: string, hosts: Record<string, string>): DeploymentState | null {
+    const same = (a: Record<string, string>, b: Record<string, string>) =>
+      Object.keys(a).length === Object.keys(b).length &&
+      Object.entries(a).every(([role, id]) => b[role] === id);
+    return this.listPlanStates(schemeId).find((st) => same(st.hosts, hosts)) ?? null;
   }
 
   save(state: DeploymentState): void {

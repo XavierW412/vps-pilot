@@ -176,14 +176,12 @@ export async function makeHarness(opts: {
 }
 
 /**
- * 真实剧本的完整拷贝（不用符号链接，Windows 也能跑），并把 relay-landing 草案启用为 scheme.yaml。
- * 用于测试“两台（中转 + 落地）”分支：P2 之前草案不会被默认加载。
+ * 真实剧本的完整拷贝（不用符号链接，Windows 也能跑）。
+ * relay-landing 已是正式方案（不再需要启用草案），保留这个名字是为了让需要独立剧本根的测试可以修改拷贝而不影响仓库。
  */
 export function relayEnabledRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'vp-relay-root-'));
   cpSync(playbooksDir(), root, { recursive: true });
-  const dir = join(root, 'schemes', 'relay-landing');
-  cpSync(join(dir, 'scheme.draft.yaml'), join(dir, 'scheme.yaml'));
   return root;
 }
 

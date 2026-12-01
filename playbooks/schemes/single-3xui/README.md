@@ -227,3 +227,7 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 | ufw 规则                                                                                        | 仅开启防火墙时                                                                  |
 
 撤销这些改动：`vps-pilot reset <主机>`（见 [reset 方案](../reset/README.md)）。
+
+## 被其他方案复用（参数）
+
+`add-inbound`、`xray-hardening`、`client-probe`、`export` 的入站端口优先取 `with.inboundPort`（脚本里是 `WITH_INBOUND_PORT`），没有再退回方案输入 `inboundPort`；本方案显式传 `inboundPort: ${inputs.inboundPort}`。`client-probe` / `export` 另支持 `with.server`、`with.port`、`with.exitRole`（客户端连的地址 / 端口，以及密钥所属角色），供 relay-landing 经中转模式使用。

@@ -119,7 +119,9 @@ camelCase 名称会转换成大写下划线：`inboundPort` → `IN_INBOUND_PORT
 - 步骤可写 `estimateSec`（典型耗时，总览页估算总时间用）。
 - `when:` 为假时整个模块（或步骤）跳过，例如 `when: ${security.firewall}`。
 - 方案的 `secrets:` 声明需要生成的密钥（token / hex / uuid / port / x25519），首次部署时生成，之后保持不变。
-  多主机方案的每个密钥必须写 `on: <角色>`，只注入到该角色的脚本。
+  多主机方案的每个密钥必须写 `on: <角色>`，只注入到该角色的脚本。`on` 可以是数组（`on: [relay, landing]`）：每个角色各生成一份，名字相同、值不同，各存 `deploy/<该角色主机>/<方案>/<名>`，只注入该角色（日志脱敏占位符同名时写成 `{{secret:角色.名}}`）。
+- 方案的 TypeScript 钩子（`registerSchemeHooks` 的 `extraSecrets`）按**步骤来源方案**（`use:` 的步骤用被引用方案的钩子）查找，并收到步骤的 `with` 参数；复用步骤的参数化约定：脚本优先读 `WITH_*`，没有再退回 `IN_*`。
+- 本地动作（`on: local`）可用 `secretsOfRole(ctx, 角色)` 读取其他角色的密钥；远程脚本只会拿到本角色的密钥。
 
 - 方案的 `inputs:` 里 `type: port` 的输入可以写 `random: { min, max }`（缺值时在范围内随机）或
   `choices: ["2053", ...]`（从候选里随机），不要再写固定 `default`。端口由编排侧的 `allocatePorts` 在生成计划时分配

@@ -1,5 +1,5 @@
 id: single-3xui
-version: 0.5.0
+version: 0.6.0
 title: 单机 3x-ui（VLESS + Reality + Vision）
 description: |
   一台全新的 Ubuntu / Debian VPS：基线备份、系统更新与初始化、优化、fail2ban、安装 3x-ui，创建 VLESS + Reality + Vision 入站，
@@ -114,12 +114,16 @@ pipeline:
     risk: normal
     timeoutSec: 180
     estimateSec: 10
+    with:
+      inboundPort: ${inputs.inboundPort}
   - step: xray-hardening
     title: 加固 xray 出站（屏蔽 BT / 邮件端口、仅 IPv4）
     script: steps/xray-hardening.sh
     risk: normal
     timeoutSec: 300
     estimateSec: 15
+    with:
+      inboundPort: ${inputs.inboundPort}
   - module: common/firewall
     when: ${security.firewall}
     with:
@@ -130,9 +134,13 @@ pipeline:
     risk: safe
     timeoutSec: 60
     estimateSec: 3
+    with:
+      inboundPort: ${inputs.inboundPort}
   - step: export
     title: 导出客户端配置
     local: export-reality
     risk: safe
     timeoutSec: 30
     estimateSec: 3
+    with:
+      inboundPort: ${inputs.inboundPort}

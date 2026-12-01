@@ -1,8 +1,8 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { connect as netConnect } from 'node:net';
 import { join } from 'node:path';
 import { checkServerIdentity, connect as tlsConnect } from 'node:tls';
-import { failed, outcome, type RunContext } from '../engine/context.js';
+import { failed, outcome, type RunContext, secretsOfRole } from '../engine/context.js';
 import { registerLocalAction, registerSchemeHooks } from '../engine/runner.js';
 import {
   buildXuiRealityInbound,
@@ -11,6 +11,7 @@ import {
   singBoxOutbound,
   vlessShareLink,
 } from '../export/reality.js';
+import { isTruthy } from '../playbook/template.js';
 import type { Vault } from '../secrets/vault.js';
 import { deploySecretKey } from '../store/deployments.js';
 
@@ -31,28 +32,66 @@ export async function panelAccess(vault: Vault, hostId: string) {
   };
 }
 
-function secret(ctx: RunContext, name: string): string {
-  const v = ctx.secrets[name];
-  if (!v) throw new Error(`缺少密钥：${name}`);
+function secret(ctx: RunContext, name: string, role: string = ctx.role): string {
+  const v = secretsOfRole(ctx, role)[name];
+  if (!v) throw new Error(`缺少密钥：${name}（角色 ${role}）`);
   return v;
 }
 
-export function realityNode(ctx: RunContext): RealityNode {
+/**
+ * 入站端口：优先 with.inboundPort（relay-landing 复用本方案的步骤时传入），没有再退回方案输入 inboundPort。
+ * 都没有时返回 undefined。
+ */
+function inboundPortOf(
+  ctx: RunContext,
+  withParams: Record<string, string> = {},
+): number | undefined {
+  const raw = (withParams.inboundPort ?? ctx.state.inputs.inboundPort ?? '').trim();
+  const n = Number(raw);
+  return raw && Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
+/** 客户端节点的连接参数（本地动作的 with 参数）。 */
+export interface NodeParams {
+  /** 客户端实际连接的地址；默认是当前角色主机的地址 */
+  server?: string;
+  /** 客户端实际连接的端口（经中转时是中转机的端口）；默认是入站端口 */
+  port?: string;
+  /** 出口角色：密钥（Reality 公钥、UUID、short id）取自该角色；默认是当前角色 */
+  exitRole?: string;
+  /** 节点名称；默认是输入 remark */
+  name?: string;
+}
+
+/**
+ * 生成客户端的 Reality 节点。server / port 是客户端连接的地址（中转机），
+ * 密钥取自出口角色（落地机）；SNI、指纹来自方案输入。
+ */
+export function realityNode(
+  ctx: RunContext,
+  withParams: Record<string, string> = {},
+  override: NodeParams = {},
+): RealityNode {
+  const exitRole = override.exitRole ?? withParams.exitRole ?? ctx.role;
+  const portText = override.port ?? withParams.port;
+  const port = portText ? Number(portText) : (inboundPortOf(ctx, withParams) ?? Number.NaN);
   return {
-    name: ctx.state.inputs.remark || 'vps-pilot-reality',
-    server: ctx.host.address,
-    port: Number(ctx.state.inputs.inboundPort),
-    uuid: secret(ctx, 'clientUuid'),
+    name: override.name ?? (ctx.state.inputs.remark || 'vps-pilot-reality'),
+    server: override.server ?? withParams.server ?? ctx.host.address,
+    port,
+    uuid: secret(ctx, 'clientUuid', exitRole),
     sni: ctx.state.inputs.realityTarget ?? '',
-    publicKey: secret(ctx, 'realityPublicKey'),
-    shortId: secret(ctx, 'realityShortId'),
+    publicKey: secret(ctx, 'realityPublicKey', exitRole),
+    shortId: secret(ctx, 'realityShortId', exitRole),
     fingerprint: ctx.state.inputs.fingerprint || 'chrome',
   };
 }
 
 registerSchemeHooks(SCHEME_ID, {
-  extraSecrets(ctx) {
-    const port = Number(ctx.state.inputs.inboundPort);
+  extraSecrets(ctx, withParams): Record<string, string> {
+    // 入站端口来自步骤的 with.inboundPort；方案没有任何端口信息的步骤（例如 install-3xui）不需要入站 JSON
+    const port = inboundPortOf(ctx, withParams);
+    if (port === undefined) return {};
     const inbound = buildXuiRealityInbound({
       port,
       remark: ctx.state.inputs.remark || 'vps-pilot-reality',
@@ -119,8 +158,11 @@ function tlsProbe(
   });
 }
 
-registerLocalAction('client-probe', async (ctx) => {
-  const node = realityNode(ctx);
+registerLocalAction('client-probe', async (ctx, _step, withParams) => {
+  const node = realityNode(ctx, withParams);
+  if (!Number.isInteger(node.port) || node.port <= 0) {
+    return failed('E_CLIENT_PROBE', '缺少连接端口（with.port 或 with.inboundPort）');
+  }
   const tcp = await tcpProbe(node.server, node.port, 8_000);
   if (tcp === 'timeout') {
     return failed(
@@ -137,18 +179,59 @@ registerLocalAction('client-probe', async (ctx) => {
   return outcome('ok', { facts: { client_probe: 'ok' }, log: [tls.detail] });
 });
 
-registerLocalAction('export-reality', async (ctx) => {
-  const node = realityNode(ctx);
-  if (!node.sni || !node.port) return failed('E_EXPORT', '缺少节点参数');
+/** export-reality 要导出的节点：主节点 + （可选）中转机自己的节点。 */
+export function exportNodes(ctx: RunContext, withParams: Record<string, string>): RealityNode[] {
+  const nodes = [realityNode(ctx, withParams)];
+  // ownEnabled 为真时再加“中转机自己的节点”：端口取方案输入 ownPortInput，地址是 ownRole 的主机
+  if (isTruthy(withParams.ownEnabled ?? 'false')) {
+    const ownRole = withParams.ownRole;
+    const ownPortInput = withParams.ownPortInput;
+    const host = ownRole ? ctx.roleHosts[ownRole] : undefined;
+    if (!ownRole || !ownPortInput || !host) {
+      throw new Error('ownEnabled 需要同时给出 ownRole 和 ownPortInput（且角色有主机）');
+    }
+    nodes.push(
+      realityNode(
+        ctx,
+        {},
+        {
+          server: host.address,
+          port: ctx.state.inputs[ownPortInput],
+          exitRole: ownRole,
+          name: `${nodes[0]?.name}-own`,
+        },
+      ),
+    );
+  }
+  return nodes;
+}
+
+registerLocalAction('export-reality', async (ctx, _step, withParams) => {
+  const nodes = exportNodes(ctx, withParams);
+  const primary = nodes[0] as RealityNode;
+  if (nodes.some((n) => !n.sni || !Number.isInteger(n.port) || n.port <= 0)) {
+    return failed('E_EXPORT', '缺少节点参数');
+  }
   mkdirSync(ctx.outputsDir, { recursive: true });
-  const link = vlessShareLink(node);
-  const files = {
-    'share-link.txt': `${link}\n`,
-    'mihomo.yaml': mihomoConfig([node]),
-    'sing-box-outbound.json': `${JSON.stringify(singBoxOutbound(node), null, 2)}\n`,
+  const multi = nodes.length > 1;
+  const files: Record<string, string> = {
+    // share-link.txt 始终是主节点（CLI 用它显示链接和二维码）
+    'share-link.txt': `${vlessShareLink(primary)}\n`,
+    'mihomo.yaml': mihomoConfig(nodes),
+    'sing-box-outbound.json': `${JSON.stringify(singBoxOutbound(primary), null, 2)}\n`,
   };
+  if (multi) {
+    files['share-links.txt'] = `${nodes.map(vlessShareLink).join('\n')}\n`;
+    files['sing-box-outbounds.json'] = `${JSON.stringify(nodes.map(singBoxOutbound), null, 2)}\n`;
+  }
   for (const [name, content] of Object.entries(files)) {
     writeFileSync(join(ctx.outputsDir, name), content, { mode: 0o600 });
+  }
+  // 上次是多节点、这次只有一个：清掉过期的多节点文件
+  if (!multi) {
+    for (const name of ['share-links.txt', 'sing-box-outbounds.json']) {
+      rmSync(join(ctx.outputsDir, name), { force: true });
+    }
   }
   return outcome('ok', { facts: { exported_at: new Date().toISOString() } });
 });

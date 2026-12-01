@@ -14,6 +14,7 @@ import {
   type SchemeDef,
   SchemeSchema,
   type Stage,
+  secretRoles,
   type VersionsLock,
   VersionsLockSchema,
 } from './types.js';
@@ -214,8 +215,16 @@ export function loadScheme(schemeId: string, root = playbooksDir()): LoadedSchem
       if (def.hosts.length > 1) {
         throw new Error(`多主机方案的密钥必须写 on（角色）：${name}`);
       }
-    } else if (!def.hosts.includes(secret.on)) {
-      throw new Error(`密钥 ${name} 的 on 引用了不存在的角色：${secret.on}`);
+    } else {
+      const onRoles = secretRoles(secret.on) as string[];
+      if (new Set(onRoles).size !== onRoles.length) {
+        throw new Error(`密钥 ${name} 的 on 里有重复的角色`);
+      }
+      for (const r of onRoles) {
+        if (!def.hosts.includes(r)) {
+          throw new Error(`密钥 ${name} 的 on 引用了不存在的角色：${r}`);
+        }
+      }
     }
   }
 

@@ -1,0 +1,264 @@
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { playbooksDir } from '../app.js';
+
+// relay-forward / landing-allow-relay / reset 的本机测试：用 PATH 前置的假命令代替系统命令。bash 缺失或 Windows 跳过。
+const hasBash =
+  process.platform !== 'win32' &&
+  spawnSync('bash', ['--version'], { stdio: 'ignore' }).status === 0;
+
+const root = mkdtempSync(join(tmpdir(), 'vp-relay-sh-'));
+const binDir = join(root, 'bin');
+mkdirSync(binDir, { recursive: true });
+let caseNo = 0;
+
+function stub(name: string, body: string) {
+  const p = join(binDir, name);
+  writeFileSync(p, `#!/bin/sh\n${body}\n`);
+  chmodSync(p, 0o755);
+}
+
+// nft 语法检查（需要 unshare -rn 与 nft；不可用时跳过相关用例）
+const nftCheckable = (() => {
+  if (!hasBash) return false;
+  const f = join(root, 'probe.nft');
+  writeFileSync(f, 'table ip vp_probe { }\n');
+  return spawnSync('unshare', ['-rn', 'nft', '-c', '-f', f], { stdio: 'ignore' }).status === 0;
+})();
+
+function run(files: string[], body: string, env: Record<string, string> = {}) {
+  const dir = join(root, `case-${caseNo++}`);
+  mkdirSync(dir, { recursive: true });
+  const pb = playbooksDir();
+  const script = [
+    'set -eEu -o pipefail',
+    `source '${join(pb, 'lib', 'common.sh')}'`,
+    `source '${join(pb, 'lib', 'os', 'apt.sh')}'`,
+    ...files.map((f) => `source '${join(pb, f)}'`),
+    body,
+  ].join('\n');
+  const r = spawnSync('bash', ['-c', script], {
+    encoding: 'utf8',
+    env: {
+      PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      VP_STATE_DIR: join(dir, 'state'),
+      CASE: dir,
+      ...env,
+    },
+  });
+  return { status: r.status, out: r.stdout, err: r.stderr, dir };
+}
+
+const RELAY = 'schemes/relay-landing/steps/relay-forward.sh';
+const ALLOW = 'schemes/relay-landing/steps/landing-allow-relay.sh';
+const RESET = 'schemes/reset/steps/reset.sh';
+const relayEnv = {
+  WITH_LISTEN_PORT: '24001',
+  WITH_LANDING_ADDRESS: '10.0.0.2',
+  WITH_LANDING_PORT: '25001',
+};
+
+describe.skipIf(!hasBash)('relay-forward：规则文本', () => {
+  it('TCP + UDP 的 DNAT，masquerade 限定落地机与端口；不需要时没有 forward 链', () => {
+    const r = run([RELAY], 'relay__ruleset 10.0.0.2 0', relayEnv);
+    expect(r.status, r.err).toBe(0);
+    expect(r.out).toContain('meta l4proto { tcp, udp } th dport 24001 dnat ip to 10.0.0.2:25001');
+    expect(r.out).toContain(
+      'ip daddr 10.0.0.2 meta l4proto { tcp, udp } th dport 25001 masquerade',
+    );
+    expect(r.out).not.toContain('chain forward');
+  });
+
+  it('需要时带 forward 链放行', () => {
+    const r = run([RELAY], 'relay__ruleset 10.0.0.2 1', relayEnv);
+    expect(r.out).toContain('type filter hook forward priority filter - 1');
+    expect(r.out).toContain('ct status dnat accept');
+    expect(r.out).toContain('ct state established,related accept');
+  });
+
+  it.skipIf(!nftCheckable)('两种规则文本都通过 nft -c 语法检查', () => {
+    for (const fwd of ['0', '1']) {
+      const r = run([RELAY], `relay__ruleset 10.0.0.2 ${fwd} > "$CASE/r.nft"`, relayEnv);
+      expect(r.status, r.err).toBe(0);
+      const c = spawnSync('unshare', ['-rn', 'nft', '-c', '-f', join(r.dir, 'r.nft')], {
+        encoding: 'utf8',
+      });
+      expect(c.status, c.stderr).toBe(0);
+    }
+  });
+
+  it('ufw active 或 iptables FORWARD 默认 DROP 时需要 forward 链，否则不需要', () => {
+    stub('ufw', 'echo "Status: active"');
+    stub('iptables', 'echo "-P FORWARD ACCEPT"');
+    expect(run([RELAY], 'relay__wanted 10.0.0.2', relayEnv).out).toContain('chain forward');
+    stub('ufw', 'echo "Status: inactive"');
+    expect(run([RELAY], 'relay__wanted 10.0.0.2', relayEnv).out).not.toContain('chain forward');
+    stub('iptables', 'echo "-P FORWARD DROP"');
+    expect(run([RELAY], 'relay__wanted 10.0.0.2', relayEnv).out).toContain('chain forward');
+  });
+});
+
+describe.skipIf(!hasBash)('relay-forward：apply / check / conntrack', () => {
+  const setup = (extra = '') => `
+RELAY_DIR="$CASE/etc"; RELAY_NFT="$RELAY_DIR/relay.nft"; RELAY_UNIT="$CASE/relay.service"; RELAY_SYSCTL="$CASE/fwd.conf"
+relay__landing_reachable() { return 0; }
+pkg_install() { echo "pkg_install $*" >>"$CASE/log"; }
+${extra}`;
+
+  it('apply 写规则、重启服务、清 UDP conntrack；随后 check 为真（幂等）', () => {
+    stub('ufw', 'echo "Status: inactive"');
+    stub('iptables', 'echo "-P FORWARD ACCEPT"');
+    stub('ss', 'exit 0');
+    stub(
+      'nft',
+      'echo "nft $*" >>"$CASE/log"; if [ "$1" = list ]; then echo "meta l4proto { tcp, udp } th dport 24001 dnat"; fi',
+    );
+    stub('systemctl', 'echo "systemctl $*" >>"$CASE/log"; exit 0');
+    stub('sysctl', 'if [ "$1" = -n ]; then echo 1; else echo "sysctl $*" >>"$CASE/log"; fi');
+    stub('conntrack', 'echo "conntrack $*" >>"$CASE/log"; exit 1');
+    const r = run([RELAY], `${setup()}\nstep_apply\nstep_check && echo CHECK_OK`, relayEnv);
+    expect(r.status, r.err).toBe(0);
+    expect(r.out).toContain('CHECK_OK');
+    const log = readFileSync(join(r.dir, 'log'), 'utf8');
+    expect(log).toContain('pkg_install nftables');
+    expect(log).toContain('pkg_install conntrack');
+    expect(log).toContain('systemctl restart vps-pilot-relay');
+    expect(log).toContain('conntrack -D -p udp --orig-port-dst 24001');
+    expect(readFileSync(join(r.dir, 'etc', 'relay.nft'), 'utf8')).toContain(
+      'th dport 24001 dnat ip to 10.0.0.2:25001',
+    );
+  });
+
+  it('没有 conntrack 时清理被跳过且不失败；UDP 端口被占用时报 E_PORT_IN_USE', () => {
+    const r = run(
+      [RELAY],
+      `${setup('vp_have() { return 1; }')}\nrelay__flush_udp_conntrack; echo DONE`,
+      relayEnv,
+    );
+    expect(r.status, r.err).toBe(0);
+    expect(r.out).toContain('DONE');
+    stub('ss', 'case "$*" in *-Hlun*) echo "UNCONN 0 0 0.0.0.0:24001 0.0.0.0:*";; esac');
+    const busy = run([RELAY], `${setup()}\nstep_apply`, relayEnv);
+    expect(busy.status).not.toBe(0);
+    expect(busy.out).toContain('E_PORT_IN_USE');
+    stub('ss', 'exit 0');
+  });
+});
+
+describe.skipIf(!hasBash)('landing-allow-relay：规则文本', () => {
+  const env = { WITH_RELAY_ADDRESS: '10.0.0.1', WITH_PORTS: '25001' };
+
+  it('TCP + UDP 只放行中转机，其余同端口 drop；端口是列表', () => {
+    const one = run([ALLOW], 'allow__ruleset 10.0.0.1 "$(allow__port_set)"', env);
+    expect(one.out).toContain(
+      'meta l4proto { tcp, udp } th dport { 25001 } ip saddr 10.0.0.1 accept',
+    );
+    expect(one.out).toContain('meta l4proto { tcp, udp } th dport { 25001 } drop');
+    const two = run([ALLOW], 'allow__port_set', { ...env, WITH_PORTS: '25001, 25002' });
+    expect(two.out).toBe('25001, 25002');
+  });
+
+  it('端口列表不合法时 apply 报 E_ALLOW_PORTS', () => {
+    const r = run([ALLOW], 'getent() { echo "1.1.1.1 STREAM"; }\nstep_apply', {
+      ...env,
+      WITH_PORTS: '25001,abc',
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_ALLOW_PORTS');
+  });
+
+  it.skipIf(!nftCheckable)('规则文本通过 nft -c', () => {
+    const r = run([ALLOW], 'allow__ruleset 10.0.0.1 "25001, 25002" > "$CASE/a.nft"', env);
+    const c = spawnSync('unshare', ['-rn', 'nft', '-c', '-f', join(r.dir, 'a.nft')], {
+      encoding: 'utf8',
+    });
+    expect(c.status, c.stderr).toBe(0);
+  });
+});
+
+describe.skipIf(!hasBash)('reset：撤销 relay-landing', () => {
+  const body = (baseline: string | null) => `
+RESET_UNIT_DIR="$CASE/units"; RESET_FORWARD_SYSCTL="$CASE/fwd.conf"; BASELINE_DIR="$CASE/base"
+mkdir -p "$RESET_UNIT_DIR" "$BASELINE_DIR"
+touch "$RESET_UNIT_DIR/vps-pilot-relay.service" "$RESET_UNIT_DIR/vps-pilot-landing-allow.service" "$RESET_FORWARD_SYSCTL"
+${baseline === null ? '' : `printf 'net.ipv4.ip_forward = ${baseline}\\n' >"$BASELINE_DIR/sysctl.txt"`}
+reset__relay_landing`;
+
+  const stubs = () => {
+    stub('systemctl', 'echo "systemctl $*" >>"$CASE/log"');
+    stub('nft', 'echo "nft $*" >>"$CASE/log"');
+    stub('sysctl', 'echo "sysctl $*" >>"$CASE/log"');
+  };
+
+  it('停止两个服务、删除两张表、ip_forward 恢复为基线值', () => {
+    stubs();
+    const r = run([RESET], body('0'));
+    expect(r.status, r.err).toBe(0);
+    const log = readFileSync(join(r.dir, 'log'), 'utf8');
+    expect(log).toContain('systemctl disable --now vps-pilot-relay');
+    expect(log).toContain('systemctl disable --now vps-pilot-landing-allow');
+    expect(log).toContain('nft delete table ip vps_pilot_relay');
+    expect(log).toContain('nft delete table inet vps_pilot_landing');
+    expect(log).toContain('sysctl -w net.ipv4.ip_forward=0');
+  });
+
+  it('基线是 1 则恢复为 1；基线没有记录则不改并警告', () => {
+    stubs();
+    expect(readFileSync(join(run([RESET], body('1')).dir, 'log'), 'utf8')).toContain(
+      'ip_forward=1',
+    );
+    const r = run([RESET], body(null));
+    expect(r.out).toContain('::warn::');
+    expect(
+      existsSync(join(r.dir, 'log')) && readFileSync(join(r.dir, 'log'), 'utf8'),
+    ).not.toContain('sysctl -w');
+  });
+
+  it('没有本工具的服务和 sysctl 文件时不动 ip_forward；OUR_FILES 含所有新文件', () => {
+    stubs();
+    const r = run(
+      [RESET],
+      'RESET_UNIT_DIR="$CASE/none"; RESET_FORWARD_SYSCTL="$CASE/none.conf"\nreset__relay_landing\nprintf "%s\\n" "${OUR_FILES[@]}"',
+    );
+    expect(r.status, r.err).toBe(0);
+    expect(
+      existsSync(join(r.dir, 'log')) && readFileSync(join(r.dir, 'log'), 'utf8'),
+    ).not.toContain('sysctl -w');
+    for (const f of [
+      '/etc/vps-pilot/relay.nft',
+      '/etc/vps-pilot/landing-allow.nft',
+      '/etc/systemd/system/vps-pilot-relay.service',
+      '/etc/systemd/system/vps-pilot-landing-allow.service',
+      '/etc/sysctl.d/90-vps-pilot-forward.conf',
+    ]) {
+      expect(r.out).toContain(f);
+    }
+  });
+});
+
+describe.skipIf(!hasBash)('single-3xui 脚本：入站端口参数', () => {
+  it('WITH_INBOUND_PORT 优先，没有再退回 IN_INBOUND_PORT', () => {
+    const f = 'schemes/single-3xui/steps/add-inbound.sh';
+    expect(
+      run([f], 'echo "$INB_PORT $INB_TAG"', {
+        WITH_INBOUND_PORT: '111',
+        IN_INBOUND_PORT: '222',
+      }).out.trim(),
+    ).toBe('111 vps-pilot-111');
+    expect(run([f], 'echo "$INB_PORT"', { IN_INBOUND_PORT: '222' }).out.trim()).toBe('222');
+    const h = 'schemes/single-3xui/steps/xray-hardening.sh';
+    expect(
+      run([h], 'echo "$XH_PORT"', { WITH_INBOUND_PORT: '111', IN_INBOUND_PORT: '222' }).out.trim(),
+    ).toBe('111');
+  });
+});

@@ -81,7 +81,7 @@ M1 完成标志（维护者，记录到 docs/test-reports/，格式见 docs/test
 ## 下一步（按优先级）
 
 **下一个会话从 docs/specs/next-phase.md 开工；所有细节要求见 docs/specs/perfection-checklist.md。**已经写好、等待引擎支持的剧本：
-`common/ssh-key`、`common/sshd-harden`、`schemes/relay-landing`（草案）。
+`common/ssh-key`、`common/sshd-harden`、`schemes/relay-landing`（P2 起为正式方案 0.2.0：Reality 入口 + relayOwnNode；真机待验证：nftables TCP+UDP 转发、ufw FORWARD 放行是否足够、conntrack 清理）。
 
 1. A：部署计划模型 + 多主机并行引擎（含 F：不重装机器的现状模式）
 2. B：SSH 安全本地动作（生成密钥、切换密钥登录）；可选改端口模块

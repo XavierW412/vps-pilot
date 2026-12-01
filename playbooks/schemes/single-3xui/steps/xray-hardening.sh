@@ -13,7 +13,7 @@
 # 写回并重启后 xray 不监听节点端口、config.json 没有生效、或重启失败（API 与 systemctl 都失败），就写回 prev 模板并重启，然后报 E_XRAY_HARDENING_ROLLED_BACK。
 # 面板 Token 不进命令行参数：请求头写入 0600 临时文件，用 curl -H @文件 读取，用完删除。
 # 步骤脚本是逐个拼接执行的，不能 source 其他文件，所以 token / API 的最小实现在这里保留一份（add-inbound.sh 里还有一份）。
-# 输入：IN_INBOUND_PORT、SECRET_PANEL_PORT、SECRET_PANEL_BASE_PATH；事实 FACT_LOCAL_IPV4、FACT_PUBLIC_IPV4
+# 输入：WITH_INBOUND_PORT（优先）或 IN_INBOUND_PORT、SECRET_PANEL_PORT、SECRET_PANEL_BASE_PATH；事实 FACT_LOCAL_IPV4、FACT_PUBLIC_IPV4
 
 XUI_BIN=/usr/local/x-ui/x-ui
 XH_BIN_DIR=/usr/local/x-ui/bin
@@ -22,6 +22,8 @@ XH_SMTP_PORTS="25,465,587"
 # 最初的模板（只在第一次保存，仅作“最初状态”参考）；prev 是本次运行前读到的模板（每次覆盖），回滚写它
 XH_ORIG_FILE="${VP_STATE_DIR}/xray-template.orig.json"
 XH_PREV_FILE="${VP_STATE_DIR}/xray-template.prev.json"
+# 入站端口：with.inboundPort 优先，没有再用方案输入 inboundPort
+XH_PORT="${WITH_INBOUND_PORT:-${IN_INBOUND_PORT:-}}"
 
 # 补丁：输入完整的 xray 模板（JSON），输出补丁后的模板。--arg st <sendThrough 或空> --arg ports
 # shellcheck disable=SC2016  # $ 是 jq 变量，不是 shell 变量
@@ -194,7 +196,7 @@ xh__live_ok() {
 }
 
 xh__xray_listening() {
-  ss -Hltnp "sport = :${IN_INBOUND_PORT}" | grep xray >/dev/null
+  ss -Hltnp "sport = :${XH_PORT}" | grep xray >/dev/null
 }
 
 # 3x-ui 自带的 xray 二进制（匹配当前架构）；找不到返回 1
@@ -247,9 +249,9 @@ xh__rollback() {
     vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；原模板已写回但重启 xray 失败（${XH_PUT_MSG:-无响应}），查看：journalctl -u x-ui -n 100"
   fi
   if vp_wait_until 60 3 xh__xray_listening; then
-    vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；已写回本次运行前的 xray 模板并重启，xray 已恢复监听 ${IN_INBOUND_PORT}。备份：${XH_PREV_FILE}"
+    vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；已写回本次运行前的 xray 模板并重启，xray 已恢复监听 ${XH_PORT}。备份：${XH_PREV_FILE}"
   fi
-  vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；已写回原模板，但 xray 仍没有在 ${IN_INBOUND_PORT} 监听，查看：journalctl -u x-ui -n 100；恢复方法见 AGENT.md"
+  vp_fail E_XRAY_HARDENING_ROLLED_BACK "${why}；已写回原模板，但 xray 仍没有在 ${XH_PORT} 监听，查看：journalctl -u x-ui -n 100；恢复方法见 AGENT.md"
 }
 
 step_check() {
@@ -269,6 +271,7 @@ step_apply() {
   if [[ -z "$st" ]]; then
     vp_warn "没有探测到本机默认网卡的 IPv4（local_ipv4），不设置 sendThrough"
   fi
+  [[ "$XH_PORT" =~ ^[0-9]+$ ]] || vp_fail E_INBOUND_PORT_MISSING "缺少入站端口（with.inboundPort 或方案输入 inboundPort）"
 
   local tpl new rc=0
   tpl="$(mktemp)"
@@ -329,7 +332,7 @@ step_apply() {
     xh__rollback "实际生效的配置缺少：$(xh__live_missing | tr '\n' ';')"
   fi
   if ! vp_wait_until 60 3 xh__xray_listening; then
-    xh__rollback "xray 没有在 ${IN_INBOUND_PORT} 端口监听"
+    xh__rollback "xray 没有在 ${XH_PORT} 端口监听"
   fi
 }
 
@@ -361,7 +364,7 @@ step_verify() {
     vp_fail E_XRAY_HARDENING_MISSING "实际生效的配置缺少：${live//$'\n'/；}（xray 可能没有重启成功，查看：journalctl -u x-ui -n 100）"
   fi
   if ! vp_wait_until 60 3 xh__xray_listening; then
-    vp_fail E_XRAY_NOT_LISTENING "加固后 xray 没有在 ${IN_INBOUND_PORT} 端口监听，查看日志：journalctl -u x-ui -n 100"
+    vp_fail E_XRAY_NOT_LISTENING "加固后 xray 没有在 ${XH_PORT} 端口监听，查看日志：journalctl -u x-ui -n 100"
   fi
   vp_fact xray_hardened 1
   vp_fact xray_send_through "$(xh__send_through)"

@@ -16,7 +16,13 @@ import { validatePlan } from '../plan/validate.js';
 import { resolveInputs } from '../playbook/inputs.js';
 import { loadScheme } from '../playbook/loader.js';
 import type { StepOutcome } from '../playbook/output.js';
-import type { LoadedScheme, ResolvedStage, ResolvedStep, SecretDef } from '../playbook/types.js';
+import {
+  type LoadedScheme,
+  type ResolvedStage,
+  type ResolvedStep,
+  type SecretDef,
+  secretRoles,
+} from '../playbook/types.js';
 import { cloudflareSecretKeys } from '../secrets/keys.js';
 import { Redactor, scrubForIncident } from '../secrets/redact.js';
 import type { Vault } from '../secrets/vault.js';
@@ -196,7 +202,7 @@ function recordingUi(ui: Ui, rec: RunRecorder, redactor: Redactor, multi: boolea
 
 /**
  * 根据方案的 secrets 定义生成缺失的密钥，按角色返回。已存在的保持不变（重跑时凭据不变）。
- * 有 on 的密钥只属于该角色；没有 on 的（只可能是单角色方案）属于第一个角色。
+ * 有 on 的密钥只属于该角色（on 是数组时每个角色各一份）；没有 on 的（只可能是单角色方案）属于第一个角色。
  * 存储键：deploy/<该角色的主机 id>/<方案 id>/<名称>。
  */
 export async function ensureSchemeSecrets(
@@ -209,43 +215,46 @@ export async function ensureSchemeSecrets(
   const toSave: Record<string, string> = {};
 
   for (const [name, def] of Object.entries(scheme.def.secrets) as Array<[string, SecretDef]>) {
-    const role = def.on ?? (scheme.def.hosts[0] as string);
-    const hostId = roleHosts[role];
-    if (!hostId) throw new Error(`密钥 ${name} 所属的角色没有主机：${role}`);
-    const out = result[role] as Record<string, string>;
-    const key = (n: string) => deploySecretKey(hostId, scheme.def.id, n);
+    // on 写成数组时每个角色各生成一份（名字相同、值不同、各存各的主机键）
+    const owners = secretRoles(def.on) ?? [scheme.def.hosts[0] as string];
+    for (const role of owners) {
+      const hostId = roleHosts[role];
+      if (!hostId) throw new Error(`密钥 ${name} 所属的角色没有主机：${role}`);
+      const out = result[role] as Record<string, string>;
+      const key = (n: string) => deploySecretKey(hostId, scheme.def.id, n);
 
-    const existing = await vault.get(key(name));
-    if (existing) {
-      out[name] = existing;
-      if (def.generate === 'x25519') {
-        const pub = await vault.get(key(def.pair));
-        if (pub) out[def.pair] = pub;
+      const existing = await vault.get(key(name));
+      if (existing) {
+        out[name] = existing;
+        if (def.generate === 'x25519') {
+          const pub = await vault.get(key(def.pair));
+          if (pub) out[def.pair] = pub;
+        }
+        continue;
       }
-      continue;
-    }
-    switch (def.generate) {
-      case 'token':
-        out[name] = randomToken(def.length);
-        break;
-      case 'hex':
-        out[name] = randomHex(def.length);
-        break;
-      case 'uuid':
-        out[name] = uuid();
-        break;
-      case 'port':
-        out[name] = String(randomPort(def.min, def.max));
-        break;
-      case 'x25519': {
-        const pair = x25519KeyPair();
-        out[name] = pair.privateKey;
-        out[def.pair] = pair.publicKey;
-        toSave[key(def.pair)] = pair.publicKey;
-        break;
+      switch (def.generate) {
+        case 'token':
+          out[name] = randomToken(def.length);
+          break;
+        case 'hex':
+          out[name] = randomHex(def.length);
+          break;
+        case 'uuid':
+          out[name] = uuid();
+          break;
+        case 'port':
+          out[name] = String(randomPort(def.min, def.max));
+          break;
+        case 'x25519': {
+          const pair = x25519KeyPair();
+          out[name] = pair.privateKey;
+          out[def.pair] = pair.publicKey;
+          toSave[key(def.pair)] = pair.publicKey;
+          break;
+        }
       }
+      toSave[key(name)] = out[name] as string;
     }
-    toSave[key(name)] = out[name] as string;
   }
   if (Object.keys(toSave).length) await vault.setMany(toSave);
   return result;
@@ -469,10 +478,17 @@ export class Orchestrator {
 
     // 密钥：按角色分开；日志共享，所以脱敏器登记全部
     const roleSecrets = await ensureSchemeSecrets(vault, scheme, plan.hosts);
-    state.secretNames = Object.values(roleSecrets).flatMap((m) => Object.keys(m));
+    state.secretNames = [...new Set(Object.values(roleSecrets).flatMap((m) => Object.keys(m)))];
     const redactor = new Redactor();
+    // 不同角色可以有同名密钥（on: [relay, landing]）：同名时脱敏器里带角色前缀（relay.panelPassword），避免互相覆盖
+    const nameCount = new Map<string, number>();
     for (const m of Object.values(roleSecrets)) {
-      for (const [k, v] of Object.entries(m)) redactor.add(k, v);
+      for (const k of Object.keys(m)) nameCount.set(k, (nameCount.get(k) ?? 0) + 1);
+    }
+    for (const [role, m] of Object.entries(roleSecrets)) {
+      for (const [k, v] of Object.entries(m)) {
+        redactor.add((nameCount.get(k) ?? 0) > 1 ? `${role}.${k}` : k, v);
+      }
     }
     // Cloudflare Token（开启 CDN 时用户在本机保存）：只登记脱敏，agent 不能使用
     redactor.add('cloudflareApiToken', await vault.get(cloudflareSecretKeys.apiToken));
@@ -560,6 +576,7 @@ export class Orchestrator {
           roleHosts,
           session: sessions[i] as SshLike,
           secrets: roleSecretMap,
+          secretsByRole: roleSecrets,
           revealer,
           redactor,
           ui,
@@ -811,6 +828,7 @@ export class Orchestrator {
     roleHosts: Record<string, HostRecord>;
     session: SshLike;
     secrets: Record<string, string>;
+    secretsByRole?: Record<string, Record<string, string>>;
     revealer: Redactor;
     redactor: Redactor;
     ui: Ui;
@@ -837,6 +855,7 @@ export class Orchestrator {
       ssh: p.session,
       isRoot: who.stdout.trim() === '0',
       secrets: p.secrets,
+      secretsByRole: p.secretsByRole,
       vault: this.deps.vault,
       hosts: this.deps.hosts,
       redactor: p.redactor,

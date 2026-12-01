@@ -569,6 +569,25 @@ describe('向导：中转 + 落地', () => {
     return { plan, asked };
   }
 
+  it('previousPlanInputs：重建中转计划时沿用已部署端口（按角色→主机组合匹配）；组合不同则不沿用', async () => {
+    const calls: Array<Record<string, string>> = [];
+    const prev = { relayPort: '24001', landingPort: '25001' };
+    const ctx = ctxRelay({
+      previousPlanInputs: (schemeId, hosts) => {
+        calls.push(hosts);
+        return schemeId === 'relay-landing' && hosts.relay === 'h1' && hosts.landing === 'h2'
+          ? prev
+          : undefined;
+      },
+    });
+    const { plan } = await runRelay({}, ctx);
+    expect(plan.inputs.relayPort).toBe('24001');
+    expect(plan.inputs.landingPort).toBe('25001');
+    expect(calls.every((h) => h.relay && h.landing)).toBe(true);
+    const other = await runRelay({}, ctxRelay({ previousPlanInputs: () => undefined }));
+    expect(other.plan.inputs.relayPort).not.toBe('24001');
+  });
+
   it('依次选中转机、落地机；问可选配置；cdn 开启后问域名', async () => {
     const { plan, asked } = await runRelay({
       'features:relayOwnNode': 'true',
