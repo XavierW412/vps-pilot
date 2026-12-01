@@ -1,5 +1,5 @@
 id: single-3xui
-version: 0.4.0
+version: 0.5.0
 title: 单机 3x-ui（VLESS + Reality + Vision）
 description: |
   一台全新的 Ubuntu / Debian VPS：基线备份、系统更新与初始化、优化、fail2ban、安装 3x-ui，创建 VLESS + Reality + Vision 入站，
@@ -71,6 +71,8 @@ pipeline:
   - module: common/optimize
   - module: common/security
     when: ${security.fail2ban}
+  # 出口机指纹：本机发出的包 TTL 128、关闭 TCP 时间戳（本方案的 VPS 就是出口机）
+  - module: common/exit-fingerprint
   # 顺序很重要：ssh-key 先把本机切换为密钥登录（输出 ssh_key_verified=1），
   # sshd-harden 依赖它才能关闭密码登录；改端口放在最后，此时本机已用密钥连接。
   - module: common/ssh-key
@@ -112,6 +114,12 @@ pipeline:
     risk: normal
     timeoutSec: 180
     estimateSec: 10
+  - step: xray-hardening
+    title: 加固 xray 出站（屏蔽 BT / 邮件端口、仅 IPv4）
+    script: steps/xray-hardening.sh
+    risk: normal
+    timeoutSec: 300
+    estimateSec: 15
   - module: common/firewall
     when: ${security.firewall}
     with:

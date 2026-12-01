@@ -58,6 +58,7 @@
 | D49 | 不重装的机器：已有 3x-ui 时拒绝部署               | 预检（只读）发现已有 3x-ui 时作为 error 级冲突拦下，不默认停止或覆盖（覆盖安装可能破坏已有节点）；“接管”留到以后。本工具自己之前部署的不算冲突。其他已有服务只提示、不改动                                                                                                                                                                                                                                                  |
 | D50 | 主流方案只有两种 + 可选配置 + 自动入口            | 方案由拓扑决定：single（单机直连，`single-3xui`）、relay（中转 + 落地，`relay-landing`）。可选配置：single → cdn；relay → relayOwnNode、cdn（落地机的 CDN 备用入口，不经中转）。入口按配置自动添加、用户不选：每个出口都有 Reality(TCP) + Hysteria2(UDP，与 Reality 同端口号)，cdn 开启时再加 CDN(XHTTP+TLS)。IPv6 不做。计划 schemaVersion 2（`topology`、`features`、`cdn`），v1 读取时自动迁移。见 docs/specs/schemes.md |
 | D51 | 端口全部随机高位 + 端口表                         | SSH 10000–19999（每台主机各取各的，`security.sshPorts`）；节点 / 中转 / 落地 / 中转自有节点端口 20000–29999；CDN 回源端口从 2053 / 2083 / 2087 / 2096 / 8443 随机；3x-ui 面板 40000–59999。同一台机器上的端口互不相同，冲突时在范围内顺延；用户可指定，凭证固定。端口在生成计划时分配（向导、deploy 新部署、`plan run` 读到缺端口的计划时补齐并写回），`resolveInputs` 不随机以保持确定性。见 docs/specs/schemes.md         |
+| D54 | 安全出站默认开启                                  | 出口机默认开启：拦截私有 / 回环 / 链路本地 / 元数据地址（强制，不可关）；BT 与 SMTP 端口 25 / 465 / 587（默认开，暂不可关，以后加开关）；出口指纹 TTL 128 + 关闭 TCP 时间戳（默认开，`reset` 可撤销；只用于出口机，relay 中转机传 `exitHost: false`）。通过 3x-ui 的 xray 模板实现，写回前预检、失败回滚到原模板。见 playbooks/schemes/single-3xui/README.md                                                                |
 
 ## 0. 目标
 

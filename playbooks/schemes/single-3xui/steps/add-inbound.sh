@@ -19,13 +19,19 @@ inb__token() {
 }
 
 # inb__api <METHOD> <path> [body-file]
+# Token 写进 0600 临时文件，用 -H @文件 传给 curl（不出现在进程参数里），用完立即删除
 inb__api() {
-  local method="$1" path="$2" body="${3:-}"
-  local args=(-fsS --max-time 20 -X "$method" -H "Authorization: Bearer ${INB_TOKEN}")
+  local method="$1" path="$2" body="${3:-}" hdr rc=0
+  hdr="$(mktemp)"
+  chmod 600 "$hdr"
+  printf 'Authorization: Bearer %s\n' "$INB_TOKEN" >"$hdr"
+  local args=(-fsS --max-time 20 -X "$method" -H "@${hdr}")
   if [[ -n "$body" ]]; then
     args+=(-H 'Content-Type: application/json' --data-binary "@${body}")
   fi
-  curl "${args[@]}" "$(inb__api_base)${path}"
+  curl "${args[@]}" "$(inb__api_base)${path}" </dev/null || rc=$?
+  rm -f "$hdr"
+  return "$rc"
 }
 
 # 输出本工具创建的入站（按 tag 匹配）的 JSON，没有则输出空
@@ -58,7 +64,7 @@ inb__fw_open() {
 }
 
 step_check() {
-  INB_TOKEN="$(inb__token)"
+  INB_TOKEN="$(inb__token || true)"
   [[ -n "$INB_TOKEN" ]] || return 1
   local ours
   ours="$(inb__ours)" || return 1
@@ -69,7 +75,7 @@ step_check() {
 }
 
 step_apply() {
-  INB_TOKEN="$(inb__token)"
+  INB_TOKEN="$(inb__token || true)"
   [[ -n "$INB_TOKEN" ]] || vp_fail E_XUI_API_TOKEN "无法获取面板 API Token"
   inb__api GET /inbounds/list >/dev/null || vp_fail E_XUI_API "面板 API 无法访问：$(inb__api_base)"
 
@@ -102,7 +108,8 @@ step_apply() {
 }
 
 step_verify() {
-  INB_TOKEN="${INB_TOKEN:-$(inb__token)}"
+  INB_TOKEN="${INB_TOKEN:-$(inb__token || true)}"
+  [[ -n "$INB_TOKEN" ]] || vp_fail E_XUI_API_TOKEN "无法获取面板 API Token"
   local ours
   ours="$(inb__ours)" || vp_fail E_XUI_API "面板 API 无法访问"
   [[ -n "$ours" ]] || vp_fail E_XUI_INBOUND_MISSING "面板里找不到入站 ${INB_TAG}"
