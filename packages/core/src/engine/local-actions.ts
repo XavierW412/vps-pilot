@@ -1,4 +1,7 @@
-import { failed, outcome, sleep } from './context.js';
+import { utils } from 'ssh2';
+import type { SshLike, SshTarget } from '../ssh/client.js';
+import { type HostRecord, hostSecretKeys, sshTargetFor } from '../store/hosts.js';
+import { failed, outcome, type RunContext, sleep } from './context.js';
 import { registerLocalAction } from './runner.js';
 
 /**
@@ -17,7 +20,7 @@ registerLocalAction('ssh-recheck', async (ctx, _step, withParams) => {
     return failed(
       'E_SSH_RECHECK',
       `新的 SSH 连接失败：${err instanceof Error ? err.message : String(err)}。` +
-        `VPS 上的自动回滚任务会在约 ${rollback} 秒内关闭防火墙，请稍后重试`,
+        `VPS 上的自动回滚任务会在约 ${rollback} 秒内恢复之前的配置，请稍后重试`,
     );
   }
 });
@@ -71,4 +74,128 @@ registerLocalAction('reboot-if-required', async (ctx, step) => {
     }
     await sleep(10_000);
   }
+});
+
+/** 更新主机记录（基于库里最新的记录），并同步 ctx.host 与 ctx.roleHosts。 */
+function updateHost(ctx: RunContext, patch: Partial<HostRecord>): HostRecord {
+  const updated: HostRecord = { ...ctx.hosts.require(ctx.host.id), ...patch };
+  ctx.hosts.upsert(updated);
+  ctx.host = updated;
+  ctx.roleHosts[ctx.role] = updated;
+  return updated;
+}
+
+/** 让本角色的公钥可被占位符还原（公钥不是秘密，保持和其他密钥一致）；私钥只脱敏。 */
+function registerKeyPair(ctx: RunContext, privateKey: string, publicKey: string): void {
+  ctx.redactor.add('sshPrivateKey', privateKey);
+  ctx.secrets.sshPublicKey = publicKey;
+  ctx.revealer.add('sshPublicKey', publicKey);
+}
+
+/** 用一个新连接执行 true，确认能登录；结束后关闭。 */
+async function probeLogin(ctx: RunContext, target: SshTarget): Promise<void> {
+  let conn: SshLike | undefined;
+  try {
+    conn = await ctx.connectWith(target);
+    const res = await conn.exec('true', { timeoutMs: 15_000 });
+    if (res.code !== 0) throw new Error(`命令退出码 ${res.code}`);
+  } finally {
+    conn?.close();
+  }
+}
+
+/**
+ * 在本机生成这台主机专用的 ed25519 密钥对，保存到密钥库；库里已有就沿用。
+ * 私钥只注册到脱敏器；公钥作为 SECRET_SSH_PUBLIC_KEY 交给 install-key.sh。
+ */
+registerLocalAction('ssh-keygen', async (ctx) => {
+  const id = ctx.host.id;
+  const existingPriv = await ctx.vault.get(hostSecretKeys.sshPrivateKey(id));
+  const existingPub = await ctx.vault.get(hostSecretKeys.sshPublicKey(id));
+  if (existingPriv && existingPub) {
+    registerKeyPair(ctx, existingPriv, existingPub);
+    return outcome('satisfied', { log: ['密钥库里已有这台主机的 SSH 密钥，沿用'] });
+  }
+  const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const pair = utils.generateKeyPairSync('ed25519', { comment: `vps-pilot@${id}-${date}` });
+  const publicKey = pair.public.trim();
+  await ctx.vault.setMany({
+    [hostSecretKeys.sshPrivateKey(id)]: pair.private,
+    [hostSecretKeys.sshPublicKey(id)]: publicKey,
+  });
+  registerKeyPair(ctx, pair.private, publicKey);
+  return outcome('ok', { log: ['已生成 ed25519 密钥对，私钥保存在本地密钥库'] });
+});
+
+/** 用库里的私钥新建连接验证，成功后把主机记录切换为密钥登录（密码仍留在密钥库）。 */
+registerLocalAction('ssh-key-switch', async (ctx) => {
+  const latest = ctx.hosts.require(ctx.host.id);
+  const privateKey = await ctx.vault.get(hostSecretKeys.sshPrivateKey(latest.id));
+  if (!privateKey) {
+    return failed(
+      'E_SSH_KEY_LOGIN',
+      `主机 ${latest.id} 缺少 SSH 私钥（密钥库），请重跑 ssh-key 模块`,
+    );
+  }
+  const target: SshTarget = {
+    host: latest.address,
+    port: latest.sshPort,
+    username: latest.username,
+    knownHostKey: latest.hostKey,
+    privateKey,
+  };
+  try {
+    await probeLogin(ctx, target);
+  } catch (err) {
+    return failed(
+      'E_SSH_KEY_LOGIN',
+      `用密钥登录失败：${err instanceof Error ? err.message : String(err)}。` +
+        '公钥可能没有装好，或 sshd 关闭了公钥登录',
+    );
+  }
+  if (latest.auth === 'vault-key') {
+    return outcome('satisfied', {
+      facts: { ssh_key_verified: '1' },
+      log: ['已是密钥登录，验证通过'],
+    });
+  }
+  updateHost(ctx, { auth: 'vault-key' });
+  return outcome('ok', {
+    facts: { ssh_key_verified: '1' },
+    log: ['密钥登录验证通过，已切换为密钥登录（密码仍保留在密钥库）'],
+  });
+});
+
+/**
+ * 从本机连一次新的 SSH 端口（参数 newPort）。连不上通常是云厂商安全组没放行，
+ * 此时旧端口仍开着，不修改主机记录。
+ */
+registerLocalAction('ssh-port-probe', async (ctx, _step, withParams) => {
+  const port = Number(withParams.newPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || port === 22) {
+    return failed('E_SSH_PORT_INVALID', `新端口不合法：${withParams.newPort ?? '(未提供)'}`);
+  }
+  const latest = ctx.hosts.require(ctx.host.id);
+  const target = { ...(await sshTargetFor(latest, ctx.vault)), port };
+  try {
+    await probeLogin(ctx, target);
+  } catch (err) {
+    return failed(
+      'E_SSH_PORT_BLOCKED',
+      `从本机连不上新端口 ${port}（${err instanceof Error ? err.message : String(err)}）。` +
+        `请到云厂商控制台的安全组 / 防火墙放行 TCP ${port}，然后用 --resume 继续。` +
+        '旧端口仍然可用，没有失联',
+    );
+  }
+  if (latest.sshPort === port) {
+    return outcome('satisfied', {
+      facts: { ssh_port_verified: '1' },
+      log: [`主机记录已是端口 ${port}，连通`],
+    });
+  }
+  updateHost(ctx, { sshPort: port });
+  return outcome('ok', {
+    facts: { ssh_port_verified: '1' },
+    log: [`新端口 ${port} 连通，已更新主机记录`],
+  });
 });

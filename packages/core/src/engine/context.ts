@@ -2,9 +2,10 @@ import type { PlanOptions } from '../plan/types.js';
 import type { StepOutcome } from '../playbook/output.js';
 import type { LoadedScheme, ResolvedStep } from '../playbook/types.js';
 import type { Redactor } from '../secrets/redact.js';
-import type { SshLike } from '../ssh/client.js';
+import type { Vault } from '../secrets/vault.js';
+import type { SshLike, SshTarget } from '../ssh/client.js';
 import type { DeploymentState, RunRecorder } from '../store/deployments.js';
-import type { HostRecord } from '../store/hosts.js';
+import type { HostRecord, HostStore } from '../store/hosts.js';
 import type { Ui } from './ui.js';
 
 /** 一次部署运行中某个角色的上下文。 */
@@ -33,12 +34,18 @@ export interface RunContext {
   /** 还原器：只含本角色的密钥（不含任何 SSH 密码）。agent 的占位符列表和还原都用它 */
   revealer: Redactor;
   ui: Ui;
+  /** 密钥库（本地动作保存 / 读取本机生成的 SSH 密钥） */
+  vault: Vault;
+  /** 主机库（本地动作切换认证方式 / 端口） */
+  hosts: HostStore;
   /** 写运行日志（自动脱敏、带时间） */
   log(line: string): void;
   recorder: RunRecorder;
   outputsDir: string;
   /** 用同样的凭据新建一个独立的 SSH 连接（防失联检查用，调用方负责关闭） */
   reconnect(): Promise<SshLike>;
+  /** 用指定的凭据新建 SSH 连接（调用方负责关闭）；本地动作不要直接调用 SshSession.connect */
+  connectWith(target: SshTarget): Promise<SshLike>;
   /** 当前连接断开时自动重连（带退避），最多等待 maxWaitSec 秒；成功后替换 ctx.ssh */
   ensureConnected(maxWaitSec?: number): Promise<SshLike>;
   /** 用户按 Ctrl+C 时触发 */

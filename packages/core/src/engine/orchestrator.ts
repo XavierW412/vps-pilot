@@ -80,6 +80,12 @@ export interface RunResult {
 
 export type DeployResult = RunResult;
 
+/** 需要用户自己处理的错误码 → 给用户的操作提示；这类错误不交给 agent。 */
+const NEEDS_USER_CODES: Record<string, string> = {
+  E_SSH_PORT_BLOCKED:
+    '到云厂商控制台的安全组 / 防火墙放行新的 SSH 端口（TCP 入站），然后用 --resume 继续',
+};
+
 export interface OrchestratorDeps {
   vault: Vault;
   hosts: HostStore;
@@ -410,6 +416,11 @@ export class Orchestrator {
         multi ? `sshPassword.${role}` : 'sshPassword',
         await vault.get(hostSecretKeys.sshPassword(hostId)),
       );
+      // 本工具管理的私钥：只注册到共享脱敏器（不进 revealer，agent 不能使用私钥）
+      redactor.add(
+        multi ? `sshPrivateKey.${role}` : 'sshPrivateKey',
+        await vault.get(hostSecretKeys.sshPrivateKey(hostId)),
+      );
     }
 
     const recorder = deployments.recorder(ref, runId);
@@ -468,6 +479,13 @@ export class Orchestrator {
         const revealer = new Redactor();
         for (const [k, v] of Object.entries(roleSecrets[role] ?? {})) revealer.add(k, v);
         const who = await (sessions[i] as SshLike).exec('id -u', { timeoutMs: 15_000 });
+        const roleSecretMap = roleSecrets[role] ?? {};
+        // 库里已有本机生成的公钥：预先放进密钥表（resume 跳过 generate 时 install 仍能拿到）
+        const knownPub = await vault.get(hostSecretKeys.sshPublicKey(hostId));
+        if (knownPub) {
+          roleSecretMap.sshPublicKey = knownPub;
+          revealer.add('sshPublicKey', knownPub);
+        }
         const ctx: RunContext = {
           runId,
           role,
@@ -480,7 +498,9 @@ export class Orchestrator {
           planOptions: { agent: plan.options.agent, agentConfirm: plan.options.agentConfirm },
           ssh: sessions[i] as SshLike,
           isRoot: who.stdout.trim() === '0',
-          secrets: roleSecrets[role] ?? {},
+          secrets: roleSecretMap,
+          vault,
+          hosts,
           redactor,
           revealer,
           ui,
@@ -490,6 +510,7 @@ export class Orchestrator {
           signal: opts.signal,
           // targetFor 每次都重新读主机记录：运行中主机信息可能被修改
           reconnect: async () => connect(await this.targetFor(hostId)),
+          connectWith: (target) => connect(target, 15_000),
           ensureConnected: async (maxWaitSec = 60) => {
             if (!ctx.ssh.closed) return ctx.ssh;
             const deadline = Date.now() + maxWaitSec * 1000;
@@ -620,6 +641,18 @@ export class Orchestrator {
                 failedRole: role,
                 failure: result,
                 message: '已中断（进度已保存）',
+              };
+            }
+            const code = result.error?.code ?? '';
+            // 需要用户处理的错误（例如云厂商安全组）：在服务器上修不了，直接停下提示
+            const needsUser = NEEDS_USER_CODES[code];
+            if (needsUser) {
+              return {
+                failedStep: step,
+                failedRole: role,
+                failure: result,
+                message: `${code}：${result.error?.message ?? ''}`,
+                userAction: needsUser,
               };
             }
             const fix =

@@ -1,133 +1,32 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AgentRuntime } from '../agent/runtime.js';
-import { playbooksDir } from '../app.js';
-import { IncidentBook } from '../incidents/book.js';
 import { type Plan, PlanSchema } from '../plan/types.js';
 import { loadScheme } from '../playbook/loader.js';
-import { MemoryMasterKey, Vault } from '../secrets/vault.js';
-import type { ExecOptions, ExecResult, SshLike } from '../ssh/client.js';
-import { DeploymentStore, refFor } from '../store/deployments.js';
-import { type HostRecord, HostStore, hostSecretKeys } from '../store/hosts.js';
-import { Orchestrator } from './orchestrator.js';
+import { refFor } from '../store/deployments.js';
+import { HostStore } from '../store/hosts.js';
 import { registerLocalAction } from './runner.js';
+import {
+  addScheme,
+  type Behavior,
+  baseTestRoot,
+  makeHarness,
+  type Rule,
+  sleep,
+} from './test-helpers.js';
 import { SilentUi } from './ui.js';
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-// ---------------------------------------------------------------------------
-// 假 SSH
-// ---------------------------------------------------------------------------
-
-interface Behavior {
-  out?: string[];
-  code?: number;
-  delayMs?: number;
-  /** 本次执行时连接断开（会话变为 closed） */
-  disconnect?: boolean;
-}
-type Rule = Behavior | ((stdin: string, count: number) => Behavior);
-
-class FakeSsh implements SshLike {
-  closed = false;
-  readonly hostKey = 'fake-host-key';
-  constructor(
-    readonly hostId: string,
-    private readonly net: FakeNet,
-  ) {}
-
-  async exec(command: string, opts: ExecOptions = {}): Promise<ExecResult> {
-    if (this.closed) throw new Error('closed');
-    if (command === 'id -u') return { code: 0, stdout: '0\n', stderr: '' };
-    if (command !== 'bash -s' && command !== 'sudo -n bash -s') {
-      return { code: 1, stdout: '', stderr: `unexpected command ${command}` };
-    }
-    const stdin = opts.stdin ?? '';
-    const id = /export VP_STEP_ID=(\S+)/.exec(stdin)?.[1] ?? '?';
-    const callKey = `${this.hostId}/${id}`;
-    const count = (this.net.calls.get(callKey) ?? 0) + 1;
-    this.net.calls.set(callKey, count);
-    this.net.scripts.push({ hostId: this.hostId, stepId: id, stdin });
-    const rule = this.net.rules[callKey];
-    const b: Behavior = (typeof rule === 'function' ? rule(stdin, count) : rule) ?? {};
-    this.net.events.push(`start ${callKey}`);
-    if (b.delayMs) await sleep(b.delayMs);
-    this.net.events.push(`end ${callKey}`);
-    if (b.disconnect) {
-      this.closed = true;
-      return { code: null, stdout: '', stderr: '', disconnected: true };
-    }
-    const lines =
-      b.out ??
-      (id === 'tmod/probe/probe' ? ['::fact::os_family=apt', '::result::ok'] : ['::result::ok']);
-    const stdout = `${lines.join('\n')}\n`;
-    opts.onStdout?.(stdout);
-    return { code: b.code ?? 0, stdout, stderr: '' };
-  }
-  close(): void {
-    this.closed = true;
-  }
-  onClose(): void {}
-  forwardLocal(): Promise<never> {
-    return Promise.reject(new Error('not supported'));
-  }
-}
-
-class FakeNet {
-  rules: Record<string, Rule> = {};
-  readonly events: string[] = [];
-  readonly calls = new Map<string, number>();
-  readonly scripts: Array<{ hostId: string; stepId: string; stdin: string }> = [];
-  private readonly current = new Map<string, FakeSsh>();
-  connects = 0;
-  /** 地址 → 主机 id */
-  constructor(private readonly byAddress: Record<string, string>) {}
-
-  connect = async (target: { host: string }): Promise<SshLike> => {
-    const hostId = this.byAddress[target.host] as string;
-    const cur = this.current.get(hostId);
-    if (cur && !cur.closed) return cur;
-    this.connects++;
-    const s = new FakeSsh(hostId, this);
-    this.current.set(hostId, s);
-    return s;
-  };
-
-  scriptsOf(hostId: string): string[] {
-    return this.scripts.filter((s) => s.hostId === hostId).map((s) => s.stdin);
-  }
-}
 
 // ---------------------------------------------------------------------------
 // 测试用剧本根
 // ---------------------------------------------------------------------------
 
-const STEP = '#!/usr/bin/env bash\nstep_apply() { :; }\n';
-
 function testRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'vp-orch-root-'));
-  cpSync(join(playbooksDir(), 'versions.lock.yaml'), join(root, 'versions.lock.yaml'));
-  mkdirSync(join(root, 'tmod', 'probe'), { recursive: true });
-  writeFileSync(join(root, 'tmod', 'probe', 'probe.sh'), STEP);
-  writeFileSync(
-    join(root, 'tmod', 'probe', 'module.yaml'),
-    `id: tmod/probe
-version: 1.0.0
-title: probe
-osAdapter: false
-steps:
-  - { id: probe, title: 探测, script: probe.sh }
-`,
-  );
+  const root = baseTestRoot();
 
-  const scheme = (id: string, yaml: string, scripts: string[]) => {
-    const dir = join(root, 'schemes', id);
-    mkdirSync(join(dir, 'steps'), { recursive: true });
-    for (const s of scripts) writeFileSync(join(dir, 'steps', `${s}.sh`), STEP);
-    writeFileSync(join(dir, 'scheme.yaml'), yaml);
-  };
+  const scheme = (id: string, yaml: string, scripts: string[]) =>
+    addScheme(root, id, yaml, scripts);
 
   scheme(
     'uno',
@@ -237,35 +136,7 @@ async function harness(
   agent: () => Promise<AgentRuntime | null> = async () => null,
   ui: SilentUi = new SilentUi(),
 ) {
-  const dir = mkdtempSync(join(tmpdir(), 'vp-orch-'));
-  const root = testRoot();
-  const hosts = new HostStore(dir);
-  const vault = new Vault(join(dir, 'vault.json'), new MemoryMasterKey());
-  for (const [id, address] of Object.entries(HOSTS)) {
-    const h: HostRecord = {
-      id,
-      address,
-      sshPort: 22,
-      username: 'root',
-      auth: 'password',
-      createdAt: '',
-    };
-    hosts.upsert(h);
-    await vault.set(hostSecretKeys.sshPassword(id), `pw-${id}-secret`);
-  }
-  const net = new FakeNet(Object.fromEntries(Object.entries(HOSTS).map(([id, a]) => [a, id])));
-  const deployments = new DeploymentStore(dir);
-  const orch = new Orchestrator({
-    vault,
-    hosts,
-    deployments,
-    incidents: new IncidentBook(join(dir, 'incidents')),
-    ui,
-    agent,
-    connect: net.connect,
-    playbooksRoot: root,
-  });
-  return { dir, root, hosts, vault, net, ui, deployments, orch };
+  return makeHarness({ root: testRoot(), hosts: HOSTS, agent, ui });
 }
 
 function duoPlan(over: Partial<Plan> = {}): Plan {

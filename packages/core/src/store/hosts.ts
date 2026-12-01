@@ -9,7 +9,7 @@ export interface HostRecord {
   address: string;
   sshPort: number;
   username: string;
-  auth: 'password' | 'key';
+  auth: 'password' | 'key' | 'vault-key';
   /** auth=key 时的私钥路径（只存路径，不复制私钥内容） */
   keyPath?: string;
   /** 首次连接时记录的主机指纹（sha256 hex） */
@@ -30,6 +30,9 @@ export const RESERVED_HOST_ID = '_plans';
 export const hostSecretKeys = {
   sshPassword: (hostId: string) => `host/${hostId}/ssh-password`,
   keyPassphrase: (hostId: string) => `host/${hostId}/key-passphrase`,
+  /** 本工具生成并管理的私钥（OpenSSH 格式文本，auth=vault-key 时使用） */
+  sshPrivateKey: (hostId: string) => `host/${hostId}/ssh-private-key`,
+  sshPublicKey: (hostId: string) => `host/${hostId}/ssh-public-key`,
 };
 
 export class HostStore {
@@ -84,6 +87,9 @@ export async function sshTargetFor(host: HostRecord, vault: Vault): Promise<SshT
   if (host.auth === 'password') {
     target.password = await vault.get(hostSecretKeys.sshPassword(host.id));
     if (!target.password) throw new Error(`主机 ${host.id} 缺少 SSH 密码，请重新添加主机`);
+  } else if (host.auth === 'vault-key') {
+    target.privateKey = await vault.get(hostSecretKeys.sshPrivateKey(host.id));
+    if (!target.privateKey) throw new Error(`主机 ${host.id} 缺少 SSH 私钥（密钥库）`);
   } else {
     if (!host.keyPath) throw new Error(`主机 ${host.id} 缺少私钥路径`);
     target.privateKey = loadPrivateKey(host.keyPath);

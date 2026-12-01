@@ -40,6 +40,14 @@ export { Redactor } from './secrets/redact.js';
 export { Vault } from './secrets/vault.js';
 export { HostKeyMismatchError, loadPrivateKey, type SshLike, SshSession } from './ssh/client.js';
 export {
+  defaultExportDir,
+  type ExportKeyOptions,
+  type ExportKeyResult,
+  exportHostKey,
+  renderSshConfigBlock,
+  upsertSshConfig,
+} from './ssh/export-key.js';
+export {
   type DeploymentRef,
   type DeploymentState,
   DeploymentStore,
