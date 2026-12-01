@@ -13,11 +13,24 @@ step_apply() {
 }
 
 step_verify() {
+  local old p
   if vp_rollback_pending sshport; then
     vp_fail E_ROLLBACK_STILL_PENDING "回滚任务仍在等待执行"
   fi
-  # 如果回滚已经触发过（确认太晚），22 会重新监听
-  if vp_port_listening 22 || ! vp_port_listening "$NEW_PORT"; then
-    vp_fail E_SSH_PORT_ROLLED_BACK "SSH 端口已被自动回滚（确认太晚），需要重新执行 drop-old-port"
+  if ! vp_port_listening "$NEW_PORT"; then
+    vp_fail E_SSH_PORT_ROLLED_BACK "SSH 端口已被自动回滚（确认太晚）或新端口没有监听。请用 --from common/ssh-port/drop-old-port 重新执行（不要用 --resume）"
   fi
+  # 新端口本来就在旧端口集合里（没有改动）时没有需要关闭的端口
+  if ! old="$(os_ssh_old_ports_saved "$NEW_PORT")"; then
+    vp_fail E_SSH_PORT_NOT_READY "没有找到 add-port 保存的旧端口集合，请先成功执行 add-port"
+  fi
+  while read -r p; do
+    if [[ -z "$p" || "$p" == "$NEW_PORT" ]]; then
+      continue
+    fi
+    # 回滚触发过（确认太晚），旧端口会重新监听
+    if vp_port_listening "$p"; then
+      vp_fail E_SSH_PORT_ROLLED_BACK "SSH 端口已被自动回滚（确认太晚），旧端口 ${p} 重新在监听。请用 --from common/ssh-port/drop-old-port 重新执行（不要用 --resume）"
+    fi
+  done <<<"$old"
 }

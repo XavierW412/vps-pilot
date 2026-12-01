@@ -47,8 +47,10 @@ step_apply() {
 
 step_verify() {
   key__present || vp_fail E_SSH_KEY_MISSING "authorized_keys 里没有找到公钥"
-  # sshd 必须允许公钥登录
-  if sshd -T 2>/dev/null | grep -Fx 'pubkeyauthentication no' >/dev/null; then
+  # sshd 必须允许公钥登录（先存变量再 grep，避免管道下游提前退出）
+  local effective
+  effective="$(sshd -T 2>/dev/null || true)"
+  if grep -Fx 'pubkeyauthentication no' <<<"$effective" >/dev/null; then
     vp_fail E_SSH_PUBKEY_DISABLED "sshd 关闭了公钥登录（PubkeyAuthentication no）"
   fi
   vp_fact ssh_key_installed 1

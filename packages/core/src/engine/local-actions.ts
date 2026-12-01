@@ -87,7 +87,7 @@ function updateHost(ctx: RunContext, patch: Partial<HostRecord>): HostRecord {
 
 /** 让本角色的公钥可被占位符还原（公钥不是秘密，保持和其他密钥一致）；私钥只脱敏。 */
 function registerKeyPair(ctx: RunContext, privateKey: string, publicKey: string): void {
-  ctx.redactor.add('sshPrivateKey', privateKey);
+  ctx.redactor.add(`sshPrivateKey.${ctx.role}`, privateKey);
   ctx.secrets.sshPublicKey = publicKey;
   ctx.revealer.add('sshPublicKey', publicKey);
 }
@@ -115,6 +115,19 @@ registerLocalAction('ssh-keygen', async (ctx) => {
   if (existingPriv && existingPub) {
     registerKeyPair(ctx, existingPriv, existingPub);
     return outcome('satisfied', { log: ['密钥库里已有这台主机的 SSH 密钥，沿用'] });
+  }
+  if (existingPriv) {
+    // 有私钥没公钥：从私钥推出公钥补回，不重新生成（否则会丢掉已经装到 VPS 上的密钥）
+    const parsed = utils.parseKey(existingPriv);
+    const key = Array.isArray(parsed) ? parsed[0] : parsed;
+    if (!key || key instanceof Error) {
+      return failed('E_SSH_KEYGEN', '密钥库里的 SSH 私钥无法解析，无法推出公钥');
+    }
+    const comment = key.comment ? ` ${key.comment}` : ` vps-pilot@${id}`;
+    const publicKey = `${key.type} ${key.getPublicSSH().toString('base64')}${comment}`;
+    await ctx.vault.set(hostSecretKeys.sshPublicKey(id), publicKey);
+    registerKeyPair(ctx, existingPriv, publicKey);
+    return outcome('satisfied', { log: ['已从库里的私钥推出公钥并补回密钥库'] });
   }
   const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const pair = utils.generateKeyPairSync('ed25519', { comment: `vps-pilot@${id}-${date}` });
@@ -183,8 +196,8 @@ registerLocalAction('ssh-port-probe', async (ctx, _step, withParams) => {
     return failed(
       'E_SSH_PORT_BLOCKED',
       `从本机连不上新端口 ${port}（${err instanceof Error ? err.message : String(err)}）。` +
-        `请到云厂商控制台的安全组 / 防火墙放行 TCP ${port}，然后用 --resume 继续。` +
-        '旧端口仍然可用，没有失联',
+        `新端口还连不上；当前连接用的端口未被关闭（关闭旧端口在后面的步骤，且有自动回滚）。` +
+        `请到云厂商安全组放行 TCP ${port} 后用 --resume 继续`,
     );
   }
   if (latest.sshPort === port) {

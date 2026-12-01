@@ -62,8 +62,16 @@ step_apply() {
   vp_fact disk_free_mb "$(df -Pm / | awk 'NR==2 {print $4}')"
 
   local sshd_port=""
-  if vp_have sshd; then
-    sshd_port="$(sshd -T 2>/dev/null | awk '/^port / && !f {print $2; f = 1}')"
+  # socket 激活（ssh.socket active）时监听端口由 socket 决定，sshd -T 的 port 只是配置值
+  if vp_have systemctl && systemctl is-active --quiet ssh.socket 2>/dev/null; then
+    local listen
+    listen="$(systemctl show ssh.socket -p Listen 2>/dev/null || true)"
+    sshd_port="$(awk '/^Listen=/ && !f {a = $1; sub(/^Listen=/, "", a); sub(/.*:/, "", a); print a; f = 1}' <<<"$listen")"
+  fi
+  if [[ -z "$sshd_port" ]] && vp_have sshd; then
+    local cfg
+    cfg="$(sshd -T 2>/dev/null || true)"
+    sshd_port="$(awk '$1 == "port" && !f {print $2; f = 1}' <<<"$cfg")"
   fi
   vp_fact ssh_port "${sshd_port:-${IN_SSH_PORT:-22}}"
 

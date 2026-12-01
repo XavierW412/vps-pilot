@@ -1,5 +1,5 @@
 id: common/sshd-harden
-version: 0.1.0
+version: 0.1.1
 title: SSH 加固（关闭密码登录）
 description: |
   只允许密钥登录：关闭密码和键盘交互认证，root 只能用密钥登录。

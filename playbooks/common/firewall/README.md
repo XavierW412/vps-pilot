@@ -47,7 +47,7 @@ ssh-recheck  在你本机新开一条 SSH 连接
 
 - **check**：回滚定时器已经不在等待中。
 - **apply**：停止 `vps-pilot-rollback-firewall.timer`。
-- **verify**：定时器已停止，并且防火墙仍然是开启状态。如果确认得太晚、回滚已经执行过，防火墙会是关闭的，这时报 `E_FW_ROLLED_BACK`，需要重新执行 enable。
+- **verify**：定时器已停止，并且防火墙仍然是开启状态。如果确认得太晚、回滚已经执行过，防火墙会是关闭的，这时报 `E_FW_ROLLED_BACK`，报错会提示用 `--from common/firewall/enable` 重新执行（不是 `--resume`）。
 - **错误码**：`E_ROLLBACK_STILL_PENDING`、`E_FW_ROLLED_BACK`
 
 ## 注意

@@ -20,16 +20,20 @@ async function unitHarness(): Promise<Harness> {
 }
 
 /** 手工拼一个够本地动作用的上下文（本地动作只用到这些字段）。 */
-function fakeCtx(h: Harness): RunContext {
-  const host = h.hosts.require('solo');
+function fakeCtx(
+  h: Harness,
+  o: { hostId?: string; role?: string; redactor?: Redactor } = {},
+): RunContext {
+  const host = h.hosts.require(o.hostId ?? 'solo');
+  const role = o.role ?? 'main';
   const revealer = new Redactor();
   const ctx = {
-    role: 'main',
+    role,
     host,
-    roleHosts: { main: host },
+    roleHosts: { [role]: host },
     facts: {},
     secrets: {},
-    redactor: new Redactor(),
+    redactor: o.redactor ?? new Redactor(),
     revealer,
     vault: h.vault,
     hosts: h.hosts,
@@ -71,7 +75,7 @@ describe('ssh-keygen', () => {
     expect(pub).toMatch(/^ssh-ed25519 [A-Za-z0-9+/=]+ vps-pilot@solo-\d{8}$/);
     expect(ctx.secrets.sshPublicKey).toBe(pub);
     // 私钥：能被脱敏，但 revealer 不认识（agent 不能使用私钥）
-    expect(ctx.redactor.redact(priv as string)).toBe('{{secret:sshPrivateKey}}');
+    expect(ctx.redactor.redact(priv as string)).toBe('{{secret:sshPrivateKey.main}}');
     expect(ctx.revealer.names()).toEqual(['sshPublicKey']);
     expect(ctx.revealer.reveal('{{secret:sshPrivateKey}}')).toBe('{{secret:sshPrivateKey}}');
     expect(ctx.secrets.sshPrivateKey).toBeUndefined();
@@ -86,7 +90,36 @@ describe('ssh-keygen', () => {
     expect(r.status).toBe('satisfied');
     expect(await h.vault.get(hostSecretKeys.sshPrivateKey('solo'))).toBe(before);
     expect(ctx.secrets.sshPublicKey).toBe(await h.vault.get(hostSecretKeys.sshPublicKey('solo')));
-    expect(ctx.redactor.redact(before as string)).toBe('{{secret:sshPrivateKey}}');
+    expect(ctx.redactor.redact(before as string)).toBe('{{secret:sshPrivateKey.main}}');
+  });
+
+  it('只有私钥没有公钥：从私钥推出公钥补回，不重新生成', async () => {
+    const h = await unitHarness();
+    await run(fakeCtx(h), 'ssh-keygen');
+    const priv = (await h.vault.get(hostSecretKeys.sshPrivateKey('solo'))) as string;
+    const pub = (await h.vault.get(hostSecretKeys.sshPublicKey('solo'))) as string;
+    await h.vault.delete(hostSecretKeys.sshPublicKey('solo'));
+    const ctx = fakeCtx(h);
+    const r = await run(ctx, 'ssh-keygen');
+    expect(r.status).toBe('satisfied');
+    expect(await h.vault.get(hostSecretKeys.sshPrivateKey('solo'))).toBe(priv);
+    expect(await h.vault.get(hostSecretKeys.sshPublicKey('solo'))).toBe(pub);
+    expect(ctx.secrets.sshPublicKey).toBe(pub);
+  });
+
+  it('两个角色都生成密钥：任一私钥出现在日志里都会被脱敏', async () => {
+    const h = await makeHarness({
+      root: baseTestRoot(),
+      hosts: { a: '10.0.0.4', b: '10.0.0.5' },
+    });
+    const shared = new Redactor();
+    await run(fakeCtx(h, { hostId: 'a', role: 'a', redactor: shared }), 'ssh-keygen');
+    await run(fakeCtx(h, { hostId: 'b', role: 'b', redactor: shared }), 'ssh-keygen');
+    const privA = (await h.vault.get(hostSecretKeys.sshPrivateKey('a'))) as string;
+    const privB = (await h.vault.get(hostSecretKeys.sshPrivateKey('b'))) as string;
+    expect(privA).not.toBe(privB);
+    expect(shared.redact(`x ${privA} y`)).not.toContain('PRIVATE KEY');
+    expect(shared.redact(`x ${privB} y`)).not.toContain('PRIVATE KEY');
   });
 });
 
@@ -155,6 +188,8 @@ describe('ssh-port-probe', () => {
     expect(r.error?.message).toContain('安全组');
     expect(r.error?.message).toContain('TCP 2222');
     expect(r.error?.message).toContain('--resume');
+    expect(r.error?.message).toContain('当前连接用的端口未被关闭');
+    expect(r.error?.message).not.toContain('没有失联');
     expect(h.hosts.require('solo').sshPort).toBe(22);
     expect(ctx.host.sshPort).toBe(22);
   });
@@ -308,5 +343,53 @@ describe('编排器：E_SSH_PORT_BLOCKED 直接停下，不交给 agent', () => 
     expect(res.userAction).toContain('安全组');
     expect(agentCalls).toBe(0);
     expect(h.hosts.require('solo').sshPort).toBe(22);
+  });
+});
+
+describe('编排器：ssh-port 成功路径', () => {
+  it('add-port → probe → drop-old-port → ssh-recheck：主机记录改为新端口，recheck 用新端口和私钥', async () => {
+    const h = await makeHarness({ root: flowRoot(), hosts: { solo: '10.0.0.3' } });
+    const res = await h.orch.run(planFor('portflow'));
+    expect(res.ok, res.message).toBe(true);
+    expect(h.hosts.require('solo').sshPort).toBe(2222);
+    const priv = (await h.vault.get(hostSecretKeys.sshPrivateKey('solo'))) as string;
+    const stepIds = h.net.scripts.map((s) => s.stepId);
+    const iAdd = stepIds.indexOf('common/ssh-port/add-port');
+    const iDrop = stepIds.indexOf('common/ssh-port/drop-old-port');
+    expect(iAdd).toBeGreaterThanOrEqual(0);
+    expect(iDrop).toBeGreaterThan(iAdd);
+    // probe 之后的新连接（含 ssh-recheck）都用新端口 + 私钥
+    const last = h.net.targets.at(-1);
+    expect(last?.port).toBe(2222);
+    expect(last?.privateKey).toBe(priv);
+    expect(last?.password).toBeUndefined();
+  });
+});
+
+describe('编排器：E_SSH_RECHECK 直接停下，不交给 agent', () => {
+  it('提示等待自动回滚，不调用 agent', async () => {
+    let agentCalls = 0;
+    const h = await makeHarness({
+      root: flowRoot(),
+      hosts: { solo: '10.0.0.3' },
+      agent: async () => {
+        agentCalls++;
+        return null;
+      },
+    });
+    // drop-old-port 执行之后，新端口的新连接失败（模拟 recheck 连不上）
+    h.net.rejectConnect = (t) =>
+      t.port === 2222 && h.net.scripts.some((s) => s.stepId === 'common/ssh-port/drop-old-port')
+        ? 'connect ETIMEDOUT'
+        : undefined;
+    const res: { ok: boolean; failure?: StepOutcome; userAction?: string } = await h.orch.run(
+      planFor('portflow'),
+    );
+    expect(res.ok).toBe(false);
+    expect(res.failure?.error?.code).toBe('E_SSH_RECHECK');
+    expect(res.userAction).toContain('自动回滚');
+    expect(res.userAction).toContain('--from');
+    expect(res.userAction).toContain('300');
+    expect(agentCalls).toBe(0);
   });
 });

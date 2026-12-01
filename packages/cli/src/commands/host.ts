@@ -194,9 +194,20 @@ export function registerHostCommands(program: Command, getEnv: () => Promise<Env
   host
     .command('remove <id>')
     .description('删除主机及其保存的密码、部署密钥')
-    .action(async (id: string) => {
+    .option('-y, --yes', '不再确认')
+    .action(async (id: string, o: { yes?: boolean }) => {
       const env = await getEnv();
-      env.hosts.require(id);
+      const h = env.hosts.require(id);
+      if (h.auth === 'vault-key' && !o.yes) {
+        p.log.warn(
+          '这会删除登录这台机器的唯一私钥；如果已关闭密码登录，删除后将无法登录。' +
+            `建议先运行 vps-pilot host export-key ${id}`,
+        );
+        if (!(await askConfirm(`确定删除主机 ${id} 及其私钥吗？`, false))) {
+          p.log.info('已取消');
+          return;
+        }
+      }
       env.hosts.remove(id);
       await env.vault.deletePrefix(`host/${id}/`);
       await env.vault.deletePrefix(`deploy/${id}/`);

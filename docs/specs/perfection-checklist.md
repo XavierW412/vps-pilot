@@ -145,7 +145,7 @@
 | 9.1 | 生成         | 工具自动生成，**每台机器一把独立的 ed25519 密钥**（一台泄露不影响其他）                                                                                                                                                               |
 | 9.2 | 命名         | 文件名 `<主机>_ed25519`；注释 `<邮箱或 vps-pilot>@<主机>-<日期>`，在服务器的 authorized_keys 里一眼认得出                                                                                                                             |
 | 9.3 | 存放         | 主存储：本地加密密钥库（工具自己用，不需要口令）。可选导出到独立目录 `~/.ssh/vps-pilot/`（Windows：`%USERPROFILE%\.ssh\vps-pilot\`），权限 600，**与你自己的其他密钥分开、不混用**                                                    |
-| 9.4 | 方便自己登录 | 导出时同时生成 `~/.ssh/vps-pilot/config` 并在 `~/.ssh/config` 里 Include 一行；之后 `ssh lisa` 就能直接登录（`IdentitiesOnly yes`，不会拿别的密钥去试）                                                                               |
+| 9.4 | 方便自己登录 | 导出时同时生成 `~/.ssh/vps-pilot/config`，**只打印需要加到 `~/.ssh/config` 的 Include 提示，不改用户的 `~/.ssh/config`**；用户自己加上后 `ssh lisa` 就能直接登录（`IdentitiesOnly yes`，不会拿别的密钥去试）                          |
 | 9.5 | 导出加密     | 导出的私钥默认设置口令（配合系统 ssh-agent，只输一次）；不想要口令可以选择不加。**现状**：ssh2 不能给已有私钥重新加密，`host export-key` 目前导出不加口令的私钥（靠 0600 权限保护，提示用户自行 `ssh-keygen -p` 加口令），所以保持 🟡 |
 | 9.6 | 轮换         | `vps-pilot host rotate-key <主机>`：生成新密钥 → 装上 → 新连接验证 → 删除旧公钥                                                                                                                                                       |
 | 9.7 | 密码管理器   | 可选：导入 1Password / Bitwarden 的 SSH agent（它们都支持 ed25519），自己登录更方便；工具本身仍用本地密钥库，不依赖第三方，所以没有额外的使用负担                                                                                     |

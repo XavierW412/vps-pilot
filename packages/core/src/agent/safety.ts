@@ -17,6 +17,14 @@ const BLOCK: Array<[RegExp, string]> = [
   [/\binit\s+[06]\b/, '重启或关机'],
   [/\bsystemctl\s+(reboot|poweroff|halt|kexec)\b/, '重启或关机'],
   [/\b(passwd|chpasswd|usermod|userdel|deluser)\b/, '修改系统账号'],
+  [
+    /(?=[\s\S]*vps-pilot-rollback)(?=[\s\S]*(?:\b(?:stop|disable|mask|kill|pkill|rm|unlink|mv|truncate|shred|reset-failed|revert)\b|>))/,
+    '操作自动回滚定时器（取消回滚会导致失联后无法恢复）',
+  ],
+  [
+    /(?=[\s\S]*\/var\/lib\/vps-pilot\/\S*rollback)(?=[\s\S]*(?:\b(?:rm|unlink|mv|truncate|shred)\b|>))/,
+    '删除或修改自动回滚记录',
+  ],
   [/authorized_keys/, '修改 SSH 授权密钥'],
   [/\bcurl\b[^|]*\|\s*(sudo\s+)?(ba)?sh\b/, '下载并直接执行未经校验的脚本'],
   [/\bwget\b[^|]*\|\s*(sudo\s+)?(ba)?sh\b/, '下载并直接执行未经校验的脚本'],

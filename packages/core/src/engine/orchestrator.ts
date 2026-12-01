@@ -81,9 +81,18 @@ export interface RunResult {
 export type DeployResult = RunResult;
 
 /** 需要用户自己处理的错误码 → 给用户的操作提示；这类错误不交给 agent。 */
-const NEEDS_USER_CODES: Record<string, string> = {
+const NEEDS_USER_CODES: Record<string, string | ((step: ResolvedStep) => string)> = {
   E_SSH_PORT_BLOCKED:
     '到云厂商控制台的安全组 / 防火墙放行新的 SSH 端口（TCP 入站），然后用 --resume 继续',
+  // 新连接连不上：VPS 上的自动回滚还在计时，agent 不能碰它（取消回滚会导致永久失联）
+  E_SSH_RECHECK: (step) => {
+    const raw = step.withRaw.rollbackSec;
+    const sec = raw && /^\d+$/.test(raw) ? raw : '300';
+    return (
+      `VPS 上的自动回滚任务会在约 ${sec} 秒内恢复之前的配置。` +
+      '之后检查网络 / 云厂商安全组，再用 --from <上一个危险步骤> 重新执行'
+    );
+  },
 };
 
 export interface OrchestratorDeps {
@@ -645,7 +654,9 @@ export class Orchestrator {
             }
             const code = result.error?.code ?? '';
             // 需要用户处理的错误（例如云厂商安全组）：在服务器上修不了，直接停下提示
-            const needsUser = NEEDS_USER_CODES[code];
+            const needsUserEntry = NEEDS_USER_CODES[code];
+            const needsUser =
+              typeof needsUserEntry === 'function' ? needsUserEntry(step) : needsUserEntry;
             if (needsUser) {
               return {
                 failedStep: step,

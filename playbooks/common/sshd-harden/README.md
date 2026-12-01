@@ -24,7 +24,7 @@ verify 用 `sshd -T` 检查**实际生效**的值。
 
 撤销：删除该文件并 `systemctl reload ssh`。
 
-- **错误码**：`E_SSH_KEY_NOT_VERIFIED`、`E_SSHD_NO_INCLUDE`、`E_SSHD_CONFIG`、`E_SSHD_HARDEN`、`E_ROLLBACK_STILL_PENDING`、`E_SSHD_ROLLED_BACK`
+- **错误码**：`E_SSH_KEY_NOT_VERIFIED`、`E_SSHD_NO_INCLUDE`、`E_SSHD_CONFIG`、`E_SSHD_HARDEN`、`E_ROLLBACK_STILL_PENDING`、`E_SSHD_ROLLED_BACK`（提示用 `--from common/sshd-harden/disable-password` 重新执行，不是 `--resume`）
 
 ## SSH 端口（不在本模块，默认不改）
 

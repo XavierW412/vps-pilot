@@ -1,5 +1,5 @@
 id: common/firewall
-version: 1.0.0
+version: 1.0.1
 title: 防火墙
 description: |
   开启 ufw，只放行 SSH 端口和指定端口。开启前先安排定时回滚（防失联），

@@ -1,10 +1,10 @@
 id: common/ssh-port
-version: 0.1.0
+version: 0.2.0
 title: 修改 SSH 端口（新旧并存 → 测通 → 关旧端口）
 description: |
-  可选项，默认不启用（见 docs/design.md D24）。流程：先让 sshd 同时监听 22 和新端口，
-  本机从新端口连一次确认通了（连不上就提示去云厂商安全组放行），再安排自动回滚、关闭 22，
-  用新连接确认后取消回滚。放行 ufw、更新 fail2ban 的端口。
+  可选项，默认不启用（见 docs/design.md D24）。流程：先让 sshd 同时监听当前端口（OLD，不一定是 22）和新端口，
+  本机从新端口连一次确认通了（连不上就提示去云厂商安全组放行），再安排自动回滚、关闭旧端口，
+  用新连接确认后取消回滚。放行 ufw、更新 fail2ban 的端口。新端口已在当前端口里则无需改动。
   需要编排器支持本地动作 ssh-port-probe（读取参数 newPort，成功后把本地主机记录的端口改成新端口）。
 params:
   newPort:
@@ -15,7 +15,7 @@ params:
     default: "300"
 steps:
   - id: add-port
-    title: 让 sshd 同时监听 22 和新端口
+    title: 让 sshd 同时监听当前端口和新端口
     script: add-port.sh
     risk: normal
     timeoutSec: 120
@@ -27,7 +27,7 @@ steps:
     timeoutSec: 60
     estimateSec: 5
   - id: drop-old-port
-    title: 关闭 22 端口（已安排自动回滚）
+    title: 关闭旧端口（已安排自动回滚）
     script: drop-old-port.sh
     risk: dangerous
     timeoutSec: 120

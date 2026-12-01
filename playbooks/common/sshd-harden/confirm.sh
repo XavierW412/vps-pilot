@@ -14,5 +14,5 @@ step_verify() {
     vp_fail E_ROLLBACK_STILL_PENDING "回滚任务仍在等待执行"
   fi
   [[ -f /etc/ssh/sshd_config.d/01-vps-pilot.conf ]] ||
-    vp_fail E_SSHD_ROLLED_BACK "加固配置已被自动回滚（确认太晚），需要重新执行 disable-password"
+    vp_fail E_SSHD_ROLLED_BACK "加固配置已被自动回滚（确认太晚）。请用 --from common/sshd-harden/disable-password 重新执行（不要用 --resume）"
 }
