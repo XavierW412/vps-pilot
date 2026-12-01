@@ -35,7 +35,7 @@ describe('PKCS#10 CSR', () => {
       writeFileSync(join(dir, 'x.csr'), csrPem);
       const r = openssl(['req', '-in', 'x.csr', '-noout', '-verify', '-text'], dir);
       expect(r.status, r.stderr).toBe(0);
-      expect(r.stderr).toContain('verify OK');
+      expect(`${r.stdout}\n${r.stderr}`).toContain('verify OK');
       expect(r.stdout).toMatch(new RegExp(`Subject: CN\\s*=\\s*${host.replaceAll('.', '\\.')}`));
       expect(r.stdout).toContain(`DNS:${host}`);
       expect(r.stdout).toContain('ecdsa-with-SHA256');
