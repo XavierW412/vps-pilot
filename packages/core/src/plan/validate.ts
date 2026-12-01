@@ -1,6 +1,7 @@
 import { resolveInputs } from '../playbook/inputs.js';
 import type { LoadedScheme } from '../playbook/types.js';
 import type { HostStore } from '../store/hosts.js';
+import { portInputValues } from './ssh-port.js';
 import type { Plan } from './types.js';
 
 /** 校验部署计划与方案、主机库是否一致；返回中文错误列表（空 = 合法）。 */
@@ -45,6 +46,10 @@ export function validatePlan(
   }
   if (sec.sshPort !== 22 && !sec.sshKeyLogin) {
     errors.push('修改 SSH 端口需要开启密钥登录（改端口流程依赖密钥连接）');
+  }
+
+  if (sec.sshPort !== 22 && portInputValues(scheme, plan.inputs).includes(sec.sshPort)) {
+    errors.push(`SSH 端口不能与节点端口相同（${sec.sshPort}）`);
   }
 
   for (const k of Object.keys(plan.inputs)) {

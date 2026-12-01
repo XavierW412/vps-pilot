@@ -16,6 +16,7 @@ export { SilentUi, type Ui } from './engine/ui.js';
 export * from './export/reality.js';
 export { type Incident, IncidentBook } from './incidents/book.js';
 export { type Conflict, type ConflictOptions, detectConflicts } from './plan/conflicts.js';
+export { avoidPorts, defaultSshPort, portInputValues } from './plan/ssh-port.js';
 export { PlanStore } from './plan/store.js';
 export {
   LEGACY_SECURITY,

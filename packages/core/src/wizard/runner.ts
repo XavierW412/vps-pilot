@@ -43,8 +43,14 @@ function reject(
   }
 }
 
-function applyValue(node: WizardNode, draft: Draft, value: string | boolean): void {
+function applyValue(
+  node: WizardNode,
+  draft: Draft,
+  value: string | boolean,
+  ctx: WizardContext,
+): void {
   if (node.kind === 'confirm') node.apply(draft, value as boolean);
+  else if (node.kind === 'select') node.apply(draft, value as string, ctx);
   else node.apply(draft, value as string);
 }
 
@@ -66,7 +72,7 @@ export async function runWizard(
     const node = tree[i] as WizardNode;
     if (node.when && !node.when(draft, ctx)) {
       const v = node.skipValue?.(draft, ctx);
-      if (v !== undefined) applyValue(node, draft, v);
+      if (v !== undefined) applyValue(node, draft, v, ctx);
       i++;
       continue;
     }
@@ -87,7 +93,7 @@ export async function runWizard(
       continue;
     }
     history.push({ index: i, snapshot: structuredClone(draft) });
-    applyValue(node, draft, answer.value);
+    applyValue(node, draft, answer.value, ctx);
     i++;
   }
   return draftToPlan(draft);

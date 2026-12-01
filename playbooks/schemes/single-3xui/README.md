@@ -21,13 +21,13 @@
 
 SSH 与防火墙相关的选项由部署计划的 `security` 提供（模板 `${security.*}`），方案按它们决定是否执行对应模块：
 
-| 选项                       | 控制的模块                                                                                  | 默认            |
-| -------------------------- | ------------------------------------------------------------------------------------------- | --------------- |
-| `security.fail2ban`        | `common/security`（fail2ban）                                                               | 由计划决定      |
-| `security.sshKeyLogin`     | `common/ssh-key`（装公钥并切换为密钥登录，登录用户取 `${host.username}`）                   | 由计划决定      |
-| `security.disablePassword` | `common/sshd-harden`（关闭密码登录，依赖密钥登录已验证）                                    | 由计划决定      |
-| `security.sshPortChanged`  | `common/ssh-port`（新端口 `security.sshPort`；需要你去云厂商安全组放行新端口）              | 默认不改（D24） |
-| `security.firewall`        | `common/firewall`（ufw，带自动回滚）；测试中发现会断开已建立的 SSH 连接，原因查明前默认关闭 | 关闭            |
+| 选项                       | 控制的模块                                                                                  | 默认                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `security.fail2ban`        | `common/security`（fail2ban）                                                               | 由计划决定                                                                       |
+| `security.sshKeyLogin`     | `common/ssh-key`（装公钥并切换为密钥登录，登录用户取 `${host.username}`）                   | 由计划决定                                                                       |
+| `security.disablePassword` | `common/sshd-harden`（关闭密码登录，依赖密钥登录已验证）                                    | 由计划决定                                                                       |
+| `security.sshPortChanged`  | `common/ssh-port`（新端口 `security.sshPort`；需要你去云厂商安全组放行新端口）              | 默认随机 10000–19999（已改过端口的主机沿用；可指定，含 22；手写计划省略时为 22） |
+| `security.firewall`        | `common/firewall`（ufw，带自动回滚）；测试中发现会断开已建立的 SSH 连接，原因查明前默认关闭 | 关闭                                                                             |
 
 执行顺序：fail2ban → ssh-key → sshd-harden → ssh-port，之后才安装 3x-ui，防火墙（若开启）放行的 SSH 端口是改后的端口。
 原来的输入 `enableFirewall` 已删除（方案 0.3.0），改由 `security.firewall` 控制。

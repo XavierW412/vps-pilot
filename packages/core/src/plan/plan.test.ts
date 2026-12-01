@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadScheme } from '../playbook/loader.js';
 import type { HostRecord } from '../store/hosts.js';
+import { avoidPorts, defaultSshPort } from './ssh-port.js';
 import { PlanStore } from './store.js';
 import {
   LEGACY_SECURITY,
@@ -131,6 +132,40 @@ describe('PlanStore', () => {
     writeFileSync(store.path('broken'), 'not: [valid');
     writeFileSync(`${store.path('good')}.tmp`, 'x');
     expect(store.names()).toEqual(['broken', 'good']);
+  });
+});
+
+describe('validatePlan：SSH 端口与节点端口', () => {
+  const single = loadScheme('single-3xui');
+  it('SSH 端口等于 port 类型输入（含默认值 443）时报错；22 或不同端口通过', () => {
+    const mk = (security: Record<string, unknown>, inputs: Record<string, string> = {}) =>
+      PlanSchema.parse({
+        schemaVersion: 1,
+        name: 'p',
+        scheme: 'single-3xui',
+        hosts: { main: 'h1' },
+        systemState: { h1: 'fresh' },
+        security,
+        inputs,
+      });
+    expect(validatePlan(mk({ sshPort: 443 }), single, hosts).join()).toMatch(/不能与节点端口相同/);
+    expect(
+      validatePlan(mk({ sshPort: 8443 }, { inboundPort: '8443' }), single, hosts).join(),
+    ).toMatch(/不能与节点端口相同/);
+    expect(validatePlan(mk({ sshPort: 12345 }), single, hosts)).toEqual([]);
+    expect(validatePlan(mk({ sshPort: 22 }), single, hosts)).toEqual([]);
+  });
+});
+
+describe('defaultSshPort', () => {
+  it('顺序：主机现有端口 → 上次部署端口 → 随机（避开节点端口）', () => {
+    expect(defaultSshPort({ hostPorts: [12345], previousPort: 15000, random: 11000 })).toBe(12345);
+    expect(defaultSshPort({ hostPorts: [22], previousPort: 15000, random: 11000 })).toBe(15000);
+    expect(defaultSshPort({ hostPorts: [22], random: 11000 })).toBe(11000);
+    expect(defaultSshPort({ hostPorts: [22], random: 11000, taken: [11000] })).toBe(11001);
+    const r = defaultSshPort({ hostPorts: [22] });
+    expect(r).toBeGreaterThanOrEqual(10000);
+    expect(avoidPorts(19999, [19999])).toBe(10000);
   });
 });
 

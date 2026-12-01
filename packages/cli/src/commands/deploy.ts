@@ -2,10 +2,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as p from '@clack/prompts';
 import {
+  defaultSshPort,
   type InputDef,
+  LEGACY_SECURITY,
   listSchemes,
   loadScheme,
   Orchestrator,
+  portInputValues,
   type RunResult,
   recommendedSecurity,
   type SchemeDef,
@@ -106,17 +109,34 @@ export interface DeployCliOptions {
   securityExplicit?: boolean;
 }
 
+/** 没指定 --ssh-port 时用来决定默认端口的现状。 */
+export interface SshPortContext {
+  /** 主机记录里的端口（≠ 22 说明已改过，沿用） */
+  hostPort?: number;
+  /** 该主机同方案上次部署状态里的端口 */
+  previousPort?: number;
+  /** 节点端口（方案 port 类型输入的取值），随机端口要避开 */
+  taken?: number[];
+}
+
 /**
  * deploy 的 --keep-password / --no-ssh-key / --ssh-port 映射为计划的安全选项。
- * 没指定端口时随机一个高位端口；关闭密钥登录时端口强制 22。
+ * 没指定端口时按顺序取：主机记录端口 ≠ 22 → 上次部署的端口 → 随机高位端口；
+ * 关闭密钥登录时端口强制 22。
  */
-export function securityFromOptions(o: {
-  keepPassword?: boolean;
-  sshKey?: boolean;
-  sshPort?: number;
-}): Security {
+export function securityFromOptions(
+  o: { keepPassword?: boolean; sshKey?: boolean; sshPort?: number },
+  port: SshPortContext = {},
+): Security {
   const security: Security = recommendedSecurity();
-  if (o.sshPort !== undefined) security.sshPort = o.sshPort;
+  security.sshPort =
+    o.sshPort ??
+    defaultSshPort({
+      hostPorts: [port.hostPort ?? 22],
+      previousPort: port.previousPort,
+      taken: port.taken,
+      random: security.sshPort,
+    });
   if (o.keepPassword) security.disablePassword = false;
   if (o.sshKey === false) {
     security.sshKeyLogin = false;
@@ -128,17 +148,18 @@ export function securityFromOptions(o: {
 
 /**
  * 续跑（resume / --from / --only）且用户没有显式传安全参数时，沿用上次的安全选项；
- * 否则按命令行参数。续跑时即使显式传了别的参数，没指定端口也沿用上次的端口（不重新随机）。
+ * 否则按命令行参数，没指定端口时按 securityFromOptions 的顺序取默认值
+ * （上次部署的端口也会沿用，不会把已改过端口的机器再改一次）。
  */
 export function resolveSecurity(
   o: { keepPassword?: boolean; sshKey?: boolean; sshPort?: number },
   explicit: boolean,
   continuing: boolean,
   previous: { security: Security } | null,
+  port: Omit<SshPortContext, 'previousPort'> = {},
 ): Security {
   if (continuing && !explicit && previous) return { ...previous.security };
-  const sshPort = o.sshPort ?? (continuing ? previous?.security.sshPort : undefined);
-  return securityFromOptions({ ...o, sshPort });
+  return securityFromOptions(o, { ...port, previousPort: previous?.security.sshPort });
 }
 
 /** 把安全选项还原成 deploy 的命令行参数（用于失败后打印的续跑命令）。 */
@@ -234,12 +255,21 @@ export async function deployInteractive(env: Env, opts: DeployCliOptions): Promi
     };
   }
 
-  const security = resolveSecurity(
-    opts,
-    Boolean(opts.securityExplicit),
-    (resume || partial) && Boolean(previous),
-    previous,
-  );
+  const isReset = schemeId === 'reset';
+  const taken = portInputValues(scheme, inputs);
+  // reset 不计算 / 不随机安全选项：固定用不改端口的值
+  const security: Security = isReset
+    ? { ...LEGACY_SECURITY }
+    : resolveSecurity(
+        opts,
+        Boolean(opts.securityExplicit),
+        (resume || partial) && Boolean(previous),
+        previous,
+        { hostPort: host.sshPort, taken },
+      );
+  if (!isReset && security.sshPort !== 22 && taken.includes(security.sshPort)) {
+    throw new Error(`SSH 端口不能与节点端口相同（${security.sshPort}），请换一个 --ssh-port`);
+  }
 
   const noAgent = opts.agent === false;
   if (noAgent) {
@@ -291,7 +321,11 @@ export async function deployInteractive(env: Env, opts: DeployCliOptions): Promi
     abort.dispose();
   }
 
-  await printRunResult(env, result, `vps-pilot deploy ${host.id}${securityArgs(security)}`);
+  await printRunResult(
+    env,
+    result,
+    isReset ? `vps-pilot reset ${host.id}` : `vps-pilot deploy ${host.id}${securityArgs(security)}`,
+  );
 }
 
 /** 失败时的提示文本（纯函数，便于测试）。 */
@@ -311,6 +345,14 @@ export function failureSummary(
   const key = result.failedStep?.key;
   // 多角色时 --only 要写 角色:步骤
   const step = key && result.multiRole && result.failedRole ? `${result.failedRole}:${key}` : key;
+  if (/^vps-pilot reset /.test(rerunCommand)) {
+    // reset 每次都是重新执行，没有 --resume / --only
+    return {
+      error: `还原未完成：${result.message ?? '未知原因'}`,
+      warnings,
+      hint: `重新运行：${pc.cyan(rerunCommand)}\n日志：${result.logFile}`,
+    };
+  }
   const hint = [
     `从中断处继续：${pc.cyan(`${rerunCommand} --resume`)}`,
     step ? `只重跑失败的步骤：${pc.cyan(`${rerunCommand} --only ${step}`)}` : '',

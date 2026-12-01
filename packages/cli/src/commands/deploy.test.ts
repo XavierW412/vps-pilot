@@ -86,6 +86,18 @@ describe('parseSshPort', () => {
   });
 });
 
+describe('failureSummary：reset', () => {
+  it('reset 失败只提示重新运行 reset，不带 --resume / 安全参数', () => {
+    const f = failureSummary(
+      { message: 'x', logFile: '/l', failedStep: { key: 'a/b' } as never },
+      'vps-pilot reset h1',
+    );
+    expect(f.hint).toContain('vps-pilot reset h1');
+    expect(f.hint).not.toContain('--resume');
+    expect(f.hint).not.toContain('--ssh-port');
+  });
+});
+
 describe('failureSummary', () => {
   it('包含原因、续跑与只重跑失败步骤的命令、日志、用户动作', () => {
     const f = failureSummary(
@@ -141,12 +153,25 @@ describe('resolveSecurity / securityArgs', () => {
   it('续跑时显式 --ssh-port 22：不改端口', () => {
     expect(resolveSecurity({ sshPort: 22 }, true, true, previous).sshPort).toBe(22);
   });
-  it('不是续跑：新部署随机端口', () => {
-    const s = resolveSecurity({}, false, false, previous);
+  it('重新部署（非续跑）：主机记录端口 ≠ 22 → 仍为该端口', () => {
+    expect(resolveSecurity({}, false, false, null, { hostPort: 12345 }).sshPort).toBe(12345);
+    expect(resolveSecurity({}, false, false, previous, { hostPort: 12345 }).sshPort).toBe(12345);
+  });
+  it('重新部署：没有主机端口但有上次状态 → 沿用上次的端口', () => {
+    expect(resolveSecurity({}, false, false, previous, { hostPort: 22 }).sshPort).toBe(12345);
+  });
+  it('都没有：新部署随机端口，且避开节点端口', () => {
+    const s = resolveSecurity({}, false, false, null, { hostPort: 22 });
     expect(s.sshPort).toBeGreaterThanOrEqual(10000);
     expect(s.sshPort).toBeLessThanOrEqual(19999);
-    const s2 = resolveSecurity({}, false, true, null);
-    expect(s2.sshPort).toBeGreaterThanOrEqual(10000);
+    for (let i = 0; i < 50; i++) {
+      expect(securityFromOptions({}, { taken: [s.sshPort] }).sshPort).not.toBe(s.sshPort);
+    }
+  });
+  it('显式 --ssh-port 优先于主机端口和上次状态', () => {
+    expect(resolveSecurity({ sshPort: 22 }, true, false, previous, { hostPort: 9 }).sshPort).toBe(
+      22,
+    );
   });
   it('securityArgs 还原续跑命令参数（带上次的端口）', () => {
     expect(securityArgs({ ...securityFromOptions({}), sshPort: 12345 })).toBe(' --ssh-port 12345');

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { recoverStep } from '../agent/recovery.js';
 import type { AgentEvent, AgentRuntime } from '../agent/runtime.js';
 import type { IncidentBook } from '../incidents/book.js';
+import { defaultSshPort, portInputValues } from '../plan/ssh-port.js';
 import {
   type Plan,
   recommendedSecurity,
@@ -302,6 +303,27 @@ export class Orchestrator {
     return loadScheme(schemeId, this.deps.playbooksRoot);
   }
 
+  /**
+   * 兼容层没传 security 时的默认值：续跑（resume / from / only）且有上次状态 → 上次的 security；
+   * 新部署 → 推荐配置，端口按“主机记录端口 ≠ 22 → 上次部署端口 → 随机”取。
+   */
+  private defaultSecurity(
+    opts: DeployOptions,
+    scheme: LoadedScheme,
+    inputs: Record<string, string>,
+  ): Security {
+    const previous = this.deps.deployments.load(opts.hostId, opts.schemeId);
+    if ((opts.resume || opts.from || opts.only) && previous) return { ...previous.security };
+    const sec = recommendedSecurity();
+    sec.sshPort = defaultSshPort({
+      hostPorts: [this.deps.hosts.get(opts.hostId)?.sshPort ?? 22],
+      previousPort: previous?.security.sshPort,
+      taken: portInputValues(scheme, inputs),
+      random: sec.sshPort,
+    });
+    return sec;
+  }
+
   /** 单机部署的兼容入口：组装单机计划后调用 run。 */
   async deploy(opts: DeployOptions): Promise<DeployResult> {
     const scheme = this.plan(opts.schemeId);
@@ -317,7 +339,7 @@ export class Orchestrator {
       scheme: opts.schemeId,
       hosts: { [scheme.def.hosts[0] as string]: opts.hostId },
       systemState: { [opts.hostId]: 'fresh' },
-      security: opts.security ?? recommendedSecurity(),
+      security: opts.security ?? this.defaultSecurity(opts, scheme, inputs),
       inputs,
       options: { agent: !opts.noAgent, agentConfirm: true },
     };
