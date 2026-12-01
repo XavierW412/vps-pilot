@@ -169,6 +169,22 @@ export class IncidentBook {
     const file = join(this.localDir, `${id}.yaml`);
     if (!existsSync(file)) return undefined;
     const current = IncidentSchema.parse(parse(readFileSync(file, 'utf8')));
+    // 已解决的记录不被另一台机器上“未能修复”的结论覆盖：只把失败说明追加进 notes
+    if (current.resolved && !res.resolved) {
+      const extra = [res.rootCause, res.notes].filter(Boolean).join('；');
+      const next: Incident = {
+        ...current,
+        updatedAt: new Date().toISOString(),
+        fix: {
+          ...current.fix,
+          notes: extra
+            ? [current.fix.notes, `另一台机器上未能修复：${extra}`].filter(Boolean).join('\n')
+            : current.fix.notes,
+        },
+      };
+      writeFileSync(file, stringify(next), { mode: 0o600 });
+      return next;
+    }
     const next: Incident = {
       ...current,
       updatedAt: new Date().toISOString(),

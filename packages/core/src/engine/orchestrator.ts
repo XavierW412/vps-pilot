@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { recoverStep } from '../agent/recovery.js';
+import { type RecoveryResult, recoverStep } from '../agent/recovery.js';
 import type { AgentEvent, AgentRuntime } from '../agent/runtime.js';
 import type { IncidentBook } from '../incidents/book.js';
 import { resolvePlanInputs } from '../plan/ports.js';
@@ -100,6 +100,8 @@ export interface RecoveryEntry {
   errorCode: string;
   verdict: RecoveryVerdict;
   summary: string;
+  /** 沿用本次运行里另一个角色对同一步骤、同一错误的判定（没有再启动 agent） */
+  inherited?: boolean;
 }
 
 export function recoveryVerdict(res: {
@@ -1150,11 +1152,15 @@ export class Orchestrator {
   /** 每次运行一把 agent 互斥锁 + 排错结果表（多角色同时失败时排错串行，后一个能复用前一个的错题） */
   private readonly agentLocks = new Map<string, Promise<unknown>>();
   private readonly recoveryLog = new Map<string, RecoveryEntry[]>();
+  /** 本次运行里已判定为剧本缺陷的 (步骤, 错误码)：其他角色遇到同样的失败不再启动 agent */
+  private readonly playbookBugs = new Map<string, RecoveryResult>();
 
   private takeRecoveries(runId: string): RecoveryEntry[] {
     const list = this.recoveryLog.get(runId) ?? [];
     this.recoveryLog.delete(runId);
     this.agentLocks.delete(runId);
+    for (const k of this.playbookBugs.keys())
+      if (k.startsWith(`${runId}|`)) this.playbookBugs.delete(k);
     return list;
   }
 
@@ -1166,15 +1172,29 @@ export class Orchestrator {
   ) {
     const prev = this.agentLocks.get(ctx.runId) ?? Promise.resolve();
     const run = prev.then(async () => {
-      const res = await this.tryRecoverLocked(ctx, step, failure, incidentId);
+      // 排队等锁期间用户中断了：不再启动 agent
+      if (ctx.signal?.aborted) return null;
+      const code = failure.error?.code ?? 'E_UNKNOWN';
+      const bugKey = `${ctx.runId}|${step.key}|${code}`;
+      const inheritedFrom = this.playbookBugs.get(bugKey);
+      const res = inheritedFrom ?? (await this.tryRecoverLocked(ctx, step, failure, incidentId));
       if (res) {
+        if (!inheritedFrom && res.category === 'playbook_bug' && !res.fixed) {
+          this.playbookBugs.set(bugKey, res);
+        }
+        if (inheritedFrom) {
+          ctx.ui.warn(
+            `${roleTag(ctx)}同一步骤同样的失败已被判定为剧本缺陷，沿用该判定，不再启动排错 agent`,
+          );
+        }
         const list = this.recoveryLog.get(ctx.runId) ?? [];
         list.push({
           role: ctx.role,
           step: step.key,
-          errorCode: failure.error?.code ?? 'E_UNKNOWN',
+          errorCode: code,
           verdict: recoveryVerdict(res),
           summary: scrubForIncident(res.rootCause ?? res.summary, ctx.redactor),
+          ...(inheritedFrom ? { inherited: true } : {}),
         });
         this.recoveryLog.set(ctx.runId, list);
       }

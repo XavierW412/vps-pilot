@@ -79,6 +79,7 @@ export class PiRuntime implements AgentRuntime {
   ) {}
 
   async run(opts: AgentRunOptions): Promise<AgentRunResult> {
+    if (opts.signal?.aborted) return { stopReason: 'aborted', turns: 0 };
     const { models, model } = buildPiModel(this.cfg, this.apiKey);
     let turns = 0;
     let terminated = false;

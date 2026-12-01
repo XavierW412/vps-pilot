@@ -20,7 +20,9 @@ export { type Incident, IncidentBook } from './incidents/book.js';
 export {
   type BundleOptions,
   buildIncidentBundle,
+  collectHostLiterals,
   collectPlaybookVersions,
+  type ExtraLiteral,
   type IncidentBundle,
   loadOrCreateInstallId,
   previewBundle,

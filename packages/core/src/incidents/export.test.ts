@@ -6,6 +6,7 @@ import { stringify } from 'yaml';
 import { type Incident, IncidentBook } from './book.js';
 import {
   buildIncidentBundle,
+  collectHostLiterals,
   collectPlaybookVersions,
   loadOrCreateInstallId,
   previewBundle,
@@ -205,5 +206,76 @@ describe('TelemetryStore', () => {
     store.set({ enabled: false });
     expect(store.get().enabled).toBe(false);
     expect(store.get().endpoint).toBe('https://example.invalid/x');
+  });
+});
+
+describe('rescrub 误伤与精确替换', () => {
+  it('systemd 单元、版本写法、构建目标等不被当成邮箱 / Token', () => {
+    for (const t of [
+      'wg-quick@wg0.service failed',
+      'systemctl status getty@tty1.service',
+      'pnpm@9.12.3 installed',
+      'xray-linux-amd64',
+      'x86_64-linux-gnu',
+      'path=/usr/lib/x86_64-linux-gnu/libssl3.so',
+    ]) {
+      expect(rescrub(t)).toEqual({ text: t, count: 0 });
+    }
+  });
+
+  it('key=VALUE 只替换值', () => {
+    const r = rescrub('token=ghp_abcDEF0123456789abcDEF0123456789abcd end');
+    expect(r.text).toBe('token=<token> end');
+    expect(r.count).toBe(1);
+  });
+
+  it('真正的邮箱仍被替换', () => {
+    expect(rescrub('contact a.b@mail.example.co ok').text).toBe('contact <email> ok');
+  });
+
+  it('按字面替换主机信息，长的先替换，并处理 unable to resolve host', () => {
+    const lits = collectHostLiterals({
+      hosts: [{ id: 'tokyo-1', address: 'vps.example.net', username: 'deploy', provider: 'Acme' }],
+      plans: [{ name: 'my-plan', cdn: { domain: 'example.com', subdomain: 'cdn' } }],
+      states: [
+        {
+          planName: 'my-plan',
+          inputs: {
+            realityTarget: 'www.microsoft.com',
+            panelDomain: 'panel.mysite.org',
+            port: '443',
+          },
+        },
+      ],
+    });
+    const r = rescrub(
+      'ssh deploy@vps.example.net plan my-plan host tokyo-1 cdn.example.com example.com ' +
+        'panel.mysite.org www.microsoft.com sudo: unable to resolve host myvm-01: Name or service not known',
+      lits,
+    );
+    expect(r.text).toBe(
+      'ssh <user>@<host> plan <plan> host <host> <domain> <domain> ' +
+        '<domain> www.microsoft.com sudo: unable to resolve host <host>: Name or service not known',
+    );
+    expect(r.count).toBe(8);
+  });
+
+  it('bundle：symptom 里的主机地址 / 域名 / 主机名被替换并计入 extraRedactions', () => {
+    const { dir, book } = setup();
+    writeRaw(dir, {
+      symptom: 'curl https://vps.example.net:2053 -> cdn.example.com; unable to resolve host box-7',
+    });
+    const literals = collectHostLiterals({
+      hosts: [{ id: 'h1', address: 'vps.example.net', username: 'root' }],
+      plans: [{ name: 'p', cdn: { domain: 'example.com', subdomain: 'cdn' } }],
+    });
+    const bundle = buildIncidentBundle(book, { dir, playbooks: {}, extraLiterals: literals });
+    const sym = bundle.incidents[0]?.symptom ?? '';
+    expect(sym).not.toContain('example');
+    expect(sym).not.toContain('box-7');
+    expect(sym).toContain('<host>');
+    expect(sym).toContain('<domain>');
+    expect(bundle.extraRedactions).toBe(3);
+    expect(previewBundle(bundle)).toContain('已尽量去除主机名、地址、计划名和密钥');
   });
 });

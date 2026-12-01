@@ -57,4 +57,29 @@ describe('IncidentBook', () => {
     });
     expect(book.get(inc.id)?.category).toBe('playbook_bug');
   });
+
+  it('update：已解决的错题不被另一台机器上未解决的结论覆盖，失败说明追加到 notes', () => {
+    const book = new IncidentBook(mkdtempSync(join(tmpdir(), 'vp-inc-')));
+    const inc = book.record({ ...base, errorMessage: 'x', resolved: false });
+    book.update(inc.id, {
+      resolved: true,
+      category: 'environment',
+      rootCause: 'ROOT-A',
+      fixCommands: ['fix-a'],
+      notes: 'note-a',
+    });
+    const after = book.update(inc.id, {
+      resolved: false,
+      category: 'needs_user',
+      rootCause: 'ROOT-B',
+      fixCommands: ['fix-b'],
+      notes: 'FAIL-B',
+    });
+    expect(after?.resolved).toBe(true);
+    expect(after?.category).toBe('environment');
+    expect(after?.rootCause).toBe('ROOT-A');
+    expect(after?.fix.commands).toEqual(['fix-a']);
+    expect(after?.fix.notes).toContain('note-a');
+    expect(after?.fix.notes).toContain('另一台机器上未能修复：ROOT-B；FAIL-B');
+  });
 });

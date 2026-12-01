@@ -445,7 +445,7 @@ export function recoverySummaryLines(recoveries: RecoveryEntry[] | undefined): s
     '排错结果：',
     ...recoveries.map(
       (r) =>
-        `  [${r.role}] ${r.step}（${r.errorCode}）：${VERDICT_LABEL[r.verdict]}${r.summary ? ` - ${r.summary}` : ''}`,
+        `  [${r.role}] ${r.step}（${r.errorCode}）：${VERDICT_LABEL[r.verdict]}${r.inherited ? '（沿用）' : ''}${r.summary ? ` - ${r.summary}` : ''}`,
     ),
   ];
 }

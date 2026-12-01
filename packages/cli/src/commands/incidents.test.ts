@@ -1,13 +1,28 @@
 import { mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { IncidentBook, TelemetryStore } from '@vps-pilot/core';
+import {
+  DeploymentStore,
+  HostStore,
+  IncidentBook,
+  PlanStore,
+  TelemetryStore,
+} from '@vps-pilot/core';
 import { describe, expect, it } from 'vitest';
 import { bundleFor, exportIncidents, telemetryStatusText } from './incidents.js';
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'vp-cli-inc-'));
   const incidents = new IncidentBook(join(dir, 'incidents'));
+  const hosts = new HostStore(dir);
+  hosts.upsert({
+    id: 'tokyo-1',
+    address: 'vps.example.net',
+    sshPort: 22,
+    username: 'deploy',
+    auth: 'password',
+    createdAt: '',
+  });
   incidents.record({
     scheme: { id: 'single-3xui', version: '0.1.0' },
     step: { key: 'common/init/apt-prepare', originVersion: '1.0.0' },
@@ -17,7 +32,13 @@ function setup() {
     symptom: 'x',
     resolved: false,
   });
-  return { dir, incidents };
+  return {
+    dir,
+    incidents,
+    hosts,
+    plans: new PlanStore(dir),
+    deployments: new DeploymentStore(dir),
+  };
 }
 
 describe('exportIncidents', () => {
@@ -51,6 +72,26 @@ describe('preview（bundleFor）', () => {
     const b = bundleFor(env, {});
     expect(b.incidents).toHaveLength(1);
     expect(readFileSync(join(env.dir, 'install-id'), 'utf8').trim()).toBe(b.installId);
+  });
+});
+
+describe('主机信息脱敏', () => {
+  it('导出时把本机主机地址 / id / 用户名按字面去掉', () => {
+    const env = setup();
+    env.incidents.record({
+      scheme: { id: 's', version: '1' },
+      step: { key: 'a/b', originVersion: '1' },
+      env: {},
+      errorCode: 'E_Y',
+      errorMessage: 'm',
+      symptom: 'cannot reach vps.example.net as deploy on tokyo-1',
+      resolved: false,
+    });
+    const text = JSON.stringify(bundleFor(env, {}));
+    expect(text).not.toContain('vps.example.net');
+    expect(text).not.toContain('tokyo-1');
+    expect(text).toContain('<host>');
+    expect(text).toContain('<user>');
   });
 });
 

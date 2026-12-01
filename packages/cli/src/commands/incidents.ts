@@ -4,7 +4,12 @@ import {
   APP_NAME,
   type BundleOptions,
   buildIncidentBundle,
+  collectHostLiterals,
+  type DeploymentRef,
+  type DeploymentState,
+  type ExtraLiteral,
   type IncidentBundle,
+  listSchemes,
   previewBundle,
   type TelemetrySettings,
   TelemetryStore,
@@ -21,18 +26,45 @@ export interface FilterFlags {
   since?: string;
 }
 
-export function bundleFor(env: Pick<Env, 'dir' | 'incidents'>, flags: FilterFlags): IncidentBundle {
+type BundleEnv = Pick<Env, 'dir' | 'incidents' | 'hosts' | 'plans' | 'deployments'>;
+
+/** 本机的主机地址 / 域名 / 计划名等，导出前按字面去掉。 */
+export function literalsFor(env: Pick<Env, 'hosts' | 'plans' | 'deployments'>): ExtraLiteral[] {
+  const hosts = env.hosts.list();
+  const plans = env.plans.list();
+  const states: DeploymentState[] = [];
+  let schemeIds: string[] = [];
+  try {
+    schemeIds = listSchemes().map((d) => d.id);
+  } catch {
+    // 找不到剧本目录时只看计划状态
+  }
+  const tryLoad = (ref: DeploymentRef) => {
+    try {
+      const st = env.deployments.load(ref);
+      if (st) states.push(st);
+    } catch {
+      // 状态文件损坏：忽略
+    }
+  };
+  for (const plan of plans) tryLoad({ planName: plan.name });
+  for (const h of hosts) for (const id of schemeIds) tryLoad({ hostId: h.id, schemeId: id });
+  return collectHostLiterals({ hosts, plans, states });
+}
+
+export function bundleFor(env: BundleEnv, flags: FilterFlags): IncidentBundle {
   const opts: BundleOptions = {
     dir: env.dir,
     onlyUnresolved: flags.unresolved,
     since: flags.since,
+    extraLiterals: literalsFor(env),
   };
   return buildIncidentBundle(env.incidents, opts);
 }
 
 /** 导出到文件（0600）。默认写到 cwd 下的 vps-pilot-incidents-<日期>.json。 */
 export function exportIncidents(
-  env: Pick<Env, 'dir' | 'incidents'>,
+  env: BundleEnv,
   flags: FilterFlags & { out?: string },
   cwd: string = process.cwd(),
 ): { path: string; bundle: IncidentBundle; preview: string } {

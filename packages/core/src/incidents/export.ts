@@ -36,6 +36,8 @@ export interface BundleOptions {
   playbooks?: Record<string, string>;
   appVersion?: string;
   now?: Date;
+  /** 按字面替换的主机信息（地址、域名、计划名等），见 collectHostLiterals */
+  extraLiterals?: ExtraLiteral[];
 }
 
 /** 匿名安装 id：首次生成后存在数据目录，之后保持不变。 */
@@ -72,12 +74,39 @@ export function collectPlaybookVersions(): Record<string, string> {
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => a.localeCompare(b)));
 }
 
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
-const LONG_TOKEN = /[A-Za-z0-9+/_=-]{24,}/g;
-const PLACEHOLDER = /\{\{secret:[A-Za-z0-9_.-]+\}\}|<(?:ip|ip6|uuid|email|token)>/g;
+/** 域名部分的最后一段必须是 2 位以上的纯字母；systemd 单元后缀不是顶级域 */
+const EMAIL =
+  /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.([A-Za-z]{2,})(?![A-Za-z0-9-])/g;
+const SYSTEMD_SUFFIX = new Set([
+  'service',
+  'socket',
+  'timer',
+  'target',
+  'mount',
+  'path',
+  'slice',
+  'scope',
+  'device',
+  'swap',
+  'automount',
+]);
+/** 不跨越 / 和 =（key=VALUE 只替换值） */
+const LONG_TOKEN = /[A-Za-z0-9+_-]{24,}/g;
+const PLACEHOLDER =
+  /\{\{secret:[A-Za-z0-9_.-]+\}\}|<(?:ip|ip6|uuid|email|token|host|domain|plan|user)>/g;
+const RESOLVE_HOST = /(unable to resolve host )([^\s:,;]+)/gi;
 
-/** 二次脱敏：IP / IPv6 / UUID / 邮箱 / 看起来像 Token 的长随机串。返回新文本和新替换的处数。 */
-export function rescrub(text: string): { text: string; count: number } {
+/** 按字面替换的内容（主机地址、域名、计划名等）。 */
+export interface ExtraLiteral {
+  value: string;
+  placeholder: string;
+}
+
+/** 二次脱敏：字面量 / IP / IPv6 / UUID / 邮箱 / 看起来像 Token 的长随机串。返回新文本和新替换的处数。 */
+export function rescrub(
+  text: string,
+  literals: ExtraLiteral[] = [],
+): { text: string; count: number } {
   let count = 0;
   // 先把已有占位符藏起来，免得被当成待替换内容
   const kept: string[] = [];
@@ -85,7 +114,23 @@ export function rescrub(text: string): { text: string; count: number } {
     kept.push(m);
     return `\uE000${kept.length - 1}\uE000`;
   });
-  out = out.replace(EMAIL, () => {
+  // 长的先替换，避免短值是长值的子串
+  const sorted = [...literals]
+    .filter((l) => l.value.length >= 3)
+    .sort((a, b) => b.value.length - a.value.length);
+  for (const l of sorted) {
+    const parts = out.split(l.value);
+    if (parts.length > 1) {
+      count += parts.length - 1;
+      out = parts.join(l.placeholder);
+    }
+  }
+  out = out.replace(RESOLVE_HOST, (_m, prefix: string) => {
+    count++;
+    return `${prefix}<host>`;
+  });
+  out = out.replace(EMAIL, (m, tld: string) => {
+    if (SYSTEMD_SUFFIX.has(tld.toLowerCase())) return m;
     count++;
     return '<email>';
   });
@@ -98,15 +143,17 @@ export function rescrub(text: string): { text: string; count: number } {
     count++;
     return '<token>';
   });
-  // 前面 scrubForIncident 产生的 <ip> 等也要计入，但它们和 kept 里的占位符互不重叠，直接还原即可
   out = out.replace(/\uE000(\d+)\uE000/g, (_m, i: string) => kept[Number(i)] ?? '');
   return { text: out, count };
 }
 
-function rescrubIncident(i: Incident): { incident: Incident; count: number } {
+function rescrubIncident(
+  i: Incident,
+  literals: ExtraLiteral[],
+): { incident: Incident; count: number } {
   let count = 0;
   const s = (v: string): string => {
-    const r = rescrub(v);
+    const r = rescrub(v, literals);
     count += r.count;
     return r.text;
   };
@@ -142,7 +189,7 @@ export function buildIncidentBundle(book: IncidentBook, opts: BundleOptions = {}
     .filter((i) => !since || i.updatedAt >= since)
     .filter((i) => !ids || ids.has(i.id))
     .map((i) => {
-      const r = rescrubIncident(i);
+      const r = rescrubIncident(i, opts.extraLiterals ?? []);
       extra += r.count;
       return r.incident;
     });
@@ -188,7 +235,7 @@ export function previewBundle(bundle: IncidentBundle): string {
     );
   }
   lines.push('');
-  lines.push('导出内容不含日志全文、主机名、地址、计划名和任何密钥。');
+  lines.push('已尽量去除主机名、地址、计划名和密钥；发送前请打开文件检查。');
   return lines.join('\n');
 }
 
@@ -200,4 +247,54 @@ export function writeBundleFile(path: string, bundle: IncidentBundle): void {
   } catch {
     // Windows 上忽略
   }
+}
+
+const HOSTNAME_LIKE = /^(?=.{4,253}$)(?!-)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+/** 公开网站，可以保留 */
+const KEEP_INPUT_KEYS = new Set(['realityTarget']);
+
+/**
+ * 从本机的主机、计划、部署状态收集需要按字面去掉的内容：
+ * 主机地址 / id / 用户名 / 厂商 → <host> / <user>；计划名 → <plan>；CDN 域名和像域名的输入 → <domain>。
+ */
+export function collectHostLiterals(src: {
+  hosts: Array<{ id: string; address: string; username: string; provider?: string }>;
+  plans: Array<{
+    name: string;
+    cdn?: { domain: string; subdomain?: string };
+    inputs?: Record<string, string>;
+  }>;
+  states?: Array<{ planName: string; inputs: Record<string, string> }>;
+}): ExtraLiteral[] {
+  const out = new Map<string, string>();
+  const add = (value: string | undefined, placeholder: string) => {
+    if (!value || value.length < 3 || value === 'root') return;
+    if (!out.has(value)) out.set(value, placeholder);
+  };
+  for (const h of src.hosts) {
+    add(h.address, '<host>');
+    add(h.id, '<host>');
+    add(h.username, '<user>');
+    add(h.provider, '<host>');
+  }
+  const inputs = (m: Record<string, string> | undefined) => {
+    for (const [k, v] of Object.entries(m ?? {})) {
+      if (!KEEP_INPUT_KEYS.has(k) && HOSTNAME_LIKE.test(v) && !/^[\d.]+$/.test(v)) {
+        add(v, '<domain>');
+      }
+    }
+  };
+  for (const p of src.plans) {
+    add(p.name, '<plan>');
+    if (p.cdn) {
+      add(p.cdn.domain, '<domain>');
+      if (p.cdn.subdomain) add(`${p.cdn.subdomain}.${p.cdn.domain}`, '<domain>');
+    }
+    inputs(p.inputs);
+  }
+  for (const st of src.states ?? []) {
+    add(st.planName, '<plan>');
+    inputs(st.inputs);
+  }
+  return [...out].map(([value, placeholder]) => ({ value, placeholder }));
 }
