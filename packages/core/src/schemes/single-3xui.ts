@@ -8,6 +8,8 @@ import {
   buildXuiCdnInbound,
   type CdnNode,
   cdnNodeName,
+  MIHOMO_XHTTP_MIN_VERSION,
+  mihomoCdnProxy,
   vlessXhttpShareLink,
 } from '../export/cdn.js';
 import {
@@ -335,14 +337,21 @@ registerLocalAction('export-reality', async (ctx, _step, withParams) => {
   const files: Record<string, string> = {
     // share-link.txt 始终是主节点（CLI 用它显示链接和二维码）
     'share-link.txt': `${vlessShareLink(primary)}\n`,
-    'mihomo.yaml': mihomoConfig(nodes, hy2.nodes.map(mihomoHysteria2Proxy)),
+    'mihomo.yaml': mihomoConfig(nodes, hy2.nodes.map(mihomoHysteria2Proxy), {
+      backupProxies: cdnNode ? [mihomoCdnProxy(cdnNode)] : [],
+      notes: cdnNode
+        ? [
+            `CDN 备用节点（${cdnNodeName(cdnNode)}）使用 XHTTP，需要 Mihomo ${MIHOMO_XHTTP_MIN_VERSION} 或更新；它不参与自动测速组`,
+          ]
+        : [],
+    }),
     'sing-box-outbound.json': `${JSON.stringify(singBoxOutbound(primary), null, 2)}\n`,
   };
   if (multi) {
     const links = [
       ...nodes.map(vlessShareLink),
       ...hy2.nodes.map(hysteria2ShareLink),
-      // CDN 入口只有分享链接：sing-box 不支持 XHTTP，Mihomo 的支持情况未确认（见 export/cdn.ts）
+      // CDN 入口：分享链接 + Mihomo；sing-box 不支持 XHTTP，不导出（见 export/cdn.ts）
       ...(cdnNode ? [vlessXhttpShareLink(cdnNode)] : []),
     ];
     const outbounds = [...nodes.map(singBoxOutbound), ...hy2.nodes.map(singBoxHysteria2Outbound)];
@@ -365,7 +374,7 @@ registerLocalAction('export-reality', async (ctx, _step, withParams) => {
     warnings.push('没有找到 CDN 入口的域名事实或密钥，未导出 CDN 备用节点');
   if (cdnNode) {
     warnings.push(
-      `${cdnNodeName(cdnNode)}：备用 / 慢速入口，只导出分享链接（share-links.txt），不写进 Mihomo / sing-box 配置`,
+      `${cdnNodeName(cdnNode)}：备用 / 慢速入口，导出到分享链接和 Mihomo（需要 ${MIHOMO_XHTTP_MIN_VERSION} 或更新）；sing-box 不支持 XHTTP，不导出`,
     );
   }
   return outcome('ok', { facts: { exported_at: new Date().toISOString() }, warnings });

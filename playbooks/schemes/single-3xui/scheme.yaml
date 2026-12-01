@@ -66,6 +66,7 @@ secrets:
   cdnCert: { generate: external }
   cdnKey: { generate: external }
   cdnHostname: { generate: external }
+  cdnDnsHost: { generate: external }
 
 pipeline:
   - module: common/probe
@@ -140,6 +141,13 @@ pipeline:
     timeoutSec: 120
     estimateSec: 10
     when: ${features.cdn}
+  # CDN 回源端口先只放行 Cloudflare 网段，再建入站（入站一开始监听就已经受限）。
+  # ufw 如果是后面的 common/firewall 才开启的，firewall 会按这里输出的事实 cdn_allow_* 补上逐段放行规则
+  - module: common/cdn-allow
+    when: ${features.cdn}
+    with:
+      ports: ${inputs.cdnPort}
+      cidrs: ${lock.components.cloudflare.ipv4}
   - step: add-cdn-inbound
     title: 创建 CDN 入站（VLESS + XHTTP + TLS）
     script: steps/add-cdn-inbound.sh
@@ -163,12 +171,8 @@ pipeline:
     with:
       openTcpPorts: ${inputs.inboundPort}
       openUdpPorts: ${inputs.inboundPort}
-  # CDN 回源端口只放行 Cloudflare 网段。放在 firewall 之后：这样本次刚开启的 ufw 里也有逐段放行规则
-  - module: common/cdn-allow
-    when: ${features.cdn}
-    with:
-      ports: ${inputs.cdnPort}
-      cidrs: ${lock.components.cloudflare.ipv4}
+      cdnPorts: ${facts.cdn_allow_ports?}
+      cdnCidrs: ${facts.cdn_allow_cidrs?}
   - step: client-probe
     title: 从本机验证连通性
     local: client-probe

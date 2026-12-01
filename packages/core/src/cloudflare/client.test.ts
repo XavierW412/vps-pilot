@@ -70,7 +70,7 @@ describe('CloudflareClient', () => {
     expect(e403.message).toContain('SSL and Certificates:Edit');
     const e403dns = await new CloudflareClient(
       t,
-      fake({ 'GET /zones/z/dns_records?type=A&name=a.example.com': { status: 403, body: {} } }).f,
+      fake({ 'GET /zones/z/dns_records?name=a.example.com': { status: 403, body: {} } }).f,
     )
       .upsertDnsRecord('z', { name: 'a.example.com', content: '1.2.3.4', proxied: true })
       .catch((e) => e);
@@ -96,7 +96,7 @@ describe('CloudflareClient', () => {
 
   it('upsertDnsRecord：不存在则创建（proxied: true）', async () => {
     const { f, calls } = fake({
-      'GET /zones/z/dns_records?type=A&name=a.example.com': ok([]),
+      'GET /zones/z/dns_records?name=a.example.com': ok([]),
       'POST /zones/z/dns_records': ok({ id: 'r9' }),
     });
     const r = await new CloudflareClient('t', f).upsertDnsRecord('z', {
@@ -116,17 +116,56 @@ describe('CloudflareClient', () => {
 
   it('upsertDnsRecord：同名记录已存在则更新', async () => {
     const { f, calls } = fake({
-      'GET /zones/z/dns_records?type=A&name=a.example.com': ok([{ id: 'r1' }]),
+      'GET /zones/z/dns_records?name=a.example.com': ok([
+        { id: 'r1', type: 'A', content: '1.2.3.4' },
+      ]),
       'PUT /zones/z/dns_records/r1': ok({ id: 'r1' }),
     });
-    const r = await new CloudflareClient('t', f).upsertDnsRecord('z', {
-      name: 'a.example.com',
-      content: '5.6.7.8',
-      proxied: true,
-    });
+    const r = await new CloudflareClient('t', f).upsertDnsRecord(
+      'z',
+      { name: 'a.example.com', content: '5.6.7.8', proxied: true },
+      { ownedByUs: true },
+    );
     expect(r).toEqual({ id: 'r1', created: false });
     expect(calls.map((c) => c.method)).toEqual(['GET', 'PUT']);
     expect(calls[1]?.body).toMatchObject({ content: '5.6.7.8' });
+  });
+
+  it('upsertDnsRecord：同名 CNAME / 别人的 A 记录 -> E_CF_DNS_CONFLICT（不覆盖）；本工具的记录可更新', async () => {
+    const mk = (type: string, content: string) =>
+      fake({
+        'GET /zones/z/dns_records?name=a.example.com': ok([{ id: 'r1', type, content }]),
+        'PUT /zones/z/dns_records/r1': ok({ id: 'r1' }),
+      });
+    const rec = { name: 'a.example.com', content: '5.6.7.8', proxied: true } as const;
+    for (const [type, content] of [
+      ['CNAME', 'x.example.net'],
+      ['AAAA', '::1'],
+      ['A', '9.9.9.9'],
+    ] as const) {
+      const f = mk(type, content);
+      const e = await new CloudflareClient('t', f.f).upsertDnsRecord('z', rec).catch((x) => x);
+      expect(e.code, type).toBe('E_CF_DNS_CONFLICT');
+      expect(e.needsUser).toBe(true);
+      expect(f.calls.map((c) => c.method)).toEqual(['GET']);
+    }
+    const mine = mk('A', '9.9.9.9');
+    await new CloudflareClient('t', mine.f).upsertDnsRecord('z', rec, { ownedByUs: true });
+    expect(mine.calls.map((c) => c.method)).toEqual(['GET', 'PUT']);
+  });
+
+  it('400 + 6003 / 6111（Token 格式错误）-> E_CF_AUTH', async () => {
+    for (const code of [6003, 6111]) {
+      const f = fake({
+        'GET /zones?name=a.com': {
+          status: 400,
+          body: { success: false, errors: [{ code, message: 'Invalid' }] },
+        },
+      });
+      const e = await new CloudflareClient('t', f.f).zoneId('a.com').catch((x) => x);
+      expect(e.code).toBe('E_CF_AUTH');
+      expect(e.needsUser).toBe(true);
+    }
   });
 
   it('getSslMode / setSslMode', async () => {

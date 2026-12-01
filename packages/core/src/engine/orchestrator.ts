@@ -24,7 +24,7 @@ import {
   secretRoles,
 } from '../playbook/types.js';
 import { cloudflareSecretKeys } from '../secrets/keys.js';
-import { Redactor, scrubForIncident } from '../secrets/redact.js';
+import { addSecretValue, isRevealable, Redactor, scrubForIncident } from '../secrets/redact.js';
 import type { Vault } from '../secrets/vault.js';
 import { type SshLike, SshSession, type SshTarget } from '../ssh/client.js';
 import {
@@ -38,7 +38,7 @@ import {
 import { type HostRecord, type HostStore, hostSecretKeys, sshTargetFor } from '../store/hosts.js';
 import { randomHex, randomPort, randomToken, uuid, x25519KeyPair } from '../util/random.js';
 import { type RunContext, roleTag, sleep } from './context.js';
-import { evalWhen, runStep, shouldRun } from './runner.js';
+import { evalWhen, resolveWith, runStep, shouldRun } from './runner.js';
 import type { Ui } from './ui.js';
 import './local-actions.js';
 import '../schemes/index.js';
@@ -96,6 +96,21 @@ const NEEDS_USER_CODES: Record<string, string | ((step: ResolvedStep) => string)
   E_SSH_PORT_BLOCKED:
     '到云厂商控制台的安全组 / 防火墙放行新的 SSH 端口（TCP 入站），然后用 --resume 继续',
   // Cloudflare 相关：都要用户到 Cloudflare 或本机处理，agent 无能为力（也不能碰 Token）
+  E_CF_AUTH:
+    '重新复制完整的 Cloudflare API Token（不带空格、不是 Global API Key）并保存到本机密钥库，然后用 --resume 继续',
+  E_CF_API: '查看失败信息里 Cloudflare 返回的原因，到 Cloudflare 处理后用 --resume 继续',
+  E_CF_NETWORK: '检查本机网络（能否访问 api.cloudflare.com），然后用 --resume 继续',
+  E_CF_RATE_LIMIT: '稍等几分钟（Cloudflare API 速率限制）后用 --resume 继续',
+  E_CF_DNS_CONFLICT:
+    '该子域名在 Cloudflare 上已有不是本工具创建的记录：换一个子域名（计划里的 cdn.subdomain），或先到 Cloudflare 删除该记录，然后用 --resume 继续',
+  E_CDN_NO_IP:
+    '确认出口机有公网 IPv4（本工具暂不支持纯 IPv6 出口），重跑 common/probe 后用 --resume 继续',
+  E_CDN_DOMAIN: '在计划里填写托管在 Cloudflare 的域名（cdn.domain）',
+  E_CDN_PROBE_ORIGIN:
+    '检查：Cloudflare 的 SSL/TLS 模式是 Full (strict)、Origin CA 证书与域名一致且未过期、云厂商安全组放行回源端口（对 Cloudflare 网段）、' +
+    '以及是否被 Bot Fight Mode / Under Attack 拦截（关闭 Bot Fight Mode）；处理后用 --from cdn-probe 重试',
+  E_CDN_PROBE_NET:
+    '检查本机网络（能否连到 Cloudflare 的回源端口 / 是否开着全局代理）、DNS 是否已生效、云厂商安全组是否放行回源端口；处理后用 --from cdn-probe 重试',
   E_CF_TOKEN_MISSING:
     '运行 vps-pilot 时按提示保存 Cloudflare API Token（只存本机密钥库），然后用 --resume 继续',
   E_CF_TOKEN_INVALID: '到 Cloudflare 重新创建 API Token 并保存到本机密钥库，然后用 --resume 继续',
@@ -499,7 +514,8 @@ export class Orchestrator {
     }
     for (const [role, m] of Object.entries(roleSecrets)) {
       for (const [k, v] of Object.entries(m)) {
-        redactor.add((nameCount.get(k) ?? 0) > 1 ? `${role}.${k}` : k, v);
+        // 多行的值（PEM 私钥）逐行也登记：续跑 / --from 时密钥是从密钥库加载的，也要覆盖
+        addSecretValue(redactor, (nameCount.get(k) ?? 0) > 1 ? `${role}.${k}` : k, v);
       }
     }
     // Cloudflare Token（开启 CDN 时用户在本机保存）：只登记脱敏，agent 不能使用
@@ -572,6 +588,8 @@ export class Orchestrator {
         // 还原器只含本角色的密钥（不含 SSH 密码）：agent 不能用别的角色或主机的凭据
         const revealer = new Redactor();
         for (const [k, v] of Object.entries(roleSecrets[role] ?? {})) {
+          // 私钥类密钥（cdnKey）只脱敏、不可还原：agent 不能拿到它
+          if (!isRevealable(k)) continue;
           revealer.add(k, v);
           // 同名密钥时日志里的占位符带角色前缀（relay.panelPassword）：只登记本角色的别名，让 agent 从日志复制的占位符能还原
           if ((nameCount.get(k) ?? 0) > 1) revealer.add(`${role}.${k}`, v);
@@ -726,9 +744,21 @@ export class Orchestrator {
               };
             }
             // VPS 上还有自动回滚在计时（危险步骤之后失败）：不交给 agent，等回滚恢复后由用户决定
+            // 带 with.exitRole 且不是本角色的本地步骤（例如 relay 的 finish 阶段探测落地机的 CDN 入口）：
+            // 上下文是别的机器，agent 在这台机器上排错没有意义，不启动
+            let foreignLocal = false;
+            if (step.kind === 'local') {
+              try {
+                const exit = resolveWith(ctx, step).exitRole;
+                foreignLocal = Boolean(exit) && exit !== role;
+              } catch {
+                foreignLocal = false;
+              }
+            }
             const agentAllowed =
               !opts.noAgent &&
               plan.options.agent !== false &&
+              !foreignLocal &&
               result.error?.code !== 'E_SSH_DISCONNECTED';
             if (agentAllowed && (await rollbackPending(ctx))) {
               return {

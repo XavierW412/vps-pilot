@@ -72,7 +72,7 @@ const UUID = '11111111-2222-3333-4444-555555555555';
 const CERT = '-----BEGIN CERTIFICATE-----\nQUFBQQ==\nQkJCQg==\n-----END CERTIFICATE-----';
 const KEY = '-----BEGIN PRIVATE KEY-----\nS0VZLU1BVEVSSUFM\n-----END PRIVATE KEY-----';
 
-function inboundB64(path = '/PATHAAAAAAAAAAAA', port = PORT, uuid = UUID) {
+function inboundB64(path = '/PATHAAAAAAAAAAAA', port = PORT, uuid = UUID, host = HOST) {
   return Buffer.from(
     JSON.stringify(
       buildXuiCdnInbound({
@@ -80,7 +80,7 @@ function inboundB64(path = '/PATHAAAAAAAAAAAA', port = PORT, uuid = UUID) {
         remark: 'r-cdn',
         uuid,
         email: `vps-pilot-cdn-${port}`,
-        hostname: HOST,
+        hostname: host,
         path,
       }),
     ),
@@ -246,6 +246,63 @@ describe.skipIf(!hasTools)('add-cdn-inbound：check 与续跑', () => {
     expect(c.run('step_check').status).toBe(1);
     expect(c.run(APPLY_VERIFY).status).toBe(0);
     expect(perm(join(c.certDir, `${HOST}.key`), '600')).not.toBe('');
+  });
+});
+
+describe.skipIf(!hasTools)('add-cdn-inbound：端口或域名变化时清理旧的', () => {
+  it('端口变了：删除旧的 vps-pilot-cdn-<旧端口> 入站（不碰 Reality / hy2 入站）；check 在有旧入站时不满足', () => {
+    const c = makeCase({ listening: true });
+    expect(c.run(APPLY_VERIFY).status).toBe(0);
+    // 面板里还有别的 vps-pilot 入站，不能被误删
+    const list = c.inbounds();
+    writeFileSync(
+      join(c.stubDir, 'inbounds.json'),
+      JSON.stringify([
+        ...list,
+        { id: 7, tag: 'vps-pilot-24680', port: 24680, protocol: 'vless', enable: true },
+        { id: 8, tag: 'vps-pilot-hy2-24680', port: 24680, protocol: 'hysteria', enable: true },
+      ]),
+    );
+    writeFileSync(
+      join(c.stubDir, 'ss.out'),
+      'LISTEN 0 4096 0.0.0.0:8443 0.0.0.0:* users:(("xray",pid=1,fd=3))\n',
+    );
+    const env = {
+      WITH_CDN_PORT: '8443',
+      SECRET_CDN_INBOUND_JSON_B64: inboundB64('/PATHAAAAAAAAAAAA', 8443),
+    };
+    expect(c.run('step_check', env).status).toBe(1);
+    const r = c.run(APPLY_VERIFY, env);
+    expect(r.status, `${r.out}\n${r.err}`).toBe(0);
+    expect(
+      c
+        .inbounds()
+        .map((i) => i.tag)
+        .sort(),
+    ).toEqual(['vps-pilot-24680', 'vps-pilot-cdn-8443', 'vps-pilot-hy2-24680']);
+    expect(c.run('step_check', env).status).toBe(0);
+  });
+
+  it('域名变了：旧证书文件被删除，新的写好', () => {
+    const c = makeCase({ listening: true });
+    expect(c.run(APPLY_VERIFY).status).toBe(0);
+    const env = {
+      WITH_CDN_HOSTNAME: 'img-0002.example.com',
+      SECRET_CDN_INBOUND_JSON_B64: inboundB64(
+        '/PATHAAAAAAAAAAAA',
+        PORT,
+        UUID,
+        'img-0002.example.com',
+      ),
+    };
+    expect(c.run('step_check', env).status).toBe(1);
+    expect(c.run(APPLY_VERIFY, env).status).toBe(0);
+    expect(existsSync(join(c.certDir, `${HOST}.crt`))).toBe(false);
+    expect(existsSync(join(c.certDir, `${HOST}.key`))).toBe(false);
+    expect(existsSync(join(c.certDir, 'img-0002.example.com.key'))).toBe(true);
+    // 配置一致时保留（不重建）
+    expect(c.lines('api.log').filter((l) => l.startsWith('add'))).toHaveLength(2);
+    expect(c.run('step_check', env).status).toBe(0);
   });
 });
 

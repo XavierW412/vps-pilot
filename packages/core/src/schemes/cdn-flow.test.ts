@@ -1,16 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import { playbooksDir } from '../app.js';
 import { fakeCloudflare } from '../cloudflare/fake-cloudflare.js';
-import { hasOpenssl } from '../cloudflare/test-ca.js';
+import { testKeygen } from '../cloudflare/test-fixtures.js';
 import { registerLocalAction } from '../engine/runner.js';
 import { makeHarness } from '../engine/test-helpers.js';
 import { PlanSchema } from '../plan/types.js';
 import { validatePlan } from '../plan/validate.js';
 import { loadScheme } from '../playbook/loader.js';
 import { cloudflareSecretKeys } from '../secrets/keys.js';
-import { setCdnFetch } from './cdn.js';
+import { setCdnFetch, setCdnKeygen } from './cdn.js';
 
 // single + cdn、relay + cdn：编排器级（假 SSH + 假 Cloudflare fetch），不访问真实网络。
 // 检查：证书 / 私钥只进出口机的脚本、Token 不进日志与脚本、阶段顺序、导出里有 -cdn 分享链接。
@@ -24,7 +25,11 @@ registerLocalAction('client-probe', async () => ({
   log: [],
 }));
 
-afterEach(() => setCdnFetch(undefined));
+beforeEach(() => setCdnKeygen(testKeygen));
+afterEach(() => {
+  setCdnFetch(undefined);
+  setCdnKeygen(undefined);
+});
 
 const noSsh = { sshKeyLogin: false, disablePassword: false, sshPort: 22, fail2ban: true };
 const hosts = { get: (id: string) => ({ id }) as never };
@@ -61,7 +66,7 @@ describe('方案级校验', () => {
   });
 });
 
-describe.skipIf(!hasOpenssl)('single + cdn（假 SSH + 假 Cloudflare）', () => {
+describe('single + cdn（假 SSH + 假 Cloudflare）', () => {
   it('跑通：证书只进主机脚本、DNS / 证书 / 入站 / 放行 / 探测 / 导出都发生；Token 不进日志', async () => {
     const cf = fakeCloudflare();
     setCdnFetch(cf.f);
@@ -90,9 +95,10 @@ describe.skipIf(!hasOpenssl)('single + cdn（假 SSH + 假 Cloudflare）', () =>
     // 步骤顺序
     const order = h.net.scripts.map((s) => s.stepId);
     const at = (k: string) => order.indexOf(k);
-    expect(at('single-3xui/add-hysteria2')).toBeLessThan(at('single-3xui/add-cdn-inbound'));
+    expect(at('single-3xui/add-hysteria2')).toBeLessThan(at('common/cdn-allow/apply'));
+    // 先只放行 Cloudflare 网段，再建 CDN 入站，最后才是 xray 加固
+    expect(at('common/cdn-allow/apply')).toBeLessThan(at('single-3xui/add-cdn-inbound'));
     expect(at('single-3xui/add-cdn-inbound')).toBeLessThan(at('single-3xui/xray-hardening'));
-    expect(at('single-3xui/xray-hardening')).toBeLessThan(at('common/cdn-allow/apply'));
 
     // add-cdn-inbound 拿到域名 / 端口 / 证书 / 私钥 / 入站 JSON
     const key = (await h.vault.get('deploy/solo/single-3xui/cdnKey')) as string;
@@ -120,7 +126,27 @@ describe.skipIf(!hasOpenssl)('single + cdn（假 SSH + 假 Cloudflare）', () =>
     expect(links).toContain('mode=packet-up');
     expect(links).toContain('@static-1a2b.example.com:2053?');
     expect(links).toContain('#vps-pilot-reality-cdn');
-    expect(readFileSync(join(res.outputsDir, 'mihomo.yaml'), 'utf8')).not.toContain('xhttp');
+    const mihomo = parse(readFileSync(join(res.outputsDir, 'mihomo.yaml'), 'utf8')) as {
+      proxies: Array<Record<string, unknown>>;
+      'proxy-groups': Array<{ name: string; proxies: string[] }>;
+    };
+    const cdnProxy = mihomo.proxies.find((p) => p.name === 'vps-pilot-reality-cdn');
+    expect(cdnProxy).toMatchObject({
+      type: 'vless',
+      server: 'static-1a2b.example.com',
+      port: 2053,
+      network: 'xhttp',
+      tls: true,
+      servername: 'static-1a2b.example.com',
+      alpn: ['h2', 'http/1.1'],
+    });
+    expect(cdnProxy?.['xhttp-opts']).toMatchObject({ mode: 'packet-up' });
+    // 备用 / 慢速：在手动选择组里，不参与自动测速组
+    const group = (n: string) => mihomo['proxy-groups'].find((g) => g.name === n)?.proxies;
+    expect(group('PROXY')).toContain('vps-pilot-reality-cdn');
+    expect(group('AUTO')).not.toContain('vps-pilot-reality-cdn');
+    expect(readFileSync(join(res.outputsDir, 'mihomo.yaml'), 'utf8')).toContain('v1.19.22');
+    // sing-box 不支持 XHTTP：不导出
     expect(readFileSync(join(res.outputsDir, 'sing-box-outbounds.json'), 'utf8')).not.toContain(
       'xhttp',
     );
@@ -199,7 +225,7 @@ describe.skipIf(!hasOpenssl)('single + cdn（假 SSH + 假 Cloudflare）', () =>
   });
 });
 
-describe.skipIf(!hasOpenssl)('relay + cdn（假 SSH + 假 Cloudflare）', () => {
+describe('relay + cdn（假 SSH + 假 Cloudflare）', () => {
   it('证书 / 私钥 / CDN 密钥只进落地机的脚本，中转机的脚本里没有；落地机 CDN 入口不经中转', async () => {
     const cf = fakeCloudflare();
     setCdnFetch(cf.f);
@@ -263,8 +289,12 @@ describe.skipIf(!hasOpenssl)('relay + cdn（假 SSH + 假 Cloudflare）', () => 
       ids.indexOf('single-3xui/xray-hardening'),
     );
     expect(ids).toContain('common/cdn-allow/apply');
-    expect(ids.indexOf('common/cdn-allow/apply')).toBeGreaterThan(
-      ids.indexOf('relay-landing/landing-allow-relay'),
+    // 放行规则早于任何入站监听
+    expect(ids.indexOf('common/cdn-allow/apply')).toBeLessThan(
+      ids.indexOf('single-3xui/add-cdn-inbound'),
+    );
+    expect(ids.indexOf('common/cdn-allow/apply')).toBeLessThan(
+      ids.indexOf('single-3xui/install-3xui'),
     );
     // landing-allow-relay 的端口列表不含 CDN 回源端口
     const lock =

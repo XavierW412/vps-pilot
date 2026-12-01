@@ -1,3 +1,24 @@
+/** 永远不放进 revealer 的密钥名（agent 的占位符不能还原它们，同 SSH 私钥）。 */
+const NEVER_REVEAL = new Set(['cdnKey']);
+
+export function isRevealable(name: string): boolean {
+  return !NEVER_REVEAL.has(name.split('.').pop() as string);
+}
+
+/**
+ * 登记一个密钥值。值含换行（例如 PEM 私钥）时，除了整段，还把每个非空、非 `-----` 行单独登记：
+ * 日志和 agent 输出是按行处理的，整段匹配会漏掉单独出现的某一行。
+ */
+export function addSecretValue(redactor: Redactor, name: string, value: string | undefined): void {
+  if (!value) return;
+  redactor.add(name, value);
+  if (!value.includes('\n')) return;
+  value.split('\n').forEach((line, i) => {
+    const t = line.trim();
+    if (t && !t.startsWith('-----')) redactor.add(`${name}.line${i}`, t);
+  });
+}
+
 /** 按格式识别的凭据：第一个分组是保留的前缀，后面的值被替换。 */
 const PATTERNS: Array<[RegExp, string]> = [
   [/((?:API Token|apiToken|api_token)\s*[:=]\s*)[A-Za-z0-9._~+/=-]{12,}/gi, 'apiToken'],

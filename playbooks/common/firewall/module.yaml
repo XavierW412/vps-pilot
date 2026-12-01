@@ -1,5 +1,5 @@
 id: common/firewall
-version: 1.1.0
+version: 1.2.0
 title: 防火墙
 description: |
   开启 ufw，只放行 SSH 端口和指定端口。开启前先安排定时回滚（防失联），
@@ -10,6 +10,12 @@ params:
     required: true
   openUdpPorts:
     description: 需要放行的 UDP 端口，逗号分隔（例如 Hysteria2）；可以不填
+    default: ""
+  cdnPorts:
+    description: CDN 回源端口（TCP，逗号分隔），只对 cdnCidrs 里的 Cloudflare 网段放行；不用 CDN 时留空。方案里取自 common/cdn-allow 输出的事实
+    default: ""
+  cdnCidrs:
+    description: Cloudflare IPv4 网段（逗号分隔），与 cdnPorts 配套
     default: ""
   rollbackSec:
     description: 回滚等待时间（秒）

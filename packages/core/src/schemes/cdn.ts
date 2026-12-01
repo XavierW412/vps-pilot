@@ -1,8 +1,14 @@
 import { createPrivateKey, randomBytes, X509Certificate } from 'node:crypto';
-import { CloudflareClient, CloudflareError, type FetchLike } from '../cloudflare/client.js';
+import {
+  CloudflareClient,
+  CloudflareError,
+  type FetchLike,
+  type KeyGen,
+} from '../cloudflare/client.js';
 import { failed, outcome, type RunContext, secretsOfRole } from '../engine/context.js';
 import { registerLocalAction } from '../engine/runner.js';
 import { cloudflareSecretKeys } from '../secrets/keys.js';
+import { addSecretValue } from '../secrets/redact.js';
 import { deploySecretKey } from '../store/deployments.js';
 
 /** 子域名前缀：普通、不像代理的名字（避免 vpn / proxy / node 之类）。 */
@@ -50,17 +56,15 @@ export function setCdnFetch(f: FetchLike | undefined): void {
   fetchImpl = f;
 }
 
+let keygenImpl: KeyGen | undefined;
+/** 测试用：注入固定的私钥 / CSR（不依赖随机数与 openssl）。 */
+export function setCdnKeygen(k: KeyGen | undefined): void {
+  keygenImpl = k;
+}
+
 function cfFailure(err: unknown) {
   if (err instanceof CloudflareError) return failed(err.code, err.message);
   return failed('E_CF_API', err instanceof Error ? err.message : String(err));
-}
-
-/** 把 PEM 的每一行也登记进脱敏器（日志按行输出，整段匹配会漏掉单行）。 */
-function registerPem(ctx: RunContext, name: string, pem: string): void {
-  ctx.redactor.add(name, pem);
-  pem.split('\n').forEach((line, i) => {
-    if (line && !line.startsWith('-----')) ctx.redactor.add(`${name}.line${i}`, line.trim());
-  });
 }
 
 /** 本角色在密钥库里的 CDN 密钥键。 */
@@ -93,6 +97,18 @@ export async function cdnPrepare(ctx: RunContext, fetcher?: FetchLike) {
     randomCdnSubdomain();
   const hostname = `${sub}.${cdn.domain}`;
   const log: string[] = [];
+  const warnings: string[] = [];
+  // 域名一确定就记进密钥库并登记脱敏：之后任何一步失败，重跑都用同一个子域名（DNS 只会建一次，不会留下孤儿记录）
+  ctx.redactor.add('cdnHostname', hostname);
+  if (prevHost !== hostname) {
+    await ctx.vault.set(vkey(ctx, 'cdnHostname'), hostname);
+    ctx.secrets.cdnHostname = hostname;
+    if (prevHost) {
+      warnings.push(
+        `CDN 域名从 ${prevHost} 变成了 ${hostname}：旧域名的 DNS 记录不会自动删除，可到 Cloudflare 手动删除`,
+      );
+    }
+  }
   const client = new CloudflareClient(token, fetcher ?? fetchImpl);
 
   let zone: string;
@@ -113,7 +129,16 @@ export async function cdnPrepare(ctx: RunContext, fetcher?: FetchLike) {
         `已把 ${cdn.domain} 的 SSL/TLS 模式从 ${mode} 改为 Full (strict)（cdn.setSslStrict）`,
       );
     }
-    const rec = await client.upsertDnsRecord(zone, { name: hostname, content: ip, proxied: true });
+    const rec = await client.upsertDnsRecord(
+      zone,
+      { name: hostname, content: ip, proxied: true },
+      // 只有本工具之前为这个域名成功创建 / 更新过记录，才允许覆盖内容不同的同名 A 记录
+      { ownedByUs: ctx.secrets.cdnDnsHost === hostname },
+    );
+    if (ctx.secrets.cdnDnsHost !== hostname) {
+      await ctx.vault.set(vkey(ctx, 'cdnDnsHost'), hostname);
+      ctx.secrets.cdnDnsHost = hostname;
+    }
     log.push(
       `DNS：${hostname} → 出口机 IPv4（已开启 Cloudflare 代理），${rec.created ? '已创建' : '已更新'}`,
     );
@@ -124,20 +149,19 @@ export async function cdnPrepare(ctx: RunContext, fetcher?: FetchLike) {
   let expires = reusableCert(ctx.secrets.cdnCert, ctx.secrets.cdnKey, hostname);
   if (expires) {
     log.push(`复用已有的 Origin CA 证书（主机名一致，到期 ${expires}）`);
-    registerPem(ctx, 'cdnKey', ctx.secrets.cdnKey as string);
+    addSecretValue(ctx.redactor, 'cdnKey', ctx.secrets.cdnKey);
   } else {
     try {
-      const issued = await client.issueOriginCert(hostname);
+      const issued = await client.issueOriginCert(hostname, 5475, keygenImpl);
       const cert = issued.certificate.trim();
       const key = issued.privateKey.trim();
       // Cloudflare 的格式：2041-12-01 00:00:00 +0000 UTC
       const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/.exec(issued.expiresOn);
       expires = m ? `${m[1]}T${m[2]}Z` : issued.expiresOn;
-      registerPem(ctx, 'cdnKey', key);
+      addSecretValue(ctx.redactor, 'cdnKey', key);
       await ctx.vault.setMany({
         [vkey(ctx, 'cdnCert')]: cert,
         [vkey(ctx, 'cdnKey')]: key,
-        [vkey(ctx, 'cdnHostname')]: hostname,
       });
       ctx.secrets.cdnCert = cert;
       ctx.secrets.cdnKey = key;
@@ -148,11 +172,8 @@ export async function cdnPrepare(ctx: RunContext, fetcher?: FetchLike) {
       return cfFailure(err);
     }
   }
-  if (ctx.secrets.cdnHostname !== hostname) {
-    await ctx.vault.set(vkey(ctx, 'cdnHostname'), hostname);
-    ctx.secrets.cdnHostname = hostname;
-  }
   return outcome('ok', {
+    warnings,
     facts: { cdn_hostname: hostname, cdn_cert_expires: expires as string },
     log,
   });
@@ -160,8 +181,11 @@ export async function cdnPrepare(ctx: RunContext, fetcher?: FetchLike) {
 
 registerLocalAction('cdn-prepare', (ctx) => cdnPrepare(ctx));
 
-/** 回源探测的结果说明（52x 的原因）。 */
-export function describeCfStatus(status: number): string | undefined {
+/** 回源探测失败时对状态码的说明；返回 undefined 表示不是已知的失败（由调用方判断是否成功）。 */
+export function describeCfStatus(status: number, mitigated = false): string | undefined {
+  if (mitigated) {
+    return `${status}：被 Cloudflare 的安全功能拦截（响应带 cf-mitigated 头，多半是 Bot Fight Mode / 挑战页）。到 Cloudflare 关闭 Bot Fight Mode，或为该域名放行`;
+  }
   switch (status) {
     case 521:
       return '521：Cloudflare 连不上出口机（源站拒绝连接）。检查 xray 是否在监听回源端口、CDN 端口是否只放行了 Cloudflare 网段';
@@ -172,12 +196,22 @@ export function describeCfStatus(status: number): string | undefined {
     case 525:
     case 526:
       return `${status}：Cloudflare 与出口机的 SSL 握手 / 证书校验失败。检查域名的 SSL/TLS 模式是 Full (strict)、Origin CA 证书与域名一致且未过期`;
+    case 502:
+    case 504:
+      return `${status}：Cloudflare 从出口机拿到错误响应或等待超时（回源问题）。检查 xray / 3x-ui 是否正常、回源端口是否可达`;
+    case 503:
+      return '503：Cloudflare 暂时无法提供服务（多半是 Under Attack 模式 / 限流，或回源不可用）。关闭 Under Attack 模式后重试，并检查出口机';
+    case 403:
+      return '403：请求被拒绝（Cloudflare 防火墙规则 / Bot Fight Mode，或出口机拒绝）。关闭 Bot Fight Mode 与相关防火墙规则后重试';
     default:
       return status >= 520 && status <= 530 ? `${status}：Cloudflare 回源失败` : undefined;
   }
 }
 
-/** 从本机经 Cloudflare 访问入口：只要不是 52x 就说明回源成功（XHTTP 对非法请求的具体响应码不重要）。 */
+/**
+ * 从本机经 Cloudflare 访问入口（路径不带结尾 /，xray 对不是 XHTTP 会话的请求返回 400 / 404）。
+ * 只有 400 / 404 且响应没有 cf-mitigated 头才算回源成功（说明请求到了 xray）；其他状态都判失败并说明原因。
+ */
 export async function cdnProbe(
   ctx: RunContext,
   withParams: Record<string, string>,
@@ -201,13 +235,21 @@ export async function cdnProbe(
         redirect: 'manual',
         signal: AbortSignal.timeout(15_000),
       });
-      const why = describeCfStatus(res.status);
+      const mitigated = res.headers.get('cf-mitigated') !== null;
+      const why = describeCfStatus(res.status, mitigated);
       if (why)
         return failed('E_CDN_PROBE_ORIGIN', `经 Cloudflare 访问 ${hostname}:${port} 失败：${why}`);
-      return outcome('ok', {
-        facts: { cdn_probe: 'ok' },
-        log: [`经 Cloudflare 访问 ${hostname}:${port} 成功（HTTP ${res.status}，回源可达）`],
-      });
+      if ((res.status === 400 || res.status === 404) && !mitigated) {
+        return outcome('ok', {
+          facts: { cdn_probe: 'ok' },
+          log: [`经 Cloudflare 访问 ${hostname}:${port} 成功（HTTP ${res.status}，回源可达）`],
+        });
+      }
+      return failed(
+        'E_CDN_PROBE_ORIGIN',
+        `经 Cloudflare 访问 ${hostname}:${port} 得到意外的响应 HTTP ${res.status}（期望 xray 对非 XHTTP 请求返回 400 / 404）。` +
+          '可能是域名没有指向出口机、被 Cloudflare 规则改写，或回源到了别的服务',
+      );
     } catch (err) {
       lastErr = err instanceof Error ? err.message : String(err);
       if (i < 2) await new Promise((r) => setTimeout(r, 3000));

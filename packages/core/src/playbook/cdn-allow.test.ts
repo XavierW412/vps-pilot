@@ -173,6 +173,35 @@ describe.skipIf(!hasBash)('common/cdn-allow', () => {
     expect(c.run(APPLY_VERIFY).status).toBe(0);
   });
 
+  it('端口变了：旧端口的 ufw 规则按记录删除并从记录里去掉；check 在有旧规则时不满足', () => {
+    const c = makeCase();
+    expect(c.run(APPLY_VERIFY).status).toBe(0);
+    const env = { WITH_PORTS: '8443' };
+    expect(c.run('step_check', env).status).toBe(1);
+    const r = c.run(APPLY_VERIFY, env);
+    expect(r.status, `${r.out}\n${r.err}`).toBe(0);
+    expect(c.lines('ufw.log').filter((l) => l.includes('delete'))).toEqual([
+      'ufw --force delete allow from 173.245.48.0/20 to any port 2053 proto tcp',
+      'ufw --force delete allow from 103.21.244.0/22 to any port 2053 proto tcp',
+      'ufw --force delete allow from 131.0.72.0/22 to any port 2053 proto tcp',
+    ]);
+    expect(c.read('ufw.status')).not.toContain('2053/tcp');
+    expect(c.read('ufw.status')).toContain('8443/tcp');
+    expect(readFileSync(join(c.state, 'fw-cdn-rules'), 'utf8').split('\n').filter(Boolean)).toEqual(
+      ['8443 173.245.48.0/20', '8443 103.21.244.0/22', '8443 131.0.72.0/22'],
+    );
+    expect(c.run('step_check', env).status).toBe(0);
+    // nft 规则文件已换成新端口
+    expect(readFileSync(c.nftFile, 'utf8')).toContain('tcp dport { 8443 }');
+  });
+
+  it('verify 输出事实 cdn_allow_ports / cdn_allow_cidrs（给 common/firewall 用）', () => {
+    const c = makeCase(null);
+    const r = c.run(APPLY_VERIFY);
+    expect(r.out).toContain('::fact::cdn_allow_ports=2053');
+    expect(r.out).toContain(`::fact::cdn_allow_cidrs=${CIDRS}`);
+  });
+
   it('端口 / 网段不合法 -> 失败；规则没加载 -> verify 失败', () => {
     expect(makeCase(null).run('step_apply', { WITH_PORTS: '2053,abc' }).out).toContain(
       'E_CDN_PORTS',

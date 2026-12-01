@@ -64,7 +64,7 @@
 落地机的备用入口：客户端 → Cloudflare → 落地机，**不经中转机**（中转机被墙时仍可用，出口 IP 仍是落地机）。步骤与说明见 [single-3xui 的“CDN 备用入口”](../single-3xui/README.md)，这里只写差异：
 
 - 本地动作 `cdn-prepare` 在 `landing` 阶段里执行（上下文是落地机角色）：DNS 指向落地机的公网 IPv4，证书、私钥、UUID、路径都存在落地机的密钥键下，**只注入落地机的脚本**，中转机上没有任何 CDN 步骤或密钥。
-- `add-cdn-inbound` 在 `landing` 阶段（xray-hardening 之前）；`common/cdn-allow` 在 `lockdown` 之后的独立阶段 `cdn-allow`：回源端口只放行 Cloudflare 网段，与 `landing-allow-relay`（只放行中转机）是两张互不影响的 nft 表，CDN 端口不放进 `landing-allow-relay` 的 `ports`。
+- `add-cdn-inbound` 在 `landing` 阶段（xray-hardening 之前）；`common/cdn-allow` 在 `landing` 阶段最前面（早于任何入站监听）：回源端口只放行 Cloudflare 网段，与 `landing-allow-relay`（只放行中转机）是两张互不影响的 nft 表，CDN 端口不放进 `landing-allow-relay` 的 `ports`。
 - `finish` 阶段的 `cdn-probe` 用 `exitRole: landing` 取落地机的域名与路径；导出的 `share-links.txt` 里多一条 `…-cdn` 链接（地址是 Cloudflare 域名，不是中转机）。
 - 云厂商安全组：落地机要放行 `cdnPort`（TCP，对 Cloudflare 网段即可）。
 

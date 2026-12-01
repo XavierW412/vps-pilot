@@ -89,7 +89,7 @@ export function buildXuiCdnInbound(p: {
   };
 }
 
-/** vless:// 分享链接（v2rayN / v2rayNG / NekoBox 等支持 xhttp 的客户端）。 */
+/** vless:// 分享链接（v2rayN / v2rayNG / Clash Verge Rev 等支持 xhttp 的客户端）。 */
 export function vlessXhttpShareLink(n: CdnNode): string {
   const q = [
     'encryption=none',
@@ -104,11 +104,32 @@ export function vlessXhttpShareLink(n: CdnNode): string {
   return `vless://${n.uuid}@${n.hostname}:${n.port}?${q}#${encodeURIComponent(cdnNodeName(n))}`;
 }
 
+/** Mihomo 支持 XHTTP 的最低版本（出处：mihomo adapter/outbound/vless.go、transport/xhttp/config.go）。 */
+export const MIHOMO_XHTTP_MIN_VERSION = 'v1.19.22';
+
 /**
- * 不导出 Mihomo / sing-box 配置（保守结论，没有核对到上游的明确支持）：
- * - sing-box 的 V2Ray transport 只有 http / ws / quic / grpc / httpupgrade，没有 xhttp（SagerNet/sing-box 文档 configuration/shared/v2ray-transport）。
- * - Mihomo 是否支持 XHTTP、从哪个版本开始，本期无法在上游源码 / 文档中确认（开发环境不依赖外网核对），按“不导出”处理。
- * CDN 入口因此只导出分享链接（share-links.txt），并在 README 里说明。
+ * Mihomo 的 CDN 节点（VLESS + XHTTP + TLS）。需要 Mihomo ≥ v1.19.22，旧版本会不认识 network: xhttp。
+ * tls / servername / alpn 在节点顶层；xhttp-opts 里是 path / host / mode。
  */
-export const CDN_EXPORT_NOTE =
-  'CDN 入口（VLESS + XHTTP）只导出分享链接：sing-box 不支持 XHTTP，Mihomo 的支持情况未能确认，所以不写进 mihomo.yaml / sing-box 出站。';
+export function mihomoCdnProxy(n: CdnNode): Record<string, unknown> & { name: string } {
+  return {
+    name: cdnNodeName(n),
+    type: 'vless',
+    server: n.hostname,
+    port: n.port,
+    uuid: n.uuid,
+    network: 'xhttp',
+    tls: true,
+    servername: n.hostname,
+    alpn: ['h2', 'http/1.1'],
+    'xhttp-opts': { path: n.path, host: n.hostname, mode: 'packet-up' },
+  };
+}
+
+/**
+ * 导出范围（查证：2026-12-01，见 docs 与 README）：
+ * - 分享链接：v2rayN / v2rayNG / Clash Verge Rev 支持 type=xhttp 的 vless 链接。
+ * - Mihomo：>= v1.19.22 支持，写进 mihomo.yaml（并注明版本要求）；
+ * - sing-box（v1.14.7 / v1.15 alpha）不支持 XHTTP，不导出（NekoBox 基于 sing-box，同样不支持）。
+ */
+export const CDN_EXPORT_NOTE = `CDN 入口（VLESS + XHTTP）：分享链接和 Mihomo（需要 ${MIHOMO_XHTTP_MIN_VERSION} 或更新）已导出；sing-box 不支持 XHTTP，不导出。`;

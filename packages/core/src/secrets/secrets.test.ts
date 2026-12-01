@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ensureSchemeSecrets } from '../engine/orchestrator.js';
 import { loadScheme } from '../playbook/loader.js';
-import { Redactor, scrubForIncident } from './redact.js';
+import { addSecretValue, isRevealable, Redactor, scrubForIncident } from './redact.js';
 import { MemoryMasterKey, Vault } from './vault.js';
 
 function tempVault() {
@@ -120,5 +120,33 @@ describe('Redactor', () => {
     );
     expect(out).toBe('connect <ip> failed for <uuid> via <ip6>');
     expect(scrubForIncident('at 12:30:45 and ::1')).toBe('at 12:30:45 and <ip6>');
+  });
+});
+
+describe('多行密钥与 cdnKey 的脱敏 / 还原', () => {
+  const pem =
+    '-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEG\nBG0wawIBAQQgRDMmlpp46xkb\n-----END PRIVATE KEY-----';
+
+  it('addSecretValue：整段和每个非空、非 ----- 行都登记', () => {
+    const r = new Redactor();
+    addSecretValue(r, 'cdnKey', pem);
+    expect(r.redact('x MIGHAgEAMBMGByqGSM49AgEG y')).toBe('x {{secret:cdnKey.line1}} y');
+    expect(r.redact('BG0wawIBAQQgRDMmlpp46xkb')).not.toContain('BG0wawI');
+    expect(r.redact(pem)).not.toContain('MIGH');
+    // 头尾标记不是密钥，不会被登记
+    expect(r.redact('-----BEGIN PRIVATE KEY-----')).toBe('-----BEGIN PRIVATE KEY-----');
+    // 单行值照常
+    addSecretValue(r, 'tok', 'abcdefghijkl');
+    expect(r.redact('abcdefghijkl')).toBe('{{secret:tok}}');
+  });
+
+  it('isRevealable：cdnKey（含带角色前缀的别名）不可还原，其他照常', () => {
+    expect(isRevealable('cdnKey')).toBe(false);
+    expect(isRevealable('landing.cdnKey')).toBe(false);
+    expect(isRevealable('cdnPath')).toBe(true);
+    expect(isRevealable('panelPassword')).toBe(true);
+    // 没登记进 revealer 的名字：占位符保持原样（不会被还原成私钥）
+    const revealer = new Redactor();
+    expect(revealer.reveal('echo {{secret:cdnKey}}')).toBe('echo {{secret:cdnKey}}');
   });
 });

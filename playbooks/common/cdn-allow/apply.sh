@@ -107,6 +107,36 @@ cdn__ufw_open() {
   done < <(cdn__items "${WITH_PORTS:-}")
 }
 
+# 端口变了：删除状态目录里记录的、端口不在当前列表里的旧 ufw 规则，并把它们从记录里去掉
+cdn__ufw_prune() {
+  [[ -f "$CDN_FW_FILE" ]] || return 0
+  local port cidr keep="${CDN_FW_FILE}.new" cur
+  cur=",$(cdn__items "${WITH_PORTS:-}" | tr '\n' ','),"
+  : >"$keep"
+  while read -r port cidr || [[ -n "${port:-}" ]]; do
+    if [[ "$cur" == *",${port},"* ]]; then
+      printf '%s %s\n' "$port" "$cidr" >>"$keep"
+    elif [[ "$port" =~ ^[0-9]+$ && "${cidr:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]]; then
+      vp_log "删除旧端口 ${port} 的放行规则（${cidr}）"
+      fw_delete_allow_from_tcp "$cidr" "$port"
+    fi
+  done <"$CDN_FW_FILE"
+  mv -f "$keep" "$CDN_FW_FILE"
+}
+
+# 记录里有当前端口之外的旧规则
+cdn__ufw_stale() {
+  local port cidr cur
+  [[ -f "$CDN_FW_FILE" ]] || return 1
+  cur=",$(cdn__items "${WITH_PORTS:-}" | tr '\n' ','),"
+  while read -r port cidr || [[ -n "${port:-}" ]]; do
+    if [[ -n "$port" && "$cur" != *",${port},"* ]]; then
+      return 0
+    fi
+  done <"$CDN_FW_FILE"
+  return 1
+}
+
 step_check() {
   local cidrs ports
   cidrs="$(cdn__cidr_set)" || return 1
@@ -114,7 +144,7 @@ step_check() {
   [[ -f "$CDN_NFT" && "$(cat "$CDN_NFT")" == "$(cdn__ruleset "$cidrs" "$ports")" ]] &&
     nft list table inet vps_pilot_cdn >/dev/null 2>&1 </dev/null &&
     systemctl is-enabled --quiet "$CDN_UNIT_NAME" &&
-    cdn__ufw_ok
+    cdn__ufw_ok && ! cdn__ufw_stale
 }
 
 step_apply() {
@@ -131,6 +161,7 @@ step_apply() {
   systemctl enable "$CDN_UNIT_NAME" >/dev/null 2>&1 || vp_fail E_CDN_UNIT "无法启用服务 ${CDN_UNIT_NAME}"
   systemctl restart "$CDN_UNIT_NAME" || vp_fail E_CDN_UNIT "服务 ${CDN_UNIT_NAME} 启动失败，查看：journalctl -u ${CDN_UNIT_NAME} -n 50"
   cdn__ufw_open
+  cdn__ufw_prune
 }
 
 step_verify() {
@@ -144,4 +175,6 @@ step_verify() {
     vp_fail E_FW_RULE_MISSING "ufw 已开启，但 CDN 回源端口没有放行 Cloudflare 网段"
   fi
   vp_fact cdn_allow_ports "$(cdn__port_set)"
+  # 给 common/firewall 用：它之后才开启 ufw 时，会按这两个事实补上逐段放行规则
+  vp_fact cdn_allow_cidrs "${WITH_CIDRS//[[:space:]]/}"
 }

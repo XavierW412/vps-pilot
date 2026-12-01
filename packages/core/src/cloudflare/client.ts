@@ -1,5 +1,8 @@
 import { generateKeyAndCsr } from './csr.js';
 
+/** 生成私钥 + CSR（测试可注入固定数据）。 */
+export type KeyGen = (hostname: string) => { privateKeyPem: string; csrPem: string };
+
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 /** Cloudflare API 错误（message 已是中文，且不含 Token）。needsUser = 需要用户自己去处理。 */
@@ -77,6 +80,14 @@ export class CloudflareClient {
         'E_CF_RATE_LIMIT',
       );
     }
+    // 400 + 6003 / 6111：Token 格式不对（多半复制时多了空格、少了字符，或填成了 Global API Key）
+    if (res.status === 400 && (json.errors ?? []).some((e) => e.code === 6003 || e.code === 6111)) {
+      throw new CloudflareError(
+        'Cloudflare API Token 格式不对（请重新复制完整的 API Token，不要带空格或引号；不是 Global API Key）',
+        'E_CF_AUTH',
+        true,
+      );
+    }
     if (res.status === 401) {
       throw new CloudflareError(
         'Cloudflare API Token 无效或已过期，请重新创建并保存 Token',
@@ -135,16 +146,32 @@ export class CloudflareClient {
     await this.call('PATCH', `/zones/${zoneId}/settings/ssl`, PERMISSION.settings, { value });
   }
 
-  /** 同名 A 记录存在则更新，否则创建。 */
+  /**
+   * 同名 A 记录存在则更新，否则创建。
+   * 不覆盖别人的记录：同名的 CNAME / AAAA 等非 A 记录，或内容不是 rec.content 且不是本工具创建的 A 记录
+   * （ownedByUs 为假），一律报 E_CF_DNS_CONFLICT（需要用户处理）。
+   */
   async upsertDnsRecord(
     zoneId: string,
     rec: { name: string; content: string; proxied: true },
+    opts: { ownedByUs?: boolean } = {},
   ): Promise<{ id: string; created: boolean }> {
-    const { result } = await this.call<Array<{ id: string }>>(
+    const { result } = await this.call<Array<{ id: string; type?: string; content?: string }>>(
       'GET',
-      `/zones/${zoneId}/dns_records?type=A&name=${encodeURIComponent(rec.name)}`,
+      `/zones/${zoneId}/dns_records?name=${encodeURIComponent(rec.name)}`,
       PERMISSION.dns,
     );
+    const conflict = (result ?? []).find(
+      (r) => (r.type ?? 'A') !== 'A' || (r.content !== rec.content && !opts.ownedByUs),
+    );
+    if (conflict) {
+      throw new CloudflareError(
+        `${rec.name} 在 Cloudflare 上已有记录（类型 ${conflict.type ?? 'A'}，内容 ${conflict.content ?? '?'}），不是本工具创建的，没有覆盖。` +
+          '请换一个子域名（计划里的 cdn.subdomain），或先到 Cloudflare 删除该记录',
+        'E_CF_DNS_CONFLICT',
+        true,
+      );
+    }
     const payload = {
       type: 'A',
       name: rec.name,
@@ -196,8 +223,9 @@ export class CloudflareClient {
   async issueOriginCert(
     hostname: string,
     validityDays = 5475,
+    keygen: KeyGen = generateKeyAndCsr,
   ): Promise<{ certificate: string; privateKey: string; expiresOn: string }> {
-    const { privateKeyPem, csrPem } = generateKeyAndCsr(hostname);
+    const { privateKeyPem, csrPem } = keygen(hostname);
     const cert = await this.createOriginCert({ csr: csrPem, hostnames: [hostname], validityDays });
     return { certificate: cert.certificate, privateKey: privateKeyPem, expiresOn: cert.expiresOn };
   }

@@ -74,6 +74,7 @@ secrets:
   cdnCert: { generate: external, on: landing }
   cdnKey: { generate: external, on: landing }
   cdnHostname: { generate: external, on: landing }
+  cdnDnsHost: { generate: external, on: landing }
 
 pipeline:
   # 第 1 阶段：两台机器并行做通用准备（模块顺序与 single-3xui 一致）
@@ -110,6 +111,12 @@ pipeline:
     on: landing
     modules:
       - module: common/exit-fingerprint
+      # CDN 回源端口先只放行 Cloudflare 网段（独立 nft 表，与 landing-allow-relay 互不影响），早于任何入站监听
+      - module: common/cdn-allow
+        when: ${features.cdn}
+        with:
+          ports: ${inputs.cdnPort}
+          cidrs: ${lock.components.cloudflare.ipv4}
     steps:
       - use: single-3xui/install-3xui
       - use: single-3xui/panel-lockdown
@@ -168,7 +175,7 @@ pipeline:
           landingPort: ${inputs.landingPort}
 
   # 第 5 阶段：落地机节点端口只接受中转机，放在转发配好之后，避免中转机连通性检查被拦
-  # ports 是端口列表（逗号分隔）；CDN 回源端口不放进来（由 cdn-allow 阶段只放行 Cloudflare 网段）
+  # ports 是端口列表（逗号分隔）；CDN 回源端口不放进来（由 landing 阶段的 common/cdn-allow 只放行 Cloudflare 网段）
   - stage: lockdown
     on: landing
     steps:
@@ -185,16 +192,6 @@ pipeline:
           relayEgressIp: ${facts.relay.relay_egress_ip?}
           landingAddress: ${host.address}
           ports: ${inputs.landingPort}
-
-  # 第 5.5 阶段（可选）：落地机 CDN 回源端口只放行 Cloudflare 网段（独立的 nft 表，与上面的中转放行互不影响）
-  - stage: cdn-allow
-    on: landing
-    when: ${features.cdn}
-    modules:
-      - module: common/cdn-allow
-        with:
-          ports: ${inputs.cdnPort}
-          cidrs: ${lock.components.cloudflare.ipv4}
 
   # 第 6 阶段：本机验证（经中转机）并导出。本地步骤的密钥取自 exitRole 对应的角色
   - stage: finish

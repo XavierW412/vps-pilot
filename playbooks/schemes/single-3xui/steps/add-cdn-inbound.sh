@@ -6,6 +6,7 @@
 # network xhttp、mode packet-up（stream-up 需要 Cloudflare 开 gRPC 且只能用 443）、security tls、证书用文件。
 # 续跑：按 tag（vps-pilot-cdn-<端口>）识别；关键字段一致、证书没变、xray 在监听就保留，否则删掉重建。
 # 端口冲突沿用 add-inbound 的规则：只有占用 TCP 的其他入站才算冲突。
+# 端口或域名变了：删除旧的 vps-pilot-cdn-<旧端口> 入站和旧证书文件（旧端口的 ufw 规则由 common/cdn-allow 按记录清理）。
 # 防火墙：回源端口只对 Cloudflare 网段开放，由后面的 common/cdn-allow 处理（本步骤不对任意来源放行）。
 # 输入：WITH_CDN_PORT、WITH_CDN_HOSTNAME、SECRET_CDN_CERT、SECRET_CDN_KEY、SECRET_CDN_INBOUND_JSON_B64、
 #       SECRET_PANEL_PORT、SECRET_PANEL_BASE_PATH
@@ -120,6 +121,40 @@ cdni__ensure_files() {
   CDNI_CERT_NEW=1
 }
 
+# 本工具以前创建的其他 CDN 入站的 id（端口变了 / 重建过：tag 是 vps-pilot-cdn-<别的端口>），每行一个
+cdni__stale_ids() {
+  cdni__api GET /inbounds/list |
+    jq -r --arg tag "$CDNI_TAG" '.obj[]? | select((.tag // "") | test("^vps-pilot-cdn-[0-9]+$")) | select(.tag != $tag) | .id'
+}
+
+# 目录里不属于当前域名的旧证书 / 私钥文件（域名变了留下的），每行一个
+cdni__stale_files() {
+  local f
+  for f in "$CDNI_DIR"/*.crt "$CDNI_DIR"/*.key; do
+    if [[ -e "$f" && "$f" != "$(cdni__crt)" && "$f" != "$(cdni__key)" ]]; then
+      printf '%s\n' "$f"
+    fi
+  done
+}
+
+# 端口或域名变了：删除旧入站和旧证书文件（先删入站再删证书，xray 不会引用已删除的文件）
+cdni__prune() {
+  local ids id f
+  ids="$(cdni__stale_ids)" || vp_fail E_XUI_API "面板 API 无法访问"
+  while IFS= read -r id; do
+    if [[ -n "$id" ]]; then
+      vp_log "删除旧的 CDN 入站 #${id}（端口或域名已变化）"
+      cdni__api POST "/inbounds/del/${id}" >/dev/null || vp_fail E_XUI_API "删除旧 CDN 入站失败"
+    fi
+  done <<<"$ids"
+  while IFS= read -r f; do
+    if [[ -n "$f" ]]; then
+      vp_log "删除旧的证书文件 ${f}"
+      rm -f "$f"
+    fi
+  done < <(cdni__stale_files)
+}
+
 step_check() {
   CDNI_TOKEN="$(cdni__token || true)"
   [[ -n "$CDNI_TOKEN" ]] || return 1
@@ -127,6 +162,7 @@ step_check() {
   cdni__perms_ok || return 1
   local ours
   ours="$(cdni__ours)" || return 1
+  [[ -z "$(cdni__stale_ids)" && -z "$(cdni__stale_files)" ]] || return 1
   [[ -n "$ours" ]] && [[ "$(jq -r '.enable' <<<"$ours")" == "true" ]] &&
     cdni__inbound_matches "$ours" && cdni__xray_listening
 }
@@ -156,6 +192,7 @@ step_apply() {
     if ((CDNI_CERT_NEW == 0)) && [[ "$(jq -r '.enable' <<<"$ours")" == "true" ]] &&
       cdni__inbound_matches "$ours" && cdni__xray_listening; then
       vp_log "CDN 入站已存在、配置一致且 xray 正在监听，保留"
+      cdni__prune
       return 0
     fi
     id="$(jq -r '.id' <<<"$ours")"
@@ -172,6 +209,7 @@ step_apply() {
   if [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" != "true" ]]; then
     vp_fail E_XUI_ADD_INBOUND "创建 CDN 入站失败：$(jq -r '.msg // empty' <<<"$resp" 2>/dev/null || echo "$resp")"
   fi
+  cdni__prune
 }
 
 step_verify() {
