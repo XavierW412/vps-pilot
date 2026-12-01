@@ -66,8 +66,18 @@ export const InputDefSchema = z
   });
 export type InputDef = z.infer<typeof InputDefSchema>;
 
-/** 多主机方案里，密钥属于哪个角色。 */
-const onField = z.string().optional();
+/**
+ * 多主机方案里，密钥属于哪个角色。
+ * 写成数组（`on: [relay, landing]`）表示每个角色各生成一份：名字相同、值不同，
+ * 各存到该角色主机的密钥库键下，只注入该角色。
+ */
+const onField = z.union([z.string(), z.array(z.string()).min(1)]).optional();
+
+/** 密钥归属的角色列表（没写 on 时由调用方决定默认角色）。 */
+export function secretRoles(on: string | string[] | undefined): string[] | undefined {
+  if (on === undefined) return undefined;
+  return Array.isArray(on) ? on : [on];
+}
 
 export const SecretDefSchema = z.discriminatedUnion('generate', [
   z.object({

@@ -76,19 +76,27 @@ export async function printOutputs(outputsDir: string, title = '客户端配置'
     p.log.warn('还没有导出的客户端配置');
     return;
   }
-  const link = readFileSync(linkFile, 'utf8').trim();
-  const qr = await QRCode.toString(link, { type: 'terminal', small: true });
+  // 多个节点（例如中转 + 中转机自己的节点）：share-links.txt 每行一个，逐条列出并各给二维码
+  const multiFile = join(outputsDir, 'share-links.txt');
+  const links = (
+    existsSync(multiFile) ? readFileSync(multiFile, 'utf8') : readFileSync(linkFile, 'utf8')
+  )
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
   p.note(
     [
       `${pc.bold('分享链接')}（v2rayN / v2rayNG / Shadowrocket / NekoBox 等可直接导入）：`,
-      link,
+      ...links.map((l, i) => (links.length > 1 ? `${i + 1}. ${l}` : l)),
       '',
       `${pc.bold('Mihomo / Clash Meta 配置')}：${join(outputsDir, 'mihomo.yaml')}`,
-      `${pc.bold('sing-box 出站片段')}：${join(outputsDir, 'sing-box-outbound.json')}`,
+      `${pc.bold('sing-box 出站片段')}：${join(outputsDir, existsSync(multiFile) ? 'sing-box-outbounds.json' : 'sing-box-outbound.json')}`,
     ].join('\n'),
     title,
   );
-  process.stdout.write(`${qr}\n`);
+  for (const l of links) {
+    process.stdout.write(`${await QRCode.toString(l, { type: 'terminal', small: true })}\n`);
+  }
 }
 
 export interface DeployCliOptions {
@@ -320,6 +328,15 @@ export async function deployInteractive(env: Env, opts: DeployCliOptions): Promi
     }
   }
 
+  if (!isReset) {
+    const others = env.deployments.otherSchemesOn(host.id, schemeId);
+    if (others.length) {
+      throw new Error(
+        `主机 ${host.id} 已部署过其他方案（${others.join('、')}），直接部署 ${schemeId} 会改掉原来的面板凭据和节点配置。先运行 vps-pilot reset ${host.id}`,
+      );
+    }
+  }
+
   const noAgent = opts.agent === false;
   if (noAgent) {
     p.log.info('开发模式：失败时不调用排错 agent，保留现场');
@@ -444,9 +461,18 @@ export async function printRunResult(
       if (notice) p.log.info(notice);
     }
   }
-  if (result.state.schemeId === 'single-3xui') {
+  if (result.state.schemeId !== 'reset' && existsSync(join(result.outputsDir, 'share-link.txt'))) {
     await printOutputs(result.outputsDir);
-    p.log.info(`面板只能通过 SSH 隧道访问：运行 ${pc.cyan(`vps-pilot tunnel ${hostIds[0]}`)}`);
+    // 装了面板的机器（单机、落地机、中转自有节点）：面板只能通过 SSH 隧道访问
+    const panelHosts = Object.entries(result.state.hosts)
+      .filter(([role, id]) => {
+        const st = result.state.steps[`${role}:single-3xui/install-3xui`]?.status;
+        return (st === 'ok' || st === 'satisfied') && Boolean(id);
+      })
+      .map(([, id]) => id);
+    for (const id of panelHosts) {
+      p.log.info(`面板只能通过 SSH 隧道访问：运行 ${pc.cyan(`vps-pilot tunnel ${id}`)}`);
+    }
   }
   p.log.info(`日志：${result.logFile}`);
 }
@@ -527,6 +553,7 @@ export function registerDeployCommands(program: Command, getEnv: () => Promise<E
       });
       if (!process.exitCode) {
         for (const s of listSchemes()) if (s.id !== 'reset') env.deployments.clear(host, s.id);
+        env.deployments.resetHostInPlans(host);
         p.log.info('已清除这台主机的部署记录（凭据保留，重新部署时不变）');
       }
     });
@@ -556,6 +583,19 @@ export function registerDeployCommands(program: Command, getEnv: () => Promise<E
     .action(async (host: string, o: { scheme: string }) => {
       const env = await getEnv();
       env.hosts.require(host);
-      await printOutputs(env.deployments.outputsDir(host, o.scheme));
+      const dir = env.deployments.outputsDir(host, o.scheme);
+      if (!existsSync(join(dir, 'share-link.txt'))) {
+        const plans = env.deployments
+          .listPlanStates('relay-landing')
+          .filter((st) => Object.values(st.hosts).includes(host))
+          .map((st) => st.planName);
+        if (plans.length) {
+          p.log.warn(
+            `这台主机没有单机部署的配置；它属于中转 + 落地计划，请用：${plans.map((n) => pc.cyan(`vps-pilot plan show ${n}`)).join(' / ')}`,
+          );
+          return;
+        }
+      }
+      await printOutputs(dir);
     });
 }

@@ -15,7 +15,12 @@ export {
 export { SilentUi, type Ui } from './engine/ui.js';
 export * from './export/reality.js';
 export { type Incident, IncidentBook } from './incidents/book.js';
-export { type Conflict, type ConflictOptions, detectConflicts } from './plan/conflicts.js';
+export {
+  type Conflict,
+  type ConflictOptions,
+  detectConflicts,
+  otherSchemeConflicts,
+} from './plan/conflicts.js';
 export { type Entry, entriesFor, openPorts, type RolePorts } from './plan/entries.js';
 export {
   type AllocateContext,

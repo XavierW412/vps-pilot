@@ -182,6 +182,11 @@ export function buildOverview(
       userActions.push(`部署后密码登录会关闭；自己登录请先运行 vps-pilot host export-key ${id}`);
     }
   }
+  if (plan.security.firewall && !scheme.steps.some((st) => st.origin.id === 'common/firewall')) {
+    userActions.push(
+      '本方案不支持“启用防火墙”选项，已忽略（不会开启 ufw）；请用云厂商安全组限制端口',
+    );
+  }
   if (hostIds.some((id) => plan.systemState[id] === 'existing')) {
     userActions.push('已做加强备份；reset 只撤销本工具的改动');
   }

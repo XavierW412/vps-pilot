@@ -31,6 +31,12 @@ export interface RunContext {
   isRoot: boolean;
   /** 当前角色的密钥（名称 → 值）。只在本进程内存里，不进日志、不给模型。 */
   secrets: Record<string, string>;
+  /**
+   * 所有角色的密钥（角色 → 名称 → 值），只读，**只给本地动作用**
+   * （例如 on: local 的 finish 阶段要用落地机的 Reality 公钥生成客户端配置）。
+   * 远程脚本的 SECRET_* 只来自 ctx.secrets（本角色），其他角色的密钥永远不会进入远程脚本。
+   */
+  secretsByRole?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   /** 共享脱敏器：含所有角色的密钥和所有主机的 SSH 密码，只用于脱敏（日志、给模型的文本） */
   redactor: Redactor;
   /** 还原器：只含本角色的密钥（不含任何 SSH 密码）。agent 的占位符列表和还原都用它 */
@@ -61,10 +67,27 @@ export type LocalAction = (
   withParams: Record<string, string>,
 ) => Promise<StepOutcome>;
 
-/** 方案专属的钩子：用 TypeScript 生成脚本需要的额外密钥参数。 */
+/**
+ * 方案专属的钩子：用 TypeScript 生成脚本需要的额外密钥参数。
+ * 按“步骤来源方案”（step.origin.id）查找：`use: single-3xui/...` 的步骤在其他方案里也用 single-3xui 的钩子。
+ */
 export interface SchemeHooks {
-  /** 额外注入为 SECRET_* 的值（例如由密钥拼出的入站 JSON） */
-  extraSecrets?(ctx: RunContext): Record<string, string>;
+  /**
+   * 额外注入为 SECRET_* 的值（例如由密钥拼出的入站 JSON）。
+   * withParams 是当前步骤解析后的 with 参数（例如入站端口 inboundPort）。
+   */
+  extraSecrets?(ctx: RunContext, withParams: Record<string, string>): Record<string, string>;
+}
+
+/**
+ * 取某个角色的密钥：本角色直接取 ctx.secrets，其他角色取 ctx.secretsByRole（只给本地动作用）。
+ * 找不到该角色时抛错，不会悄悄退回本角色的密钥。
+ */
+export function secretsOfRole(ctx: RunContext, role: string): Readonly<Record<string, string>> {
+  if (role === ctx.role) return ctx.secrets;
+  const m = ctx.secretsByRole?.[role];
+  if (!m) throw new Error(`取不到角色 ${role} 的密钥`);
+  return m;
 }
 
 /** 多角色时的日志 / 提示前缀，例如 `[relay] `；单角色为空串。 */

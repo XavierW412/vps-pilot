@@ -1,0 +1,205 @@
+id: relay-landing
+version: 0.2.0
+title: 中转 + 落地（nftables 转发 + VLESS Reality）
+description: |
+  落地机部署 3x-ui + VLESS Reality；中转机用 nftables 把端口（TCP + UDP）四层转发到落地机。
+  客户端连接中转机，Reality 握手在客户端和落地机之间完成，中转机不解密、没有落地机的节点密钥。
+  可选：中转机自己也部署一个 Reality 节点（出口 IP 是中转机，使用中转机自己的密钥）。
+hosts: [relay, landing]
+
+# 这个方案的剧本目前真正实现了什么；入口、向导选项、总览都按它过滤。
+# Hysteria2（P3）/ CDN（P4）加入剧本时，把对应项加进来。
+capabilities:
+  features: [relayOwnNode]
+  protocols: [reality]
+
+inputs:
+  relayPort:
+    type: port
+    title: 中转机对外端口
+    description: 客户端连接中转机的端口（TCP + UDP 同号，转发规则同时覆盖两者）。默认在 20000–29999 随机分配。
+    random: { min: 20000, max: 29999 }
+  landingPort:
+    type: port
+    title: 落地机节点端口
+    description: 落地机上 Reality（TCP）与 Hysteria2（UDP）监听的端口。默认在 20000–29999 随机分配。
+    random: { min: 20000, max: 29999 }
+  relayOwnPort:
+    type: port
+    title: 中转机自有节点端口
+    description: 开启“中转机自己的节点”时，中转机上 Reality 监听的端口；不能与中转机对外端口相同。
+    random: { min: 20000, max: 29999 }
+  cdnPort:
+    type: port
+    title: CDN 回源端口
+    description: 预留（P4）：落地机开启 Cloudflare CDN 备用入口时，Cloudflare 回源到落地机的 HTTPS 端口。目前没有步骤使用它；用到 ${inputs.cdnPort} 的步骤必须 when ${features.cdn}。
+    choices: ["2053", "2083", "2087", "2096", "8443"]
+  realityTarget:
+    type: hostname
+    title: Reality 伪装目标网站
+    default: www.microsoft.com
+  fingerprint:
+    type: enum
+    title: 客户端 TLS 指纹
+    default: chrome
+    options: [chrome, firefox, safari, edge, ios, random]
+  remark:
+    type: string
+    title: 节点名称
+    default: vps-pilot-relay
+  timezone:
+    type: string
+    title: 时区（auto = 按各自位置）
+    default: auto
+  allowUntestedOs:
+    type: boolean
+    title: 允许未经验证的系统版本
+    default: "false"
+
+# 面板与 Reality 密钥：每个角色各生成一份（名字相同、值不同、各存各的主机键，只注入该角色）。
+# landing 的那份用于落地机节点；relay 的那份只在 relayOwnNode 时用到（中转机自己的节点），
+# 两台机器的密钥互相独立，中转机上没有落地机的任何密钥。
+secrets:
+  panelUsername: { generate: token, length: 12, on: [relay, landing] }
+  panelPassword: { generate: token, length: 24, on: [relay, landing] }
+  panelBasePath: { generate: token, length: 18, on: [relay, landing] }
+  panelPort: { generate: port, min: 40000, max: 59999, on: [relay, landing] }
+  clientUuid: { generate: uuid, on: [relay, landing] }
+  realityPrivateKey: { generate: x25519, pair: realityPublicKey, on: [relay, landing] }
+  realityShortId: { generate: hex, length: 8, on: [relay, landing] }
+
+pipeline:
+  # 第 1 阶段：两台机器并行做通用准备（模块顺序与 single-3xui 一致）
+  - stage: prepare
+    on: [relay, landing]
+    modules:
+      - module: common/probe
+        with:
+          supportedOs: ${lock.supportedOs}
+          supportedArch: ${lock.supportedArch}
+      - module: common/baseline
+      - module: common/init
+        with:
+          timezone: ${inputs.timezone}
+      - module: common/optimize
+      - module: common/security
+        when: ${security.fail2ban}
+      # 顺序很重要：ssh-key 先把本机切换为密钥登录，sshd-harden 依赖它才能关闭密码登录；
+      # 改端口放在最后，此时本机已用密钥连接。每台主机各用自己的 SSH 端口。
+      - module: common/ssh-key
+        when: ${security.sshKeyLogin}
+        with:
+          loginUser: ${host.username}
+      - module: common/sshd-harden
+        when: ${security.disablePassword}
+      - module: common/ssh-port
+        when: ${security.sshPortChanged}
+        with:
+          newPort: ${security.sshPort}
+          currentPort: ${host.sshPort}
+
+  # 第 2 阶段：落地机部署节点（复用 single-3xui 的步骤）。落地机是出口：加出口指纹和 xray 出站加固
+  - stage: landing
+    on: landing
+    modules:
+      - module: common/exit-fingerprint
+    steps:
+      - use: single-3xui/install-3xui
+      - use: single-3xui/panel-lockdown
+      - use: single-3xui/reality-target
+      - use: single-3xui/add-inbound
+        with:
+          inboundPort: ${inputs.landingPort}
+      - use: single-3xui/xray-hardening
+        with:
+          inboundPort: ${inputs.landingPort}
+
+  # 第 3 阶段（可选）：中转机自己的节点，出口 IP 是中转机；用中转机自己的密钥
+  - stage: relay-own
+    on: relay
+    when: ${features.relayOwnNode}
+    modules:
+      - module: common/exit-fingerprint
+    steps:
+      - use: single-3xui/install-3xui
+      - use: single-3xui/panel-lockdown
+      - use: single-3xui/reality-target
+      - use: single-3xui/add-inbound
+        with:
+          inboundPort: ${inputs.relayOwnPort}
+      - use: single-3xui/xray-hardening
+        with:
+          inboundPort: ${inputs.relayOwnPort}
+
+  # 第 4 阶段：中转机把 relayPort（TCP + UDP）转发到落地机
+  - stage: relay
+    on: relay
+    steps:
+      - step: relay-forward
+        title: 配置 nftables 转发到落地机（TCP + UDP）
+        script: steps/relay-forward.sh
+        risk: normal
+        timeoutSec: 300
+        estimateSec: 15
+        with:
+          listenPort: ${inputs.relayPort}
+          landingAddress: ${hosts.landing.address}
+          landingPort: ${inputs.landingPort}
+
+  # 第 5 阶段：落地机节点端口只接受中转机，放在转发配好之后，避免中转机连通性检查被拦
+  # ports 是端口列表（逗号分隔）；P4 的 CDN 端口会另加一条只放行 Cloudflare 的规则
+  - stage: lockdown
+    on: landing
+    steps:
+      - step: landing-allow-relay
+        title: 节点端口只接受中转机连接（TCP + UDP）
+        script: steps/landing-allow-relay.sh
+        risk: normal
+        timeoutSec: 120
+        estimateSec: 8
+        with:
+          relayAddress: ${hosts.relay.address}
+          # 末尾的 ? 表示事实缺失时取空（例如单独 --only 执行本步骤）
+          relayPublicIp: ${facts.relay.public_ipv4?}
+          relayEgressIp: ${facts.relay.relay_egress_ip?}
+          landingAddress: ${host.address}
+          ports: ${inputs.landingPort}
+
+  # 第 6 阶段：本机验证（经中转机）并导出。本地步骤的密钥取自 exitRole 对应的角色
+  - stage: finish
+    on: local
+    steps:
+      - step: client-probe
+        title: 从本机经中转机验证连通性
+        local: client-probe
+        risk: safe
+        timeoutSec: 60
+        estimateSec: 3
+        with:
+          server: ${hosts.relay.address}
+          port: ${inputs.relayPort}
+          exitRole: landing
+      - step: client-probe-own
+        title: 从本机验证中转机自己的节点
+        local: client-probe
+        risk: safe
+        timeoutSec: 60
+        estimateSec: 3
+        when: ${features.relayOwnNode}
+        with:
+          server: ${hosts.relay.address}
+          port: ${inputs.relayOwnPort}
+          exitRole: relay
+      - step: export
+        title: 导出客户端配置（地址为中转机）
+        local: export-reality
+        risk: safe
+        timeoutSec: 30
+        estimateSec: 3
+        with:
+          server: ${hosts.relay.address}
+          port: ${inputs.relayPort}
+          exitRole: landing
+          ownEnabled: ${features.relayOwnNode}
+          ownRole: relay
+          ownPortInput: relayOwnPort

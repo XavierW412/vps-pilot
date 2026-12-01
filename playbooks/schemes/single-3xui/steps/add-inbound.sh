@@ -2,11 +2,13 @@
 # 通过面板 API 创建 VLESS + Reality + Vision 入站。
 # 入站 JSON 由编排器在本地生成（含 Reality 私钥），以 base64 放在 SECRET_INBOUND_JSON_B64。
 # ufw 已开启时（不论本方案是否管理防火墙）通过适配层放行节点端口，并把端口记到状态目录，供 reset 撤销。
-# 输入：IN_INBOUND_PORT、IN_REMARK、SECRET_PANEL_PORT、SECRET_PANEL_BASE_PATH、SECRET_INBOUND_JSON_B64
+# 输入：WITH_INBOUND_PORT（优先；relay-landing 复用时传入）或 IN_INBOUND_PORT、IN_REMARK、SECRET_PANEL_PORT、SECRET_PANEL_BASE_PATH、SECRET_INBOUND_JSON_B64
 
 XUI_BIN=/usr/local/x-ui/x-ui
 INB_FW_FILE="${VP_STATE_DIR}/fw-inbound-port"
-INB_TAG="vps-pilot-${IN_INBOUND_PORT}"
+# 入站端口：with.inboundPort 优先，没有再用方案输入 inboundPort
+INB_PORT="${WITH_INBOUND_PORT:-${IN_INBOUND_PORT:-}}"
+INB_TAG="vps-pilot-${INB_PORT}"
 
 inb__api_base() {
   printf 'http://127.0.0.1:%s/%s/panel/api' "$SECRET_PANEL_PORT" "$SECRET_PANEL_BASE_PATH"
@@ -42,23 +44,23 @@ inb__ours() {
 # 端口被其他入站占用（不是我们的）
 inb__port_taken_by_other() {
   inb__api GET /inbounds/list |
-    jq -e --argjson port "$IN_INBOUND_PORT" --arg tag "$INB_TAG" \
+    jq -e --argjson port "$INB_PORT" --arg tag "$INB_TAG" \
       '[.obj[]? | select(.port == $port and .tag != $tag)] | length > 0' >/dev/null
 }
 
 inb__xray_listening() {
-  ss -Hltnp "sport = :${IN_INBOUND_PORT}" | grep xray >/dev/null
+  ss -Hltnp "sport = :${INB_PORT}" | grep xray >/dev/null
 }
 
 # ufw 已开启时放行节点端口（幂等）
 inb__fw_open() {
   if fw_is_active; then
     # 规则原来就有（用户自己加的）时不记录，reset 不会删它
-    if ! fw_allows_tcp_anywhere "$IN_INBOUND_PORT"; then
+    if ! fw_allows_tcp_anywhere "$INB_PORT"; then
       # 先记录再放行：中途中断时 reset 也能撤销（删除不存在的规则无害）
       mkdir -p "$VP_STATE_DIR"
-      printf '%s\n' "$IN_INBOUND_PORT" >>"$INB_FW_FILE"
-      fw_allow_tcp "$IN_INBOUND_PORT"
+      printf '%s\n' "$INB_PORT" >>"$INB_FW_FILE"
+      fw_allow_tcp "$INB_PORT"
     fi
   fi
 }
@@ -68,22 +70,23 @@ step_check() {
   [[ -n "$INB_TOKEN" ]] || return 1
   local ours
   ours="$(inb__ours)" || return 1
-  if fw_is_active && ! fw_allows_tcp_anywhere "$IN_INBOUND_PORT"; then
+  if fw_is_active && ! fw_allows_tcp_anywhere "$INB_PORT"; then
     return 1
   fi
   [[ -n "$ours" ]] && [[ "$(jq -r '.enable' <<<"$ours")" == "true" ]] && inb__xray_listening
 }
 
 step_apply() {
+  [[ "$INB_PORT" =~ ^[0-9]+$ ]] || vp_fail E_INBOUND_PORT_MISSING "缺少入站端口（with.inboundPort 或方案输入 inboundPort）"
   INB_TOKEN="$(inb__token || true)"
   [[ -n "$INB_TOKEN" ]] || vp_fail E_XUI_API_TOKEN "无法获取面板 API Token"
   inb__api GET /inbounds/list >/dev/null || vp_fail E_XUI_API "面板 API 无法访问：$(inb__api_base)"
 
   if inb__port_taken_by_other; then
-    vp_fail E_PORT_IN_USE "端口 ${IN_INBOUND_PORT} 已被面板里的其他入站使用"
+    vp_fail E_PORT_IN_USE "端口 ${INB_PORT} 已被面板里的其他入站使用"
   fi
-  if ss -Hltnp "sport = :${IN_INBOUND_PORT}" | grep . >/dev/null && ! inb__xray_listening; then
-    vp_fail E_PORT_IN_USE "端口 ${IN_INBOUND_PORT} 已被其他程序占用：$(ss -Hltnp "sport = :${IN_INBOUND_PORT}" | awk 'NR == 1')"
+  if ss -Hltnp "sport = :${INB_PORT}" | grep . >/dev/null && ! inb__xray_listening; then
+    vp_fail E_PORT_IN_USE "端口 ${INB_PORT} 已被其他程序占用：$(ss -Hltnp "sport = :${INB_PORT}" | awk 'NR == 1')"
   fi
 
   # 之前创建过但状态不对（断点续跑），删掉重建，保证与本地密钥库一致
@@ -116,10 +119,10 @@ step_verify() {
   [[ "$(jq -r '.enable' <<<"$ours")" == "true" ]] || vp_fail E_XUI_INBOUND_DISABLED "入站未启用"
   # 面板会在后台任务里重启 xray，最多等 90 秒
   if ! vp_wait_until 90 3 inb__xray_listening; then
-    vp_fail E_XRAY_NOT_LISTENING "xray 没有在 ${IN_INBOUND_PORT} 端口监听，查看日志：journalctl -u x-ui -n 100"
+    vp_fail E_XRAY_NOT_LISTENING "xray 没有在 ${INB_PORT} 端口监听，查看日志：journalctl -u x-ui -n 100"
   fi
-  if fw_is_active && ! fw_allows_tcp_anywhere "$IN_INBOUND_PORT"; then
-    vp_fail E_FW_RULE_MISSING "ufw 已开启，但节点端口 ${IN_INBOUND_PORT}/tcp 没有放行"
+  if fw_is_active && ! fw_allows_tcp_anywhere "$INB_PORT"; then
+    vp_fail E_FW_RULE_MISSING "ufw 已开启，但节点端口 ${INB_PORT}/tcp 没有放行"
   fi
   vp_fact inbound_id "$(jq -r '.id' <<<"$ours")"
   vp_fact inbound_tag "$INB_TAG"

@@ -32,3 +32,17 @@ export function deployedByUs(
   }
   return out;
 }
+
+/** 角色 → 该主机上除本方案之外的其他方案的部署记录（otherSchemeConflicts 的输入）。 */
+export function otherSchemesDeployed(
+  plan: Pick<Plan, 'hosts'>,
+  scheme: Pick<LoadedScheme, 'def'>,
+  store: { otherSchemesOn(hostId: string, schemeId: string): string[] },
+): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const role of scheme.def.hosts) {
+    const hostId = plan.hosts[role];
+    if (hostId) out[role] = store.otherSchemesOn(hostId, scheme.def.id);
+  }
+  return out;
+}

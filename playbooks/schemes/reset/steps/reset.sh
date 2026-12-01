@@ -7,6 +7,9 @@
 # 这些一律不卸载、不停止、不禁用；只撤销本工具写入的东西。
 
 BASELINE_DIR=/var/backups/vps-pilot/baseline
+# relay-landing 创建的服务与 sysctl 文件的位置（单独成变量，便于测试时指向临时目录）
+RESET_UNIT_DIR=/etc/systemd/system
+RESET_FORWARD_SYSCTL=/etc/sysctl.d/90-vps-pilot-forward.conf
 
 OUR_FILES=(
   /etc/sysctl.d/90-vps-pilot-net.conf
@@ -18,6 +21,12 @@ OUR_FILES=(
   /etc/sysctl.d/90-vps-pilot-exit.conf
   /etc/vps-pilot/exit-fingerprint.nft
   /etc/systemd/system/vps-pilot-exit-fingerprint.service
+  # relay-landing：中转机转发（relay-forward）、落地机放行名单（landing-allow-relay）
+  /etc/vps-pilot/relay.nft
+  /etc/systemd/system/vps-pilot-relay.service
+  /etc/sysctl.d/90-vps-pilot-forward.conf
+  /etc/vps-pilot/landing-allow.nft
+  /etc/systemd/system/vps-pilot-landing-allow.service
   # sshd-harden 的加固配置：删除后恢复密码登录。
   # 注意：不删公钥（authorized_keys）和 ssh-port 改过的端口（00-vps-pilot-port.conf、
   # ssh.socket drop-in、vps-pilot-sshd-port.local），否则 reset 后可能失联。
@@ -94,6 +103,61 @@ reset__exit_fingerprint() {
   fi
 }
 
+# 读基线 sysctl.txt（sysctl -a 的输出，形如 "net.ipv4.ip_forward = 0"）里某个键的值；没有记录时输出空
+reset__baseline_sysctl() {
+  local key="$1" line
+  [[ -f "${BASELINE_DIR}/sysctl.txt" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == "${key} = "* ]]; then
+      printf '%s' "${line#"${key} = "}"
+      return 0
+    fi
+  done <"${BASELINE_DIR}/sysctl.txt"
+}
+
+# 删除 relay-forward 为转发加的 ufw route 规则（记录在 fw-route-allow：每行 "IP 端口 协议"）。
+# iptables（Docker）方式的规则由 vps-pilot-relay 服务的 ExecStop 删除。必须在删除 /var/lib/vps-pilot 之前完成。
+reset__fw_route() {
+  local f="${VP_STATE_DIR}/fw-route-allow" ip port proto
+  [[ -f "$f" ]] || return 0
+  vp_have ufw || return 0
+  while read -r ip port proto || [[ -n "${ip:-}" ]]; do
+    if [[ "$ip" =~ ^[0-9.]+$ && "$port" =~ ^[0-9]+$ && "$proto" =~ ^(tcp|udp)$ ]]; then
+      fw_delete_route_allow "$ip" "$port" "$proto"
+    fi
+  done <"$f"
+}
+
+# 撤销 relay-landing 的转发 / 放行：停止并禁用两个服务、删除两张 nft 表，ip_forward 恢复为基线值。
+# 文件由 OUR_FILES 统一删除；只处理本工具创建的服务、表和 sysctl 文件。
+reset__relay_landing() {
+  local unit had=0
+  reset__fw_route
+  for unit in vps-pilot-relay vps-pilot-landing-allow; do
+    if [[ -e "${RESET_UNIT_DIR}/${unit}.service" ]]; then
+      had=1
+      vp_log "撤销 ${unit}：停止并禁用服务"
+      systemctl disable --now "$unit" >/dev/null 2>&1 || true
+    fi
+  done
+  if vp_have nft; then
+    nft delete table ip vps_pilot_relay >/dev/null 2>&1 </dev/null || true
+    nft delete table inet vps_pilot_landing >/dev/null 2>&1 </dev/null || true
+  fi
+  if [[ -e "$RESET_FORWARD_SYSCTL" ]]; then
+    local base
+    base="$(reset__baseline_sysctl net.ipv4.ip_forward)"
+    if [[ "$base" =~ ^[01]$ ]]; then
+      vp_log "ip_forward 恢复为基线值 ${base}"
+      sysctl -w "net.ipv4.ip_forward=${base}" >/dev/null 2>&1 || true
+    else
+      vp_warn "基线里没有 ip_forward 的记录，保持当前值（如不需要转发可手动关闭：sysctl -w net.ipv4.ip_forward=0）"
+    fi
+  elif ((had == 1)); then
+    vp_log "没有找到 90-vps-pilot-forward.conf，不改动 ip_forward"
+  fi
+}
+
 reset__swap() {
   if [[ -f /swapfile-vps-pilot ]]; then
     vp_log "关闭并删除 swap"
@@ -151,7 +215,7 @@ reset__firewall() {
 
 # 本工具可能安装的软件包。只卸载其中“基线里没有”的，避免误删系统升级带进来的依赖。
 OUR_PACKAGES=(curl ca-certificates openssl tar socat cron tzdata jq iproute2 procps
-  systemd-timesyncd unattended-upgrades fail2ban python3-systemd ufw nftables)
+  systemd-timesyncd unattended-upgrades fail2ban python3-systemd ufw nftables conntrack)
 
 reset__purge_new_packages() {
   [[ "${IN_PURGE_PACKAGES:-true}" == "true" && -s "${BASELINE_DIR}/packages.txt" ]] || return 0
@@ -192,6 +256,7 @@ step_apply() {
     RESET_EXIT_FP=1 # 供 verify 检查 tcp_timestamps 是否恢复
   fi
   reset__exit_fingerprint
+  reset__relay_landing
   if [[ -e /etc/fail2ban/jail.d/90-vps-pilot-sshd.local ]]; then
     had_f2b=1
   fi

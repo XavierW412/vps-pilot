@@ -115,6 +115,22 @@ fw_delete_allow_tcp() {
   ufw --force delete allow "${1}/tcp" >/dev/null 2>&1 || true
 }
 
+# fw_route_allow <目标 IP> <端口> <tcp|udp>：放行转发到该目标的流量（ufw route，给中转机用）。
+fw_route_allow() {
+  ufw route allow proto "$3" to "$1" port "$2" >/dev/null
+}
+
+# fw_route_allows <目标 IP> <端口> <tcp|udp>：ufw 里是否已有这条转发放行规则。
+fw_route_allows() {
+  local ip="${1//./\\.}"
+  ufw status 2>/dev/null | grep -E "^${ip}[[:space:]]+${2}/${3}[[:space:]]+ALLOW FWD" >/dev/null
+}
+
+# fw_delete_route_allow <目标 IP> <端口> <tcp|udp>：删除该转发放行规则（不存在也算成功）。
+fw_delete_route_allow() {
+  ufw --force route delete allow proto "$3" to "$1" port "$2" >/dev/null 2>&1 || true
+}
+
 # ---------------------------------------------------------------------------
 # sshd 监听端口
 #

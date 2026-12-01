@@ -66,6 +66,14 @@ export interface WizardContext {
   previousSshPort?(hostId: string, schemeId: string): number | undefined;
   /** 该主机同方案上次部署状态里的输入（端口沿用它，不重新随机）；没有则 undefined */
   previousInputs?(hostId: string, schemeId: string): Record<string, string> | undefined;
+  /**
+   * 多主机方案（relay-landing）：方案 + 角色→主机组合完全一致的上次部署状态里的输入。
+   * 这类状态按计划名存放，按“主机 + 方案”查不到。
+   */
+  previousPlanInputs?(
+    schemeId: string,
+    hosts: Record<string, string>,
+  ): Record<string, string> | undefined;
 }
 
 interface NodeBase {
@@ -198,8 +206,17 @@ function planOfDraft(draft: Draft): Plan {
 }
 
 /** 草稿里主机上次部署的输入（任意一台主机有就用）。 */
-function previousInputsOf(draft: Draft, ctx: Pick<WizardContext, 'previousInputs'>) {
+function previousInputsOf(
+  draft: Draft,
+  ctx: Pick<WizardContext, 'schemes' | 'previousInputs' | 'previousPlanInputs'>,
+) {
   if (!draft.scheme) return undefined;
+  const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
+  if (scheme && scheme.def.hosts.length > 1) {
+    // 多主机方案：按“方案 + 全部角色的主机组合”匹配已有计划的状态；角色还没选全就不沿用
+    if (!scheme.def.hosts.every((role) => draft.hosts[role])) return undefined;
+    return ctx.previousPlanInputs?.(draft.scheme, { ...draft.hosts });
+  }
   for (const id of Object.values(draft.hosts)) {
     const prev = ctx.previousInputs?.(id, draft.scheme);
     if (prev) return prev;
@@ -635,7 +652,13 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
     kind: 'confirm',
     id: 'security:firewall',
     question: '启用防火墙？（测试记录问题 3：根因查明前默认关闭）',
-    when: isCustom,
+    // 方案没有防火墙模块（relay-landing）时不问：问了也不会生效
+    when: (draft, c) =>
+      isCustom(draft) &&
+      (c.schemes
+        .find((x) => x.def.id === draft.scheme)
+        ?.steps.some((st) => st.origin.id === 'common/firewall') ??
+        true),
     initial: () => false,
     apply: (draft, v) => {
       draft.security.firewall = v;
@@ -715,7 +738,7 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
  */
 export function draftToPlan(
   draft: Draft,
-  ctx: Pick<WizardContext, 'schemes' | 'previousInputs'>,
+  ctx: Pick<WizardContext, 'schemes' | 'previousInputs' | 'previousPlanInputs'>,
 ): Plan {
   if (!draft.scheme) throw new Error('向导没有选择方案');
   if (!draft.name) throw new Error('向导没有填写计划名称');

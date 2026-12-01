@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { loadScheme } from '../playbook/loader.js';
 import type { LoadedScheme } from '../playbook/types.js';
-import { detectConflicts } from './conflicts.js';
+import { detectConflicts, otherSchemeConflicts } from './conflicts.js';
 import { type Plan, PlanSchema } from './types.js';
 
 const single = loadScheme('single-3xui');
@@ -209,5 +209,22 @@ describe('detectConflicts', () => {
     expect(codes(fresh, { inv_xray: '1' })).toContain('W_NOT_FRESH');
     expect(codes(fresh, {})).toEqual([]);
     expect(codes(plan(), { inv_docker: '1' })).toEqual([]);
+  });
+});
+
+describe('otherSchemeConflicts', () => {
+  it('主机已部署过其他方案：error 级 E_OTHER_SCHEME_DEPLOYED，建议先 reset；没有则无冲突', () => {
+    const p = plan();
+    const c = otherSchemeConflicts(p, single, { main: ['relay-landing'] });
+    expect(c).toHaveLength(1);
+    expect(c[0]).toMatchObject({
+      role: 'main',
+      hostId: 'h1',
+      severity: 'error',
+      code: 'E_OTHER_SCHEME_DEPLOYED',
+    });
+    expect(c[0]?.suggestion).toContain('vps-pilot reset h1');
+    expect(otherSchemeConflicts(p, single, { main: [] })).toEqual([]);
+    expect(otherSchemeConflicts(p, single, {})).toEqual([]);
   });
 });

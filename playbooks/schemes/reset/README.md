@@ -26,6 +26,7 @@ vps-pilot reset <主机>
 4. 删除本工具写入的配置：`/etc/sysctl.d/90-vps-pilot-*`、needrestart、journald、fail2ban 的配置文件，
    以及基线里没有的 `/etc/apt/apt.conf.d/20auto-upgrades`；
    4b. 撤销出口指纹（[common/exit-fingerprint](../../common/exit-fingerprint/README.md)）：停止并禁用 `vps-pilot-exit-fingerprint` 服务、删除 nftables 表 `inet vps_pilot_exit`、删除规则文件和服务文件，并把 `net.ipv4.tcp_timestamps` 恢复为基线 `sysctl.txt` 里的原值（读不到时用 1）；
+   4c. 撤销 relay-landing 的转发 / 放行：停止并禁用 `vps-pilot-relay`、`vps-pilot-landing-allow` 两个服务，删除 nftables 表 `ip vps_pilot_relay`、`inet vps_pilot_landing`，删除 `/etc/vps-pilot/relay.nft`、`landing-allow.nft`、两个服务文件和 `/etc/sysctl.d/90-vps-pilot-forward.conf`；`net.ipv4.ip_forward` 恢复为基线（`/var/backups/vps-pilot/baseline/sysctl.txt`）里的值，基线没有记录则保持当前值并警告；
 5. 删除 sshd-harden 写入的 `/etc/ssh/sshd_config.d/01-vps-pilot.conf` 并重载 sshd，**恢复密码登录**；
 6. 重新加载 sysctl、journald、fail2ban；
 7. 恢复基线时区；

@@ -7,10 +7,10 @@
 
 方案由**拓扑**决定（`schemeForTopology`），计划文件里的 `scheme` 字段必须与 `topology` 一致：
 
-| 拓扑 `topology` | 方案 `scheme`   | 机器                            | 说明                                             |
-| --------------- | --------------- | ------------------------------- | ------------------------------------------------ |
-| `single`        | `single-3xui`   | 1 台（角色 `main`）             | 单机直连，推荐                                   |
-| `relay`         | `relay-landing` | 2 台（角色 `relay`、`landing`） | 客户端连中转机，出口 IP 是落地机；剧本在 P2 接入 |
+| 拓扑 `topology` | 方案 `scheme`   | 机器                            | 说明                                                                      |
+| --------------- | --------------- | ------------------------------- | ------------------------------------------------------------------------- |
+| `single`        | `single-3xui`   | 1 台（角色 `main`）             | 单机直连，推荐                                                            |
+| `relay`         | `relay-landing` | 2 台（角色 `relay`、`landing`） | 客户端连中转机，出口 IP 是落地机；剧本已在 P2 接入（relay-landing 0.2.0） |
 
 ## 2. 可选配置与自动入口
 
@@ -63,7 +63,7 @@
 ## 4. 方案的能力声明（capabilities）
 
 `scheme.yaml` 的 `capabilities: { features: [...], protocols: [...] }` 声明剧本**目前真正实现**的可选配置和协议（默认空）。
-当前 `single-3xui` 与 `relay-landing` 草案都只有 `protocols: [reality]`、`features: []`：
+当前 `single-3xui` 只有 `protocols: [reality]`、`features: []`；`relay-landing`（0.2.0）是 `protocols: [reality]`、`features: [relayOwnNode]`：
 
 - `entriesFor` / `openPorts` 只生成方案声明的协议（所以现在没有 Hysteria2 / CDN 入口，也不放行 UDP）。
 - 向导里方案没声明的可选配置，“是”选项禁用并提示“下一版提供”；`validatePlan` 拒绝方案没声明的 `features`。
