@@ -7,6 +7,7 @@ import { deployInteractive, printOutputs, registerDeployCommands } from './comma
 import { registerExecCommand } from './commands/exec.js';
 import { addHostInteractive, registerHostCommands } from './commands/host.js';
 import { registerIncidentCommands } from './commands/incidents.js';
+import { newInteractive, registerPlanCommands } from './commands/plan.js';
 import { addProviderInteractive, registerProviderCommands } from './commands/provider.js';
 import { openTunnel, registerTunnelCommand } from './commands/tunnel.js';
 import { type Env, openEnv } from './env.js';
@@ -42,7 +43,8 @@ async function mainMenu(): Promise<void> {
     ),
   );
   const action = await askSelect('要做什么？', [
-    { value: 'deploy', label: '部署节点' },
+    { value: 'new', label: '新建部署（向导）' },
+    { value: 'deploy', label: '部署节点（快捷方式）' },
     { value: 'show', label: '查看节点配置' },
     { value: 'tunnel', label: '打开 3x-ui 面板（SSH 隧道）' },
     { value: 'host', label: '添加主机' },
@@ -50,6 +52,9 @@ async function mainMenu(): Promise<void> {
     { value: 'quit', label: '退出' },
   ]);
   switch (action) {
+    case 'new':
+      await newInteractive(env);
+      break;
     case 'deploy':
       await deployInteractive(env, {});
       break;
@@ -86,6 +91,7 @@ const program = new Command()
   .action(mainMenu);
 
 registerDeployCommands(program, getEnv);
+registerPlanCommands(program, getEnv);
 registerHostCommands(program, getEnv);
 registerProviderCommands(program, getEnv);
 registerTunnelCommand(program, getEnv);

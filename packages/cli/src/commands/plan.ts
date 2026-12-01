@@ -1,0 +1,241 @@
+import { readFileSync } from 'node:fs';
+import * as p from '@clack/prompts';
+import {
+  buildOverview,
+  buildTree,
+  type Conflict,
+  type DeploymentState,
+  deployedByUs,
+  detectConflicts,
+  listSchemes,
+  loadScheme,
+  Orchestrator,
+  type Overview,
+  type Plan,
+  type PreflightFailure,
+  type RunResult,
+  refFor,
+  runWizard,
+  selectableSchemes,
+  validatePlan,
+  type WizardContext,
+} from '@vps-pilot/core';
+import type { Command } from 'commander';
+import pc from 'picocolors';
+import type { Env } from '../env.js';
+import { renderOverview } from '../overview-render.js';
+import { askConfirm } from '../prompts.js';
+import { CliUi } from '../ui.js';
+import { createWizardIO } from '../wizard.js';
+import { abortOnSigint, printRunResult } from './deploy.js';
+
+export interface PlanRunCliOptions {
+  yes?: boolean;
+  verbose?: boolean;
+  /** --no-agent 时为 false */
+  agent?: boolean;
+  resume?: boolean;
+  fresh?: boolean;
+  from?: string;
+  only?: string;
+}
+
+/** 部署计划的上次运行状态（纯函数）。 */
+export function planStatusLabel(state: DeploymentState | null): string {
+  if (!state) return '未运行';
+  if (state.completedAt) return `已完成（${state.completedAt.slice(0, 16).replace('T', ' ')}）`;
+  const failed = Object.values(state.steps).some((s) => s.status === 'failed');
+  return failed ? '失败，可续跑' : '未完成，可续跑';
+}
+
+function loadPlanScheme(env: Env, plan: Plan) {
+  const scheme = loadScheme(plan.scheme);
+  const errors = validatePlan(plan, scheme, env.hosts);
+  if (errors.length) {
+    throw new Error(`部署计划不合法：\n${errors.map((e) => `- ${e}`).join('\n')}`);
+  }
+  return scheme;
+}
+
+function hostsById(env: Env, plan: Plan) {
+  return Object.fromEntries(
+    Object.values(plan.hosts).map((id) => [id, env.hosts.require(id)] as const),
+  );
+}
+
+function makeOrchestrator(env: Env, ui: CliUi, noAgent: boolean): Orchestrator {
+  return new Orchestrator({
+    vault: env.vault,
+    hosts: env.hosts,
+    deployments: env.deployments,
+    incidents: env.incidents,
+    ui,
+    agent: noAgent ? async () => null : () => env.agent(),
+  });
+}
+
+/** 总览 → 确认 → 无人值守执行（new 与 plan run 共用）。 */
+export async function executePlan(
+  env: Env,
+  plan: Plan,
+  opts: PlanRunCliOptions,
+  rerunCommand: string,
+): Promise<void> {
+  const scheme = loadPlanScheme(env, plan);
+  const previous = env.deployments.load(refFor(plan, scheme));
+  const partial = Boolean(opts.from || opts.only);
+  let resume = Boolean(opts.resume);
+  if (!partial && !opts.resume && !opts.fresh && previous && !previous.completedAt) {
+    resume =
+      opts.yes ||
+      (await askConfirm(
+        `这个计划有一次未完成的部署（${previous.updatedAt}），从中断处继续？`,
+        true,
+      ));
+  }
+
+  const noAgent = opts.agent === false || !plan.options.agent;
+  if (!noAgent && !env.providers.active()) {
+    p.log.warn('没有配置模型供应商：步骤失败时不会自动排错。可以先用 `provider add` 配置。');
+  }
+
+  const ui = new CliUi(Boolean(opts.verbose), Boolean(opts.yes));
+  const orchestrator = makeOrchestrator(env, ui, noAgent);
+  const abort = abortOnSigint();
+  try {
+    // 有不重装的机器：执行前先只读预检并检测冲突（续跑时本工具自己的部署不算冲突，见 deployedByUs）
+    let conflicts: Conflict[] = [];
+    let failures: PreflightFailure[] = [];
+    const hasExisting = Object.values(plan.systemState).includes('existing');
+    if (hasExisting) {
+      p.log.info('这台机器不是刚重装的：先做只读的现状预检（不会改动机器）…');
+      const pre = await orchestrator.preflight(plan, { signal: abort.signal });
+      failures = pre.failures;
+      conflicts = detectConflicts(plan, scheme, pre.facts, {
+        deployedByUs: deployedByUs(plan, scheme, env.deployments),
+      });
+    }
+
+    const overview: Overview = buildOverview(
+      plan,
+      scheme,
+      hostsById(env, plan),
+      conflicts,
+      failures,
+    );
+    const range = opts.only
+      ? `只执行 ${opts.only}`
+      : opts.from
+        ? `从 ${opts.from} 开始`
+        : resume
+          ? '从中断处继续'
+          : '完整执行';
+    p.note(renderOverview(overview), `部署总览：${plan.name}（${scheme.def.title}）· ${range}`);
+    if (overview.blocking) {
+      process.exitCode = 1;
+      return;
+    }
+    if (!opts.yes && !(await askConfirm('开始执行？执行期间不再逐步确认', true))) return;
+
+    const result: RunResult = await orchestrator.run(plan, {
+      resume,
+      from: opts.from,
+      only: opts.only,
+      noAgent,
+      signal: abort.signal,
+    });
+    await printRunResult(env, result, rerunCommand);
+  } finally {
+    abort.dispose();
+  }
+}
+
+/** 向导 → 保存计划 → 总览 → 执行。 */
+export async function newInteractive(env: Env, opts: PlanRunCliOptions = {}): Promise<void> {
+  const ctx: WizardContext = {
+    schemes: listSchemes().map((s) => loadScheme(s.id)),
+    hosts: env.hosts.list(),
+    hasProvider: Boolean(env.providers.active()),
+    existingPlanNames: env.plans.list().map((x) => x.name),
+  };
+  if (!selectableSchemes(ctx).length) throw new Error('没有可用的方案');
+  const plan = await runWizard(buildTree(ctx), createWizardIO(env), ctx);
+  env.plans.save(plan);
+  p.log.success(`已保存部署计划：${pc.cyan(env.plans.path(plan.name))}`);
+  await executePlan(env, plan, opts, `vps-pilot plan run ${plan.name}`);
+}
+
+export function registerPlanCommands(program: Command, getEnv: () => Promise<Env>): void {
+  program
+    .command('new')
+    .description('新建部署（向导）：一步步选择 → 总览 → 确认一次 → 无人值守执行')
+    .option('-y, --yes', '总览后不再询问“开始执行？”')
+    .option('-v, --verbose', '显示步骤的完整输出')
+    .action(async (o: PlanRunCliOptions) => {
+      await newInteractive(await getEnv(), o);
+    });
+
+  const plan = program.command('plan').description('管理部署计划');
+
+  plan
+    .command('list')
+    .description('列出部署计划')
+    .action(async () => {
+      const env = await getEnv();
+      const plans = env.plans.list();
+      if (!plans.length) {
+        p.log.info('还没有部署计划。运行 `vps-pilot new` 新建。');
+        return;
+      }
+      for (const pl of plans) {
+        let status = '未知';
+        try {
+          status = planStatusLabel(env.deployments.load(refFor(pl, loadScheme(pl.scheme))));
+        } catch {
+          // 方案不存在等：显示未知
+        }
+        console.log(
+          `${pc.bold(pl.name)}  ${pl.scheme}  ${Object.values(pl.hosts).join(', ')}  ${pc.dim(status)}`,
+        );
+      }
+    });
+
+  plan
+    .command('show <name>')
+    .description('显示计划内容与总览（不做预检）')
+    .action(async (name: string) => {
+      const env = await getEnv();
+      const pl = env.plans.require(name);
+      console.log(readFileSync(env.plans.path(name), 'utf8'));
+      const scheme = loadPlanScheme(env, pl);
+      p.note(renderOverview(buildOverview(pl, scheme, hostsById(env, pl))), `部署总览：${pl.name}`);
+    });
+
+  plan
+    .command('run <name>')
+    .description('执行部署计划')
+    .option('-y, --yes', '不询问“开始执行？”')
+    .option('-v, --verbose', '显示步骤的完整输出')
+    .option('--no-agent', '失败时不调用排错 agent（开发模式）')
+    .option('--resume', '从中断处继续（不询问）')
+    .option('--fresh', '重新开始（不询问）')
+    .option('--from <step>', '从指定步骤开始（多主机用 角色:步骤）')
+    .option('--only <step>', '只执行指定步骤（多主机用 角色:步骤）')
+    .action(async (name: string, o: PlanRunCliOptions) => {
+      const env = await getEnv();
+      await executePlan(env, env.plans.require(name), o, `vps-pilot plan run ${name}`);
+    });
+
+  plan
+    .command('remove <name>')
+    .description('删除计划文件（不删除部署状态）')
+    .option('-y, --yes', '不再确认')
+    .action(async (name: string, o: { yes?: boolean }) => {
+      const env = await getEnv();
+      env.plans.require(name);
+      if (!o.yes && !(await askConfirm(`删除部署计划 ${name}？（不会删除部署状态）`, false)))
+        return;
+      env.plans.remove(name);
+      p.log.success(`已删除计划：${name}`);
+    });
+}

@@ -160,6 +160,12 @@ Web 界面使用同一棵决策树（树定义放在 core，CLI 与 Web 只负�
 实现：`packages/core/src/wizard/`（节点定义：问题、选项、推荐值、条件、写入计划的哪个字段），
 单元测试覆盖每条路径都能生成合法的部署计划。
 
+**实现状态（M1）**：已实现节点：拓扑（两台为禁用项，M3 提供）、方案（单一可选时自动跳过）、
+各角色主机（列表 / 现场添加）、每台主机系统状态、方案输入、安全（推荐 / 自定义逐项）、失败时 agent 排错、计划名称；
+总览页含自动回滚保护标注、预计时间、需要你做的事、冲突与预检失败（blocking 时不允许执行）。
+**留到 M2**：IPv6 入口、Hysteria2、CDN 入口、出口用途与指纹、客户端导出格式、BT / 25 端口拦截。
+代码：`packages/core/src/wizard/`（tree / runner / overview），CLI 渲染在 `packages/cli/src/wizard.ts`。
+
 命令：`vps-pilot new`（走决策树生成计划并执行）、`vps-pilot plan list|show|run <名称>`；`deploy` 保留为快捷方式。
 
 ---

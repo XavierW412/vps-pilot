@@ -6,7 +6,10 @@ import {
   listSchemes,
   loadScheme,
   Orchestrator,
+  RECOMMENDED_SECURITY,
+  type RunResult,
   type SchemeDef,
+  type Security,
 } from '@vps-pilot/core';
 import type { Command } from 'commander';
 import pc from 'picocolors';
@@ -93,6 +96,21 @@ export interface DeployCliOptions {
   only?: string;
   /** key=value，覆盖方案输入 */
   input?: string[];
+  /** --keep-password：不关闭密码登录 */
+  keepPassword?: boolean;
+  /** --no-ssh-key 时为 false：不切换密钥登录（同时不关闭密码） */
+  sshKey?: boolean;
+}
+
+/** deploy 的 --keep-password / --no-ssh-key 映射为计划的安全选项。 */
+export function securityFromOptions(o: { keepPassword?: boolean; sshKey?: boolean }): Security {
+  const security: Security = { ...RECOMMENDED_SECURITY };
+  if (o.keepPassword) security.disablePassword = false;
+  if (o.sshKey === false) {
+    security.sshKeyLogin = false;
+    security.disablePassword = false;
+  }
+  return security;
 }
 
 function parseInputs(pairs: string[] | undefined): Record<string, string> {
@@ -106,7 +124,7 @@ function parseInputs(pairs: string[] | undefined): Record<string, string> {
 }
 
 /** Ctrl+C：第一次让编排器保存进度后停下，第二次强制退出。 */
-function abortOnSigint(): { signal: AbortSignal; dispose: () => void } {
+export function abortOnSigint(): { signal: AbortSignal; dispose: () => void } {
   const controller = new AbortController();
   let count = 0;
   const handler = () => {
@@ -212,43 +230,72 @@ export async function deployInteractive(env: Env, opts: DeployCliOptions): Promi
       only: opts.only,
       yes: opts.yes,
       noAgent,
+      security: securityFromOptions(opts),
       signal: abort.signal,
     });
   } finally {
     abort.dispose();
   }
 
-  if (result.ok) {
-    if (result.state.completedAt) {
-      p.log.success('部署完成');
-      if (schemeId !== 'reset') {
-        const notice = sshLoginNotice(result.state.security, env.hosts.require(host.id));
-        if (notice) p.log.info(notice);
-      }
-      if (schemeId === 'single-3xui') {
-        await printOutputs(result.outputsDir);
-        p.log.info(`面板只能通过 SSH 隧道访问：运行 ${pc.cyan(`vps-pilot tunnel ${host.id}`)}`);
-      }
-    } else {
-      p.log.success('指定的步骤已执行完成');
-    }
+  await printRunResult(env, result, `vps-pilot deploy ${host.id}`);
+}
+
+/** 失败时的提示文本（纯函数，便于测试）。 */
+export function failureSummary(
+  result: Pick<RunResult, 'message' | 'playbookBug' | 'userAction' | 'failedStep' | 'logFile'>,
+  /** 重跑命令的前缀，例如 `vps-pilot deploy h1` 或 `vps-pilot plan run my-plan` */
+  rerunCommand: string,
+): { error: string; warnings: string[]; hint: string } {
+  const warnings: string[] = [];
+  if (result.playbookBug) {
+    warnings.push('这是剧本缺陷：需要修改剧本后重试，不要在服务器上手工绕过');
+  }
+  if (result.userAction) warnings.push(`需要你处理：${result.userAction}`);
+  const step = result.failedStep?.key;
+  const hint = [
+    `从中断处继续：${pc.cyan(`${rerunCommand} --resume`)}`,
+    step ? `只重跑失败的步骤：${pc.cyan(`${rerunCommand} --only ${step}`)}` : '',
+    `日志：${result.logFile}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return { error: `部署未完成：${result.message ?? '未知原因'}`, warnings, hint };
+}
+
+/** 打印运行结果（deploy、new、plan run 共用）。失败时设置退出码。 */
+export async function printRunResult(
+  env: Env,
+  result: RunResult,
+  rerunCommand: string,
+): Promise<void> {
+  if (!result.ok) {
+    const f = failureSummary(result, rerunCommand);
+    p.log.error(f.error);
+    for (const w of f.warnings) p.log.warn(w);
+    p.log.info(f.hint);
+    process.exitCode = 1;
+    return;
+  }
+  if (!result.state.completedAt) {
+    p.log.success('指定的步骤已执行完成');
     p.log.info(`日志：${result.logFile}`);
     return;
   }
-  p.log.error(`部署未完成：${result.message ?? '未知原因'}`);
-  if (result.playbookBug) p.log.warn('这是剧本缺陷：需要修改剧本后重试，不要在服务器上手工绕过');
-  if (result.userAction) p.log.warn(`需要你处理：${result.userAction}`);
-  const step = result.failedStep?.key;
-  p.log.info(
-    [
-      `从中断处继续：${pc.cyan(`vps-pilot deploy ${host.id} --resume`)}`,
-      step ? `只重跑失败的步骤：${pc.cyan(`vps-pilot deploy ${host.id} --only ${step}`)}` : '',
-      `日志：${result.logFile}`,
-    ]
-      .filter(Boolean)
-      .join('\n'),
-  );
-  process.exitCode = 1;
+  p.log.success('部署完成');
+  const hostIds = Object.values(result.state.hosts);
+  if (result.state.schemeId !== 'reset') {
+    for (const id of hostIds) {
+      const record = env.hosts.get(id);
+      if (!record) continue;
+      const notice = sshLoginNotice(result.state.security, record);
+      if (notice) p.log.info(notice);
+    }
+  }
+  if (result.state.schemeId === 'single-3xui') {
+    await printOutputs(result.outputsDir);
+    p.log.info(`面板只能通过 SSH 隧道访问：运行 ${pc.cyan(`vps-pilot tunnel ${hostIds[0]}`)}`);
+  }
+  p.log.info(`日志：${result.logFile}`);
 }
 
 /** 部署完成后关于密钥登录 / 端口的提示；没有变化时返回 undefined。 */
@@ -276,6 +323,8 @@ export function registerDeployCommands(program: Command, getEnv: () => Promise<E
     .option('-d, --defaults', '方案输入全部使用默认值')
     .option('-v, --verbose', '显示步骤的完整输出')
     .option('--no-agent', '失败时不调用排错 agent（开发模式）')
+    .option('--keep-password', '部署后保留密码登录（不关闭）')
+    .option('--no-ssh-key', '不切换为密钥登录（同时不关闭密码登录）')
     .option('--resume', '从中断处继续（不询问）')
     .option('--fresh', '重新开始（不询问）')
     .option('--from <step>', '从指定步骤开始执行（沿用上次的事实）')

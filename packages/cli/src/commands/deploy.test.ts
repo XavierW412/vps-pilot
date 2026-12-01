@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sshLoginNotice } from './deploy.js';
+import { failureSummary, securityFromOptions, sshLoginNotice } from './deploy.js';
 
 describe('sshLoginNotice', () => {
   it('密钥登录且关闭密码：提示已关闭和 export-key', () => {
@@ -33,5 +33,50 @@ describe('sshLoginNotice', () => {
       { id: 'h1', auth: 'vault-key', sshPort: 2200 },
     );
     expect(n).not.toContain('端口已改为');
+  });
+});
+
+describe('securityFromOptions', () => {
+  it('默认是推荐配置', () => {
+    expect(securityFromOptions({})).toEqual({
+      sshKeyLogin: true,
+      disablePassword: true,
+      sshPort: 22,
+      fail2ban: true,
+      firewall: false,
+    });
+  });
+  it('--keep-password：只保留密码登录', () => {
+    expect(securityFromOptions({ keepPassword: true })).toMatchObject({
+      sshKeyLogin: true,
+      disablePassword: false,
+    });
+  });
+  it('--no-ssh-key：不切换密钥也不关闭密码', () => {
+    expect(securityFromOptions({ sshKey: false })).toMatchObject({
+      sshKeyLogin: false,
+      disablePassword: false,
+    });
+  });
+});
+
+describe('failureSummary', () => {
+  it('包含原因、续跑与只重跑失败步骤的命令、日志、用户动作', () => {
+    const f = failureSummary(
+      {
+        message: 'E_X：boom',
+        userAction: '放行端口',
+        playbookBug: true,
+        failedStep: { key: 'common/init/x' } as never,
+        logFile: '/tmp/run.log',
+      },
+      'vps-pilot plan run my-plan',
+    );
+    expect(f.error).toContain('E_X：boom');
+    expect(f.warnings.join('\n')).toContain('放行端口');
+    expect(f.warnings.join('\n')).toContain('剧本缺陷');
+    expect(f.hint).toContain('vps-pilot plan run my-plan --resume');
+    expect(f.hint).toContain('--only common/init/x');
+    expect(f.hint).toContain('/tmp/run.log');
   });
 });

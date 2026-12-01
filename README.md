@@ -35,8 +35,10 @@ node packages/cli/dist/index.js          # 交互菜单
 
 ```bash
 vps-pilot provider add     # 配置排错用的模型（可选，但推荐）
-vps-pilot host add         # 添加 VPS
-vps-pilot deploy           # 部署
+vps-pilot new              # 新建部署（向导：逐步选择 → 总览 → 确认一次 → 无人值守执行，可随时返回上一步）
+vps-pilot plan list        # 查看已保存的部署计划；plan show/run/remove <名称>
+vps-pilot host add         # 单独添加 VPS（向导里也可以现场添加）
+vps-pilot deploy           # 快捷方式：单机推荐配置直接部署
 vps-pilot show <主机>      # 查看节点配置和二维码
 vps-pilot tunnel <主机>    # 通过 SSH 隧道打开 3x-ui 面板
 vps-pilot incidents        # 查看错题本
