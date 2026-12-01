@@ -252,7 +252,7 @@ export function registerDeployCommands(program: Command, getEnv: () => Promise<E
     .command('deploy [host]')
     .description('按方案部署（交互式）')
     .option('-s, --scheme <id>', '方案 ID')
-    .option('-y, --yes', '不再逐项确认（包括有风险的步骤）')
+    .option('-y, --yes', '不询问“开始部署？”；排错 agent 想执行需确认的命令时自动同意')
     .option('-d, --defaults', '方案输入全部使用默认值')
     .option('-v, --verbose', '显示步骤的完整输出')
     .option('--no-agent', '失败时不调用排错 agent（开发模式）')

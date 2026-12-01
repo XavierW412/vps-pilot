@@ -24,6 +24,9 @@ interface HostsFile {
   hosts: HostRecord[];
 }
 
+/** 保留：多主机部署记录放在 deployments/_plans/ 下 */
+export const RESERVED_HOST_ID = '_plans';
+
 export const hostSecretKeys = {
   sshPassword: (hostId: string) => `host/${hostId}/ssh-password`,
   keyPassphrase: (hostId: string) => `host/${hostId}/key-passphrase`,
@@ -55,6 +58,7 @@ export class HostStore {
   }
 
   upsert(host: HostRecord): void {
+    if (host.id === RESERVED_HOST_ID) throw new Error(`主机 id 不能使用保留名：${host.id}`);
     const file = this.read();
     const idx = file.hosts.findIndex((h) => h.id === host.id);
     if (idx >= 0) file.hosts[idx] = host;

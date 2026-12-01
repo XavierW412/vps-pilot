@@ -47,7 +47,10 @@ describe('ensureSchemeSecrets', () => {
   it('生成全部密钥，再次调用保持不变', async () => {
     const { vault } = tempVault();
     const scheme = loadScheme('single-3xui');
-    const first = await ensureSchemeSecrets(vault, 'h1', scheme);
+    const first = (await ensureSchemeSecrets(vault, scheme, { main: 'h1' })).main as Record<
+      string,
+      string
+    >;
     expect(Object.keys(first).sort()).toEqual(
       [
         'clientUuid',
@@ -63,7 +66,7 @@ describe('ensureSchemeSecrets', () => {
     expect(first.panelPassword).toMatch(/^[A-Za-z0-9]{24}$/);
     expect(Number(first.panelPort)).toBeGreaterThanOrEqual(20000);
     expect(first.realityShortId).toMatch(/^[0-9a-f]{8}$/);
-    const second = await ensureSchemeSecrets(vault, 'h1', scheme);
+    const second = (await ensureSchemeSecrets(vault, scheme, { main: 'h1' })).main;
     expect(second).toEqual(first);
   });
 });

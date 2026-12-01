@@ -52,8 +52,18 @@ export function loadPrivateKey(path: string): string {
   return readFileSync(path, 'utf8');
 }
 
+/** 编排器依赖的 SSH 会话接口（测试可用假实现替换）。 */
+export interface SshLike {
+  exec(command: string, opts?: ExecOptions): Promise<ExecResult>;
+  close(): void;
+  readonly closed: boolean;
+  readonly hostKey: string;
+  onClose(listener: () => void): void;
+  forwardLocal(localPort: number, remoteHost: string, remotePort: number): Promise<Server>;
+}
+
 /** 对 ssh2 的轻量封装：一个连接上执行多条命令。 */
-export class SshSession {
+export class SshSession implements SshLike {
   private _closed = false;
 
   private constructor(

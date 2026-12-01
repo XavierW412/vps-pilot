@@ -1,6 +1,8 @@
 import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { type Plan, RECOMMENDED_SECURITY, type Security } from '../plan/types.js';
 import type { StepStatus } from '../playbook/output.js';
+import type { LoadedScheme } from '../playbook/types.js';
 import { readJson, writeJson } from './json-file.js';
 
 export interface StepRecord {
@@ -13,12 +15,19 @@ export interface StepRecord {
 }
 
 export interface DeploymentState {
-  version: 1;
-  hostId: string;
+  version: 2;
+  /** 部署计划名（单机旧写法为 `<主机>-<方案>`） */
+  planName: string;
   schemeId: string;
   schemeVersion: string;
+  /** 角色 → 主机 id */
+  hosts: Record<string, string>;
   inputs: Record<string, string>;
-  facts: Record<string, string>;
+  /** 来自部署计划的安全选项 */
+  security: Security;
+  /** 角色 → 事实 */
+  facts: Record<string, Record<string, string>>;
+  /** 键为 `${角色}:${step.key}` */
   steps: Record<string, StepRecord>;
   /** 本次部署生成的密钥名称（值在密钥库里） */
   secretNames: string[];
@@ -27,41 +36,110 @@ export interface DeploymentState {
   completedAt?: string;
 }
 
+/** 旧版（单主机）状态文件，读取时自动迁移。 */
+interface DeploymentStateV1 {
+  version: 1;
+  hostId: string;
+  schemeId: string;
+  schemeVersion: string;
+  inputs: Record<string, string>;
+  facts: Record<string, string>;
+  steps: Record<string, StepRecord>;
+  secretNames: string[];
+  startedAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+
+export function migrateState(raw: DeploymentStateV1 | DeploymentState): DeploymentState {
+  if (raw.version === 2) return raw;
+  const { hostId, facts, steps, ...rest } = raw;
+  return {
+    ...rest,
+    version: 2,
+    planName: `${hostId}-${raw.schemeId}`,
+    hosts: { main: hostId },
+    security: { ...RECOMMENDED_SECURITY },
+    facts: { main: facts },
+    steps: Object.fromEntries(Object.entries(steps).map(([k, v]) => [`main:${k}`, v])),
+  };
+}
+
+/** 部署记录的位置：单机按“主机 + 方案”，多主机计划按计划名。 */
+export type DeploymentRef = { hostId: string; schemeId: string } | { planName: string };
+
+/** 多主机计划的目录名（主机 id 不允许使用，见 HostStore.upsert）。 */
+export const PLANS_DIR = '_plans';
+
+export function refFor(plan: Plan, scheme: LoadedScheme): DeploymentRef {
+  const roles = Object.keys(plan.hosts);
+  if (scheme.def.hosts.length === 1 && roles.length === 1) {
+    return { hostId: plan.hosts[roles[0] as string] as string, schemeId: scheme.def.id };
+  }
+  return { planName: plan.name };
+}
+
+function refOfState(state: DeploymentState): DeploymentRef {
+  const ids = Object.values(state.hosts);
+  if (ids.length === 1) return { hostId: ids[0] as string, schemeId: state.schemeId };
+  return { planName: state.planName };
+}
+
 export const deploySecretKey = (hostId: string, schemeId: string, name: string) =>
   `deploy/${hostId}/${schemeId}/${name}`;
 
-/** 每台主机 + 每个方案一个目录：state.json、logs/、outputs/ */
+function toRef(a: DeploymentRef | string, schemeId?: string): DeploymentRef {
+  if (typeof a === 'string') {
+    if (schemeId === undefined) throw new Error('缺少方案 id');
+    return { hostId: a, schemeId };
+  }
+  return a;
+}
+
+/** 每台主机 + 每个方案一个目录（多主机计划在 _plans/<计划名>/）：state.json、logs/、outputs/ */
 export class DeploymentStore {
   constructor(private readonly dir: string) {}
 
-  deploymentDir(hostId: string, schemeId: string): string {
-    return join(this.dir, 'deployments', hostId, schemeId);
+  deploymentDir(ref: DeploymentRef): string;
+  deploymentDir(hostId: string, schemeId: string): string;
+  deploymentDir(a: DeploymentRef | string, schemeId?: string): string {
+    const ref = toRef(a, schemeId);
+    if ('planName' in ref) return join(this.dir, 'deployments', PLANS_DIR, ref.planName);
+    return join(this.dir, 'deployments', ref.hostId, ref.schemeId);
   }
 
-  outputsDir(hostId: string, schemeId: string): string {
-    return join(this.deploymentDir(hostId, schemeId), 'outputs');
+  outputsDir(ref: DeploymentRef): string;
+  outputsDir(hostId: string, schemeId: string): string;
+  outputsDir(a: DeploymentRef | string, schemeId?: string): string {
+    return join(this.deploymentDir(toRef(a, schemeId)), 'outputs');
   }
 
-  load(hostId: string, schemeId: string): DeploymentState | null {
-    return readJson<DeploymentState | null>(
-      join(this.deploymentDir(hostId, schemeId), 'state.json'),
+  /** 读取状态；旧版（v1）自动迁移到 v2（不立即写盘，下次 save 时写入）。 */
+  load(ref: DeploymentRef): DeploymentState | null;
+  load(hostId: string, schemeId: string): DeploymentState | null;
+  load(a: DeploymentRef | string, schemeId?: string): DeploymentState | null {
+    const raw = readJson<DeploymentStateV1 | DeploymentState | null>(
+      join(this.deploymentDir(toRef(a, schemeId)), 'state.json'),
       null,
     );
+    return raw ? migrateState(raw) : null;
   }
 
   save(state: DeploymentState): void {
     state.updatedAt = new Date().toISOString();
-    writeJson(join(this.deploymentDir(state.hostId, state.schemeId), 'state.json'), state);
+    writeJson(join(this.deploymentDir(refOfState(state)), 'state.json'), state);
   }
 
   /** 本次运行的记录器（文本日志 + 结构化事件流）。调用方负责先脱敏。 */
-  recorder(hostId: string, schemeId: string, runId: string): RunRecorder {
-    return new RunRecorder(join(this.deploymentDir(hostId, schemeId), 'logs'), runId);
+  recorder(ref: DeploymentRef, runId: string): RunRecorder {
+    return new RunRecorder(join(this.deploymentDir(ref), 'logs'), runId);
   }
 
   /** 删除部署状态（reset 之后调用；密钥保留，重新部署时凭据不变）。 */
-  clear(hostId: string, schemeId: string): void {
-    rmSync(join(this.deploymentDir(hostId, schemeId), 'state.json'), { force: true });
+  clear(ref: DeploymentRef): void;
+  clear(hostId: string, schemeId: string): void;
+  clear(a: DeploymentRef | string, schemeId?: string): void {
+    rmSync(join(this.deploymentDir(toRef(a, schemeId)), 'state.json'), { force: true });
   }
 }
 
@@ -72,20 +150,24 @@ export type RunEvent =
       scheme: string;
       schemeVersion: string;
       host: string;
+      /** 部署计划名与角色 → 主机 id */
+      plan?: string;
+      hosts?: Record<string, string>;
       options: Record<string, unknown>;
     }
-  | { type: 'step_start'; step: string; index: number; total: number }
+  | { type: 'step_start'; step: string; role?: string; index: number; total: number }
   | {
       type: 'step_end';
       step: string;
+      role?: string;
       status: string;
       code?: string;
       message?: string;
       warnings?: string[];
     }
-  | { type: 'reconnect'; ok: boolean; detail?: string }
-  | { type: 'agent'; kind: string; detail: string }
-  | { type: 'incident'; id: string; resolved: boolean; category?: string }
+  | { type: 'reconnect'; role?: string; ok: boolean; detail?: string }
+  | { type: 'agent'; role?: string; kind: string; detail: string }
+  | { type: 'incident'; role?: string; id: string; resolved: boolean; category?: string }
   | { type: 'run_end'; ok: boolean; message?: string }
   | { type: 'info' | 'warn'; message: string };
 

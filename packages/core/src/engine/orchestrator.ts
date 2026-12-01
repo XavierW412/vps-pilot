@@ -2,23 +2,32 @@ import { randomBytes } from 'node:crypto';
 import { recoverStep } from '../agent/recovery.js';
 import type { AgentEvent, AgentRuntime } from '../agent/runtime.js';
 import type { IncidentBook } from '../incidents/book.js';
+import {
+  type Plan,
+  RECOMMENDED_SECURITY,
+  type Security,
+  securityTemplateValues,
+} from '../plan/types.js';
+import { validatePlan } from '../plan/validate.js';
 import { resolveInputs } from '../playbook/inputs.js';
 import { loadScheme } from '../playbook/loader.js';
 import type { StepOutcome } from '../playbook/output.js';
-import type { LoadedScheme, ResolvedStep, SecretDef } from '../playbook/types.js';
+import type { LoadedScheme, ResolvedStage, ResolvedStep, SecretDef } from '../playbook/types.js';
 import { Redactor, scrubForIncident } from '../secrets/redact.js';
 import type { Vault } from '../secrets/vault.js';
-import { SshSession, type SshTarget } from '../ssh/client.js';
+import { type SshLike, SshSession, type SshTarget } from '../ssh/client.js';
 import {
+  type DeploymentRef,
   type DeploymentState,
   type DeploymentStore,
   deploySecretKey,
   type RunRecorder,
+  refFor,
 } from '../store/deployments.js';
 import { type HostRecord, type HostStore, hostSecretKeys, sshTargetFor } from '../store/hosts.js';
 import { randomHex, randomPort, randomToken, uuid, x25519KeyPair } from '../util/random.js';
-import { type RunContext, sleep } from './context.js';
-import { runStep, shouldRun } from './runner.js';
+import { type RunContext, roleTag, sleep } from './context.js';
+import { evalWhen, runStep, shouldRun } from './runner.js';
 import type { Ui } from './ui.js';
 import './local-actions.js';
 import '../schemes/index.js';
@@ -35,18 +44,30 @@ export interface DeployOptions {
   from?: string;
   /** 只执行指定步骤（沿用上次的事实） */
   only?: string;
-  /** dangerous 步骤不再逐个确认 */
+  /** 已不起作用：dangerous 步骤不再逐个确认（design.md D25，无人值守）；保留字段只为兼容旧调用 */
   yes?: boolean;
   /** 失败时不调用排错 agent（开发阶段使用，见 design.md D17） */
   noAgent?: boolean;
+  /** 安全选项；默认推荐值 */
+  security?: Security;
   /** 用户中断（Ctrl+C） */
   signal?: AbortSignal;
 }
 
-export interface DeployResult {
+export interface RunOptions {
+  resume?: boolean;
+  /** `role:key`、`role:短名`，或只有一个角色参与时的 `key` / 短名 */
+  from?: string;
+  only?: string;
+  noAgent?: boolean;
+  signal?: AbortSignal;
+}
+
+export interface RunResult {
   ok: boolean;
   state: DeploymentState;
   failedStep?: ResolvedStep;
+  failedRole?: string;
   failure?: StepOutcome;
   message?: string;
   userAction?: string;
@@ -57,6 +78,8 @@ export interface DeployResult {
   logFile?: string;
 }
 
+export type DeployResult = RunResult;
+
 export interface OrchestratorDeps {
   vault: Vault;
   hosts: HostStore;
@@ -65,33 +88,51 @@ export interface OrchestratorDeps {
   ui: Ui;
   /** 没有配置模型供应商时返回 null（失败时就不排错，直接报告） */
   agent: () => Promise<AgentRuntime | null>;
+  /** SSH 连接工厂（测试注入假实现）；默认 SshSession.connect */
+  connect?: (target: SshTarget, readyTimeoutMs?: number) => Promise<SshLike>;
+  /** 剧本根目录；默认随包内置的 playbooks */
+  playbooksRoot?: string;
 }
 
-/** 把界面事件同时写进运行日志和事件流（问题 5：日志要能还原现场）。 */
-function recordingUi(ui: Ui, rec: RunRecorder, redactor: Redactor): Ui {
+/**
+ * 把界面事件同时写进运行日志和事件流（问题 5：日志要能还原现场）。
+ * confirm / ask 用互斥锁串行化：多角色并行时同一时刻只有一个提问。
+ */
+function recordingUi(ui: Ui, rec: RunRecorder, redactor: Redactor, multi: boolean): Ui {
   const r = (s: string) => redactor.redact(s);
+  const tag = (role?: string) => (multi && role ? `[${role}] ` : '');
+  let lock: Promise<unknown> = Promise.resolve();
+  const exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = lock.then(fn, fn);
+    lock = run.catch(() => undefined);
+    return run;
+  };
   return {
-    stepStart(step, index, total) {
-      rec.text(`==> [${index + 1}/${total}] ${step.key} ${step.title}`);
-      rec.event({ type: 'step_start', step: step.key, index, total });
-      ui.stepStart(step, index, total);
+    beginRun(info) {
+      ui.beginRun?.(info);
     },
-    stepLog(step, line) {
-      ui.stepLog(step, line);
+    stepStart(step, index, total, role) {
+      rec.text(`${tag(role)}==> [${index + 1}/${total}] ${step.key} ${step.title}`);
+      rec.event({ type: 'step_start', step: step.key, role, index, total });
+      ui.stepStart(step, index, total, role);
     },
-    stepEnd(step, o) {
+    stepLog(step, line, role) {
+      ui.stepLog(step, line, role);
+    },
+    stepEnd(step, o, role) {
       const err = o.error ? ` ${o.error.code}: ${r(o.error.message)}` : '';
-      rec.text(`<== ${step.key} ${o.status}${err}`);
-      for (const w of o.warnings) rec.text(`    warn: ${r(w)}`);
+      rec.text(`${tag(role)}<== ${step.key} ${o.status}${err}`);
+      for (const w of o.warnings) rec.text(`${tag(role)}    warn: ${r(w)}`);
       rec.event({
         type: 'step_end',
         step: step.key,
+        role,
         status: o.status,
         code: o.error?.code,
         message: o.error ? r(o.error.message) : undefined,
         warnings: o.warnings.length ? o.warnings.map(r) : undefined,
       });
-      ui.stepEnd(step, o);
+      ui.stepEnd(step, o, role);
     },
     info(message) {
       rec.text(`[info] ${r(message)}`);
@@ -103,17 +144,21 @@ function recordingUi(ui: Ui, rec: RunRecorder, redactor: Redactor): Ui {
       rec.event({ type: 'warn', message: r(message) });
       ui.warn(message);
     },
-    async confirm(message) {
-      const ok = await ui.confirm(message);
-      rec.text(`[confirm] ${r(message)} => ${ok ? 'yes' : 'no'}`);
-      return ok;
+    confirm(message) {
+      return exclusive(async () => {
+        const ok = await ui.confirm(message);
+        rec.text(`[confirm] ${r(message)} => ${ok ? 'yes' : 'no'}`);
+        return ok;
+      });
     },
-    async ask(question) {
-      const answer = await ui.ask(question);
-      rec.text(`[ask] ${r(question)} => ${r(answer)}`);
-      return answer;
+    ask(question) {
+      return exclusive(async () => {
+        const answer = await ui.ask(question);
+        rec.text(`[ask] ${r(question)} => ${r(answer)}`);
+        return answer;
+      });
     },
-    agentEvent(e: AgentEvent) {
+    agentEvent(e: AgentEvent, role?: string) {
       const detail =
         e.type === 'text'
           ? e.text
@@ -122,24 +167,34 @@ function recordingUi(ui: Ui, rec: RunRecorder, redactor: Redactor): Ui {
             : e.type === 'tool_end'
               ? `${e.name} ${e.isError ? 'ERROR ' : ''}${e.text.slice(0, 2000)}`
               : e.message;
-      rec.text(`[agent:${e.type}] ${r(detail)}`);
-      rec.event({ type: 'agent', kind: e.type, detail: r(detail).slice(0, 4000) });
-      ui.agentEvent(e);
+      rec.text(`${tag(role)}[agent:${e.type}] ${r(detail)}`);
+      rec.event({ type: 'agent', role, kind: e.type, detail: r(detail).slice(0, 4000) });
+      ui.agentEvent(e, role);
     },
   };
 }
 
-/** 根据方案的 secrets 定义生成缺失的密钥。已存在的保持不变（重跑时凭据不变）。 */
+/**
+ * 根据方案的 secrets 定义生成缺失的密钥，按角色返回。已存在的保持不变（重跑时凭据不变）。
+ * 有 on 的密钥只属于该角色；没有 on 的（只可能是单角色方案）属于第一个角色。
+ * 存储键：deploy/<该角色的主机 id>/<方案 id>/<名称>。
+ */
 export async function ensureSchemeSecrets(
   vault: Vault,
-  hostId: string,
   scheme: LoadedScheme,
-): Promise<Record<string, string>> {
-  const out: Record<string, string> = {};
+  roleHosts: Record<string, string>,
+): Promise<Record<string, Record<string, string>>> {
+  const result: Record<string, Record<string, string>> = {};
+  for (const role of scheme.def.hosts) result[role] = {};
   const toSave: Record<string, string> = {};
-  const key = (name: string) => deploySecretKey(hostId, scheme.def.id, name);
 
   for (const [name, def] of Object.entries(scheme.def.secrets) as Array<[string, SecretDef]>) {
+    const role = def.on ?? (scheme.def.hosts[0] as string);
+    const hostId = roleHosts[role];
+    if (!hostId) throw new Error(`密钥 ${name} 所属的角色没有主机：${role}`);
+    const out = result[role] as Record<string, string>;
+    const key = (n: string) => deploySecretKey(hostId, scheme.def.id, n);
+
     const existing = await vault.get(key(name));
     if (existing) {
       out[name] = existing;
@@ -173,71 +228,207 @@ export async function ensureSchemeSecrets(
     toSave[key(name)] = out[name] as string;
   }
   if (Object.keys(toSave).length) await vault.setMany(toSave);
-  return out;
+  return result;
+}
+
+/** 某个角色在某个阶段里要执行的一个步骤，带全局顺序号。 */
+interface Entry {
+  /** 全局顺序（stage 顺序，stage 内按角色各自顺序） */
+  gi: number;
+  role: string;
+  stage: ResolvedStage;
+  /** stage 在方案里的序号 */
+  si: number;
+  step: ResolvedStep;
+  /** 该角色自己的步骤序号 */
+  roleIndex: number;
+}
+
+type HostFailure = Partial<
+  Pick<
+    RunResult,
+    'failedStep' | 'failedRole' | 'failure' | 'message' | 'userAction' | 'playbookBug' | 'aborted'
+  >
+>;
+
+const stageRoles = (stage: ResolvedStage, scheme: LoadedScheme): string[] =>
+  stage.on === 'local' ? [scheme.def.hosts[0] as string] : stage.on;
+
+const stateKey = (role: string, step: ResolvedStep) => `${role}:${step.key}`;
+
+function sanitizePlanName(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
 }
 
 export class Orchestrator {
   constructor(private readonly deps: OrchestratorDeps) {}
 
   plan(schemeId: string): LoadedScheme {
-    return loadScheme(schemeId);
+    return loadScheme(schemeId, this.deps.playbooksRoot);
   }
 
+  /** 单机部署的兼容入口：组装单机计划后调用 run。 */
   async deploy(opts: DeployOptions): Promise<DeployResult> {
-    const { vault, hosts, deployments } = this.deps;
-    const host = hosts.require(opts.hostId);
-    const scheme = loadScheme(opts.schemeId);
-    const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(2).toString('hex')}`;
+    const scheme = this.plan(opts.schemeId);
+    // 兼容层宽松处理：丢掉方案没有的输入并提示（plan 路径由 validatePlan 严格校验）
+    const inputs: Record<string, string> = {};
+    for (const [k, v] of Object.entries(opts.inputs)) {
+      if (k in scheme.def.inputs) inputs[k] = v;
+      else this.deps.ui.warn(`方案 ${scheme.def.id} 没有输入 ${k}，已忽略`);
+    }
+    const plan: Plan = {
+      schemaVersion: 1,
+      name: sanitizePlanName(`${opts.hostId}-${opts.schemeId}`),
+      scheme: opts.schemeId,
+      hosts: { [scheme.def.hosts[0] as string]: opts.hostId },
+      systemState: { [opts.hostId]: 'fresh' },
+      security: opts.security ?? { ...RECOMMENDED_SECURITY },
+      inputs,
+      options: { agent: !opts.noAgent, agentConfirm: true },
+    };
+    return this.run(plan, {
+      resume: opts.resume,
+      from: opts.from,
+      only: opts.only,
+      noAgent: opts.noAgent,
+      signal: opts.signal,
+    });
+  }
 
-    const previous = deployments.load(host.id, scheme.def.id);
+  async run(plan: Plan, opts: RunOptions = {}): Promise<RunResult> {
+    const { vault, hosts, deployments } = this.deps;
+    const connect = this.deps.connect ?? ((t, ms) => SshSession.connect(t, ms));
+    const scheme = this.plan(plan.scheme);
+    const errors = validatePlan(plan, scheme, hosts);
+    if (errors.length)
+      throw new Error(`部署计划不合法：\n${errors.map((e) => `- ${e}`).join('\n')}`);
+
+    const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(2).toString('hex')}`;
+    const roles = scheme.def.hosts;
+    const multi = roles.length > 1;
+    const ref: DeploymentRef = refFor(plan, scheme);
+
+    const previous = deployments.load(ref);
     const partial = Boolean(opts.from || opts.only);
     if (partial && !previous) {
       throw new Error('没有上次的部署记录，不能使用 --from / --only（需要先完整运行一次）');
     }
     const reuse = (opts.resume || partial) && previous;
-    const inputs = resolveInputs(scheme, { ...(reuse ? previous.inputs : {}), ...opts.inputs });
+    if (reuse && previous.schemeId !== scheme.def.id) {
+      throw new Error(
+        `上次的部署记录属于方案 ${previous.schemeId}，与当前方案 ${scheme.def.id} 不一致，请用 --fresh 重新开始`,
+      );
+    }
+    const inputs = resolveInputs(scheme, { ...(reuse ? previous.inputs : {}), ...plan.inputs });
     const now = new Date().toISOString();
     const state: DeploymentState = reuse
       ? { ...previous, inputs }
       : {
-          version: 1,
-          hostId: host.id,
+          version: 2,
+          planName: plan.name,
           schemeId: scheme.def.id,
           schemeVersion: scheme.def.version,
+          hosts: { ...plan.hosts },
           inputs,
+          security: plan.security,
           facts: {},
           steps: {},
           secretNames: [],
           startedAt: now,
           updatedAt: now,
         };
+    // 复用上次状态时，换了主机的角色：清掉它的进度和事实（别的机器上的进度不能沿用）
+    const changedRoles: Array<[string, string | undefined]> = [];
+    if (reuse) {
+      for (const role of roles) {
+        const old = previous.hosts[role];
+        if (old !== plan.hosts[role]) {
+          changedRoles.push([role, old]);
+          for (const k of Object.keys(state.steps)) {
+            if (k.startsWith(`${role}:`)) delete state.steps[k];
+          }
+          delete state.facts[role];
+        }
+      }
+    }
+    state.planName = plan.name;
     state.schemeVersion = scheme.def.version;
+    state.hosts = { ...plan.hosts };
+    state.security = plan.security;
     delete state.completedAt;
+    for (const role of roles) {
+      state.facts[role] ??= {};
+      (state.facts[role] as Record<string, string>).system_state =
+        plan.systemState[plan.hosts[role] as string] ?? 'fresh';
+    }
 
-    // 选出要执行的步骤
-    const keyIndex = (key: string) => {
-      const i = scheme.steps.findIndex((s) => s.key === key || s.key.endsWith(`/${key}`));
-      if (i < 0) throw new Error(`方案里没有步骤：${key}（用 \`vps-pilot schemes\` 查看步骤名）`);
-      return i;
+    // 展开成（角色，步骤）列表：stage 顺序，stage 内按角色各自顺序
+    const entries: Entry[] = [];
+    const roleTotals: Record<string, number> = Object.fromEntries(roles.map((r) => [r, 0]));
+    for (const [si, stage] of scheme.stages.entries()) {
+      for (const role of stageRoles(stage, scheme)) {
+        for (const step of stage.steps) {
+          const roleIndex = roleTotals[role] ?? 0;
+          roleTotals[role] = roleIndex + 1;
+          entries.push({ gi: entries.length, role, stage, si, step, roleIndex });
+        }
+      }
+    }
+    const findEntry = (sel: string): number => {
+      const colon = sel.indexOf(':');
+      const roleSel = colon >= 0 ? sel.slice(0, colon) : undefined;
+      const stepSel = colon >= 0 ? sel.slice(colon + 1) : sel;
+      const matches = entries.filter(
+        (e) =>
+          (roleSel === undefined || e.role === roleSel) &&
+          (e.step.key === stepSel || e.step.key.endsWith(`/${stepSel}`)),
+      );
+      if (!matches.length) {
+        throw new Error(`方案里没有步骤：${sel}（用 \`vps-pilot schemes\` 查看步骤名）`);
+      }
+      const matchedRoles = [...new Set(matches.map((e) => e.role))];
+      if (matchedRoles.length > 1) {
+        throw new Error(
+          `步骤 ${sel} 在多个角色上都有（${matchedRoles.join('、')}），请写成 角色:步骤，例如 ${matchedRoles[0]}:${stepSel}`,
+        );
+      }
+      return (matches[0] as Entry).gi;
     };
-    const startAt = opts.from ? keyIndex(opts.from) : 0;
-    const onlyAt = opts.only ? keyIndex(opts.only) : -1;
+    const fromEntry = opts.from ? (entries[findEntry(opts.from)] as Entry) : undefined;
+    const onlyAt = opts.only ? findEntry(opts.only) : -1;
 
-    const secrets = await ensureSchemeSecrets(vault, host.id, scheme);
-    state.secretNames = Object.keys(secrets);
-
+    // 密钥：按角色分开；日志共享，所以脱敏器登记全部
+    const roleSecrets = await ensureSchemeSecrets(vault, scheme, plan.hosts);
+    state.secretNames = Object.values(roleSecrets).flatMap((m) => Object.keys(m));
     const redactor = new Redactor();
-    for (const [k, v] of Object.entries(secrets)) redactor.add(k, v);
-    redactor.add('sshPassword', await vault.get(hostSecretKeys.sshPassword(host.id)));
+    for (const m of Object.values(roleSecrets)) {
+      for (const [k, v] of Object.entries(m)) redactor.add(k, v);
+    }
+    for (const role of roles) {
+      const hostId = plan.hosts[role] as string;
+      redactor.add(
+        multi ? `sshPassword.${role}` : 'sshPassword',
+        await vault.get(hostSecretKeys.sshPassword(hostId)),
+      );
+    }
 
-    const recorder = deployments.recorder(host.id, scheme.def.id, runId);
-    const ui = recordingUi(this.deps.ui, recorder, redactor);
-    recorder.text(`# run ${runId} scheme=${scheme.def.id}@${scheme.def.version} host=${host.id}`);
+    const recorder = deployments.recorder(ref, runId);
+    const ui = recordingUi(this.deps.ui, recorder, redactor, multi);
+    recorder.text(
+      `# run ${runId} scheme=${scheme.def.id}@${scheme.def.version} plan=${plan.name} hosts=${roles
+        .map((r) => `${r}:${plan.hosts[r]}`)
+        .join(',')}`,
+    );
     recorder.event({
       type: 'run_start',
       scheme: scheme.def.id,
       schemeVersion: scheme.def.version,
-      host: host.id,
+      host: Object.values(plan.hosts).join(','),
+      plan: plan.name,
+      hosts: { ...plan.hosts },
       options: {
         resume: Boolean(opts.resume),
         from: opts.from,
@@ -246,178 +437,285 @@ export class Orchestrator {
         inputs,
       },
     });
+    ui.beginRun?.({ roles: [...roles] });
+    for (const [role, old] of changedRoles) {
+      if (old === undefined) continue;
+      ui.warn(
+        `角色 ${role} 的主机从 ${old} 换成了 ${plan.hosts[role]}，已清除该角色之前的进度和事实`,
+      );
+    }
 
-    const targetFor = async (): Promise<SshTarget> => sshTargetFor(hosts.require(host.id), vault);
-    ui.info(`连接 ${host.username}@${host.address}:${host.sshPort} …`);
-    const first = await SshSession.connect(await targetFor());
-    this.rememberHostKey(host, first.hostKey);
+    const roleHosts: Record<string, HostRecord> = {};
+    for (const role of roles) roleHosts[role] = hosts.require(plan.hosts[role] as string);
+    const roleLog = (role: string, line: string) =>
+      recorder.text(`${multi ? `[${role}] ` : ''}${redactor.redact(line)}`);
 
-    const outputsDir = deployments.outputsDir(host.id, scheme.def.id);
-    const finish = (res: Omit<DeployResult, 'outputsDir' | 'logFile' | 'state'>): DeployResult => {
+    // 并行连接所有角色；任何一个失败就关闭已建立的连接并抛出
+    const connectRole = async (role: string): Promise<SshLike> => {
+      const host = roleHosts[role] as HostRecord;
+      ui.info(
+        `连接 ${multi ? `[${role}] ` : ''}${host.username}@${host.address}:${host.sshPort} …`,
+      );
+      const session = await connect(await this.targetFor(host.id));
+      this.rememberHostKey(host, session.hostKey);
+      return session;
+    };
+    const settled = await Promise.allSettled(roles.map(connectRole));
+    const failedConn = settled.find((x) => x.status === 'rejected');
+    if (failedConn) {
+      for (const x of settled) if (x.status === 'fulfilled') x.value.close();
+      throw (failedConn as PromiseRejectedResult).reason;
+    }
+    const sessions = settled.map((x) => (x as PromiseFulfilledResult<SshLike>).value);
+
+    const outputsDir = deployments.outputsDir(ref);
+    const ctxs: Record<string, RunContext> = {};
+    try {
+      for (const [i, role] of roles.entries()) {
+        const hostId = plan.hosts[role] as string;
+        // 还原器只含本角色的密钥（不含 SSH 密码）：agent 不能用别的角色或主机的凭据
+        const revealer = new Redactor();
+        for (const [k, v] of Object.entries(roleSecrets[role] ?? {})) revealer.add(k, v);
+        const who = await (sessions[i] as SshLike).exec('id -u', { timeoutMs: 15_000 });
+        const ctx: RunContext = {
+          runId,
+          role,
+          host: roleHosts[role] as HostRecord,
+          scheme,
+          state,
+          facts: state.facts[role] as Record<string, string>,
+          roleHosts,
+          security: securityTemplateValues(plan.security),
+          planOptions: { agent: plan.options.agent, agentConfirm: plan.options.agentConfirm },
+          ssh: sessions[i] as SshLike,
+          isRoot: who.stdout.trim() === '0',
+          secrets: roleSecrets[role] ?? {},
+          redactor,
+          revealer,
+          ui,
+          log: (line) => roleLog(role, line),
+          recorder,
+          outputsDir,
+          signal: opts.signal,
+          // targetFor 每次都重新读主机记录：运行中主机信息可能被修改
+          reconnect: async () => connect(await this.targetFor(hostId)),
+          ensureConnected: async (maxWaitSec = 60) => {
+            if (!ctx.ssh.closed) return ctx.ssh;
+            const deadline = Date.now() + maxWaitSec * 1000;
+            let delay = 3_000;
+            for (;;) {
+              try {
+                ctx.ssh = await connect(await this.targetFor(hostId), 15_000);
+                recorder.event({ type: 'reconnect', role, ok: true });
+                roleLog(role, '[ssh] 已重新连接');
+                return ctx.ssh;
+              } catch (err) {
+                const detail = err instanceof Error ? err.message : String(err);
+                if (Date.now() + delay > deadline || opts.signal?.aborted) {
+                  recorder.event({ type: 'reconnect', role, ok: false, detail });
+                  throw err;
+                }
+                roleLog(role, `[ssh] 重连失败（${detail}），${delay / 1000}s 后重试`);
+                await sleep(delay);
+                delay = Math.min(delay * 2, 20_000);
+              }
+            }
+          },
+        };
+        ctxs[role] = ctx;
+      }
+    } catch (err) {
+      for (const sess of sessions) sess.close();
+      throw err;
+    }
+
+    const finish = (res: Omit<RunResult, 'outputsDir' | 'logFile' | 'state'>): RunResult => {
       recorder.event({ type: 'run_end', ok: res.ok, message: res.message });
       recorder.text(`# end ok=${res.ok} ${res.message ?? ''}`);
       deployments.save(state);
       return { ...res, state, outputsDir, logFile: recorder.paths.log };
     };
 
-    const whoami = await first.exec('id -u', { timeoutMs: 15_000 });
-    const ctx: RunContext = {
-      runId,
-      host,
-      scheme,
-      state,
-      ssh: first,
-      isRoot: whoami.stdout.trim() === '0',
-      secrets,
-      redactor,
-      ui,
-      log: (line) => recorder.text(redactor.redact(line)),
-      recorder,
-      outputsDir,
-      signal: opts.signal,
-      reconnect: async () => SshSession.connect(await targetFor()),
-      ensureConnected: async (maxWaitSec = 60) => {
-        if (!ctx.ssh.closed) return ctx.ssh;
-        const deadline = Date.now() + maxWaitSec * 1000;
-        let delay = 3_000;
-        for (;;) {
-          try {
-            ctx.ssh = await SshSession.connect(await targetFor(), 15_000);
-            recorder.event({ type: 'reconnect', ok: true });
-            recorder.text('[ssh] 已重新连接');
-            return ctx.ssh;
-          } catch (err) {
-            const detail = err instanceof Error ? err.message : String(err);
-            if (Date.now() + delay > deadline || opts.signal?.aborted) {
-              recorder.event({ type: 'reconnect', ok: false, detail });
-              throw err;
-            }
-            recorder.text(`[ssh] 重连失败（${detail}），${delay / 1000}s 后重试`);
-            await sleep(delay);
-            delay = Math.min(delay * 2, 20_000);
-          }
+    const selected = (e: Entry): boolean => {
+      if (onlyAt >= 0 && e.gi !== onlyAt) return false;
+      // --from 在并行 stage 里的语义：起点所在 stage 中只执行起点角色、从起点开始的步骤，
+      // 同一 stage 的其他角色不执行；起点之后的 stage 全部角色照常执行
+      if (fromEntry) {
+        if (e.si < fromEntry.si) return false;
+        if (e.si === fromEntry.si && (e.role !== fromEntry.role || e.gi < fromEntry.gi)) {
+          return false;
         }
-      },
+      }
+      const prev = state.steps[stateKey(e.role, e.step)];
+      return !(
+        opts.resume &&
+        !partial &&
+        prev &&
+        prev.status !== 'failed' &&
+        prev.status !== 'running'
+      );
+    };
+
+    const runHostSteps = async (ctx: RunContext, list: Entry[]): Promise<HostFailure | null> => {
+      const role = ctx.role;
+      const total = roleTotals[role] as number;
+      try {
+        for (const e of list) {
+          const { step } = e;
+          if (opts.signal?.aborted) return { aborted: true, message: '已中断（进度已保存）' };
+          if (!selected(e)) continue;
+          const key = stateKey(role, step);
+
+          let enabled: boolean;
+          try {
+            enabled = shouldRun(ctx, step);
+          } catch (err) {
+            const failure: StepOutcome = {
+              status: 'failed',
+              facts: {},
+              warnings: [],
+              log: [],
+              error: {
+                code: 'E_TEMPLATE',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            };
+            this.markFailed(ctx, step, failure);
+            return {
+              failedStep: step,
+              failedRole: role,
+              failure,
+              message: failure.error?.message,
+            };
+          }
+          if (!enabled) {
+            state.steps[key] = { status: 'skipped', at: new Date().toISOString() };
+            deployments.save(state);
+            continue;
+          }
+
+          // 先记下“正在执行”，进程中断时能看出停在哪一步（问题 7）
+          state.steps[key] = { status: 'running', at: new Date().toISOString() };
+          deployments.save(state);
+
+          ui.stepStart(step, e.roleIndex, total, role);
+          let result = await runStep(ctx, step);
+          let recovered = false;
+
+          // 连接断开：步骤是幂等的，先重连并重跑一次，不急着交给 agent（问题 4）
+          if (result.status === 'failed' && result.error?.code === 'E_SSH_DISCONNECTED') {
+            ui.stepEnd(step, result, role);
+            ui.warn(`${multi ? `[${role}] ` : ''}SSH 连接断开，尝试重连后重跑这一步…`);
+            try {
+              await ctx.ensureConnected(step.risk === 'dangerous' ? 420 : 180);
+              ui.stepStart(step, e.roleIndex, total, role);
+              result = await runStep(ctx, step);
+            } catch (err) {
+              result.error = {
+                code: 'E_SSH_DISCONNECTED',
+                message: `SSH 连接断开且无法重连：${err instanceof Error ? err.message : String(err)}`,
+              };
+            }
+          }
+
+          if (result.status === 'failed') {
+            ui.stepEnd(step, result, role);
+            // 失败立即落盘：状态 + 错题（问题 7）
+            const incidentId = this.markFailed(ctx, step, result);
+            if (opts.signal?.aborted) {
+              return {
+                aborted: true,
+                failedStep: step,
+                failedRole: role,
+                failure: result,
+                message: '已中断（进度已保存）',
+              };
+            }
+            const fix =
+              opts.noAgent ||
+              plan.options.agent === false ||
+              result.error?.code === 'E_SSH_DISCONNECTED'
+                ? null
+                : await this.tryRecover(ctx, step, result, incidentId);
+            if (!fix?.outcome) {
+              return {
+                failedStep: step,
+                failedRole: role,
+                failure: result,
+                message:
+                  fix?.summary ??
+                  (result.error ? `${result.error.code}：${result.error.message}` : '步骤失败'),
+                userAction: fix?.userAction,
+                playbookBug: fix?.category === 'playbook_bug',
+                aborted: opts.signal?.aborted,
+              };
+            }
+            result = fix.outcome;
+            recovered = true;
+          }
+
+          state.steps[key] = {
+            status: result.status,
+            at: new Date().toISOString(),
+            ...(recovered ? { recovered: true } : {}),
+          };
+          deployments.save(state);
+          ui.stepEnd(step, result, role);
+        }
+        return null;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        ui.warn(`${multi ? `[${role}] ` : ''}部署异常中止：${message}`);
+        return { failedRole: role, message };
+      }
     };
 
     try {
-      const total = scheme.steps.length;
-      for (const [i, step] of scheme.steps.entries()) {
+      for (const stage of scheme.stages) {
         if (opts.signal?.aborted) {
           return finish({ ok: false, aborted: true, message: '已中断（进度已保存）' });
         }
-        if (onlyAt >= 0 && i !== onlyAt) continue;
-        if (i < startAt) continue;
-        const prev = state.steps[step.key];
-        if (
-          opts.resume &&
-          !partial &&
-          prev &&
-          prev.status !== 'failed' &&
-          prev.status !== 'running'
-        ) {
-          continue;
-        }
+        const stageRoleList = stageRoles(stage, scheme);
+        const stageEntries = entries.filter((e) => e.stage === stage);
+        // 没有被选中的步骤（--from / --only / resume）就不求值 stage 的 when
+        if (!stageEntries.some(selected)) continue;
 
         let enabled: boolean;
         try {
-          enabled = shouldRun(ctx, step);
+          enabled = evalWhen(ctxs[stageRoleList[0] as string] as RunContext, stage.whenRaw);
         } catch (err) {
-          const failure: StepOutcome = {
-            status: 'failed',
-            facts: {},
-            warnings: [],
-            log: [],
-            error: {
-              code: 'E_TEMPLATE',
-              message: err instanceof Error ? err.message : String(err),
-            },
-          };
-          this.markFailed(ctx, step, failure);
-          return finish({ ok: false, failedStep: step, failure, message: failure.error?.message });
+          const message = `阶段 ${stage.id} 的条件无法求值：${err instanceof Error ? err.message : String(err)}`;
+          return finish({ ok: false, failedRole: stageRoleList[0], message });
         }
         if (!enabled) {
-          state.steps[step.key] = { status: 'skipped', at: new Date().toISOString() };
+          for (const e of stageEntries) {
+            if (!selected(e)) continue;
+            state.steps[stateKey(e.role, e.step)] = {
+              status: 'skipped',
+              at: new Date().toISOString(),
+            };
+          }
           deployments.save(state);
           continue;
         }
 
-        if (step.risk === 'dangerous' && !opts.yes) {
-          const ok = await ui.confirm(`即将执行有风险的步骤「${step.title}」，继续吗？`);
-          if (!ok) return finish({ ok: false, failedStep: step, message: '用户取消' });
-        }
-
-        // 先记下“正在执行”，进程中断时能看出停在哪一步（问题 7）
-        state.steps[step.key] = { status: 'running', at: new Date().toISOString() };
-        deployments.save(state);
-
-        ui.stepStart(step, i, total);
-        let result = await runStep(ctx, step);
-        let recovered = false;
-
-        // 连接断开：步骤是幂等的，先重连并重跑一次，不急着交给 agent（问题 4）
-        if (result.status === 'failed' && result.error?.code === 'E_SSH_DISCONNECTED') {
-          ui.stepEnd(step, result);
-          ui.warn('SSH 连接断开，尝试重连后重跑这一步…');
-          try {
-            await ctx.ensureConnected(step.risk === 'dangerous' ? 420 : 180);
-            ui.stepStart(step, i, total);
-            result = await runStep(ctx, step);
-          } catch (err) {
-            result.error = {
-              code: 'E_SSH_DISCONNECTED',
-              message: `SSH 连接断开且无法重连：${err instanceof Error ? err.message : String(err)}`,
-            };
-          }
-        }
-
-        if (result.status === 'failed') {
-          ui.stepEnd(step, result);
-          // 失败立即落盘：状态 + 错题（问题 7）
-          const incidentId = this.markFailed(ctx, step, result);
-          if (opts.signal?.aborted) {
-            return finish({
-              ok: false,
-              aborted: true,
-              failedStep: step,
-              failure: result,
-              message: '已中断（进度已保存）',
-            });
-          }
-          const fix =
-            opts.noAgent || result.error?.code === 'E_SSH_DISCONNECTED'
-              ? null
-              : await this.tryRecover(ctx, step, result, incidentId);
-          if (!fix?.outcome) {
-            return finish({
-              ok: false,
-              failedStep: step,
-              failure: result,
-              message:
-                fix?.summary ??
-                (result.error ? `${result.error.code}：${result.error.message}` : '步骤失败'),
-              userAction: fix?.userAction,
-              playbookBug: fix?.category === 'playbook_bug',
-              aborted: opts.signal?.aborted,
-            });
-          }
-          result = fix.outcome;
-          recovered = true;
-        }
-
-        state.steps[step.key] = {
-          status: result.status,
-          at: new Date().toISOString(),
-          ...(recovered ? { recovered: true } : {}),
-        };
-        deployments.save(state);
-        ui.stepEnd(step, result);
+        const results = await Promise.all(
+          stageRoleList.map((role) =>
+            runHostSteps(
+              ctxs[role] as RunContext,
+              stageEntries.filter((e) => e.role === role),
+            ),
+          ),
+        );
+        const fail =
+          results.find((x) => x && !(x.aborted && !x.failedStep)) ?? results.find((x) => x);
+        if (fail) return finish({ ok: false, ...fail });
       }
 
       const fullRun =
         onlyAt < 0 &&
-        scheme.steps.every((s) => {
-          const st = state.steps[s.key]?.status;
+        entries.every((e) => {
+          const st = state.steps[stateKey(e.role, e.step)]?.status;
           return st && st !== 'failed' && st !== 'running';
         });
       if (fullRun) state.completedAt = new Date().toISOString();
@@ -427,8 +725,13 @@ export class Orchestrator {
       ui.warn(`部署异常中止：${message}`);
       return finish({ ok: false, message });
     } finally {
-      ctx.ssh.close();
+      for (const ctx of Object.values(ctxs)) ctx.ssh.close();
     }
+  }
+
+  /** 每次都从主机库重新读取（运行中主机记录可能被改）。 */
+  private async targetFor(hostId: string): Promise<SshTarget> {
+    return sshTargetFor(this.deps.hosts.require(hostId), this.deps.vault);
   }
 
   private rememberHostKey(host: HostRecord, key: string): void {
@@ -441,7 +744,7 @@ export class Orchestrator {
     step: ResolvedStep,
     failure: StepOutcome,
   ): string | undefined {
-    ctx.state.steps[step.key] = {
+    ctx.state.steps[stateKey(ctx.role, step)] = {
       status: 'failed',
       at: new Date().toISOString(),
       errorCode: failure.error?.code,
@@ -458,10 +761,10 @@ export class Orchestrator {
   ) {
     const runtime = await this.deps.agent();
     if (!runtime) {
-      ctx.ui.warn('没有配置模型供应商，跳过自动排错（可用 `provider add` 配置）');
+      ctx.ui.warn(`${roleTag(ctx)}没有配置模型供应商，跳过自动排错（可用 \`provider add\` 配置）`);
       return null;
     }
-    ctx.ui.info(`步骤失败，启动排错 agent（${runtime.name}）…`);
+    ctx.ui.info(`${roleTag(ctx)}步骤失败，启动排错 agent（${runtime.name}）…`);
     const known = this.deps.incidents.match(step.key, failure.error?.code ?? 'E_UNKNOWN');
     const res = await recoverStep(runtime, ctx, step, failure, known, { signal: ctx.signal });
     if (incidentId) {
@@ -480,15 +783,16 @@ export class Orchestrator {
       if (updated) {
         ctx.recorder.event({
           type: 'incident',
+          role: ctx.role,
           id: updated.id,
           resolved: updated.resolved,
           category: updated.category,
         });
       }
     }
-    if (res.fixed) ctx.ui.info(`排错成功：${res.rootCause ?? res.summary}`);
+    if (res.fixed) ctx.ui.info(`${roleTag(ctx)}排错成功：${res.rootCause ?? res.summary}`);
     else if (res.category === 'playbook_bug') {
-      ctx.ui.warn(`agent 判断这是剧本缺陷，没有在服务器上做变通：${res.summary}`);
+      ctx.ui.warn(`${roleTag(ctx)}agent 判断这是剧本缺陷，没有在服务器上做变通：${res.summary}`);
     }
     return res;
   }
@@ -508,10 +812,10 @@ export class Orchestrator {
         scheme: { id: ctx.scheme.def.id, version: ctx.scheme.def.version },
         step: { key: step.key, originVersion: step.origin.version },
         env: {
-          osId: ctx.state.facts.os_id,
-          osVersion: ctx.state.facts.os_version,
-          arch: ctx.state.facts.arch,
-          virt: ctx.state.facts.virt,
+          osId: ctx.facts.os_id,
+          osVersion: ctx.facts.os_version,
+          arch: ctx.facts.arch,
+          virt: ctx.facts.virt,
           provider: ctx.host.provider,
         },
         errorCode: code,
@@ -519,10 +823,17 @@ export class Orchestrator {
         symptom: scrub(symptom),
         resolved: false,
       });
-      ctx.recorder.event({ type: 'incident', id: incident.id, resolved: false });
+      ctx.recorder.event({
+        type: 'incident',
+        role: ctx.role,
+        id: incident.id,
+        resolved: false,
+      });
       return incident.id;
     } catch (err) {
-      ctx.ui.warn(`写入错题本失败：${err instanceof Error ? err.message : String(err)}`);
+      ctx.ui.warn(
+        `${roleTag(ctx)}写入错题本失败：${err instanceof Error ? err.message : String(err)}`,
+      );
       return undefined;
     }
   }
