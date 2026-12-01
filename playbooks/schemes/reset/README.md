@@ -35,6 +35,20 @@ vps-pilot reset <主机>
 - **verify**：同上。
 - **错误码**：`E_RESET_XUI`、`E_RESET_FILES`
 
+### 现状模式下 reset 的边界
+
+不重装的机器（`system_state=existing`）上，baseline 把盘点结果写进 `inventory.env`，reset 据此**只撤销本工具做的改动**：
+
+| 原来就有的                                          | reset 的处理                                                                                 |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| 3x-ui（`inv_3xui=1`）                               | 不卸载、不删除数据；check / verify 也不再把它当作残留                                        |
+| Web 服务（nginx / caddy / apache2 / httpd）、Docker | 本工具从不管理它们：不停止、不禁用、不卸载（日志里会提示保留）                               |
+| ufw 原本 active（`inv_ufw=active`）                 | 不关闭、不 `reset`；本工具加过的放行规则不会逐条撤销，需要时手动 `ufw delete`                |
+| 原有 fail2ban                                       | 不卸载（基线软件包列表里有它）；只删除本工具的 `90-vps-pilot-sshd.local`，且仅在删除时才重启 |
+| 原有 SSH 配置                                       | 只删 `01-vps-pilot.conf`；`/etc/ssh` 的原始备份在 `baseline/existing/`，需要时手动恢复       |
+
+没有 `inventory.env`（旧基线）时按原逻辑处理。reset 不会自动用 `existing/` 里的备份覆盖现有配置。
+
 ### 不会撤销的 SSH 改动（有意保留）
 
 | 保留的内容                                                                                                               | 原因                                                                                                                                                |

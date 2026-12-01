@@ -2,6 +2,8 @@
 # 按 /var/backups/vps-pilot/baseline 撤销本工具做过的改动。可以重复执行。
 # SSH：只删除 sshd-harden 的加固配置（恢复密码登录）；保留公钥和已修改的端口。
 # 防火墙只在基线里是关闭状态时才关闭。
+# 现状模式：基线的 inventory.env 记录了原来就有的服务（x-ui、web 服务、docker、ufw、fail2ban 等），
+# 这些一律不卸载、不停止、不禁用；只撤销本工具写入的东西。
 
 BASELINE_DIR=/var/backups/vps-pilot/baseline
 
@@ -17,8 +19,25 @@ OUR_FILES=(
   /etc/ssh/sshd_config.d/01-vps-pilot.conf
 )
 
+# 读基线 inventory.env 里的 FACT_INV_<键>（不 source，只按行解析）；没有记录时输出空
+reset__inv() {
+  local key="FACT_INV_$1" line
+  [[ -f "${BASELINE_DIR}/inventory.env" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == "${key}="* ]]; then
+      printf '%s' "${line#*=}"
+      return 0
+    fi
+  done <"${BASELINE_DIR}/inventory.env"
+}
+
 reset__xui_present() {
   [[ -e /usr/local/x-ui || -e /etc/x-ui || -f /etc/systemd/system/x-ui.service ]]
+}
+
+# 需要由本工具卸载的 3x-ui：存在，且基线盘点时不是原来就有
+reset__xui_ours() {
+  reset__xui_present && [[ "$(reset__inv 3XUI)" != "1" ]]
 }
 
 reset__our_files_present() {
@@ -66,7 +85,9 @@ reset__timezone() {
 
 reset__firewall() {
   command -v ufw >/dev/null 2>&1 || return 0
-  if grep -E 'inactive|not installed' "${BASELINE_DIR}/ufw.txt" >/dev/null 2>&1; then
+  if [[ "$(reset__inv UFW)" == "active" ]]; then
+    vp_log "防火墙原本就是开启的，保留（本工具加的放行规则不会逐条撤销）"
+  elif grep -E 'inactive|not installed' "${BASELINE_DIR}/ufw.txt" >/dev/null 2>&1; then
     vp_log "关闭防火墙并清空规则（基线中防火墙是关闭的）"
     ufw --force reset >/dev/null 2>&1 || true
     ufw --force disable >/dev/null 2>&1 || true
@@ -93,15 +114,28 @@ reset__purge_new_packages() {
 }
 
 step_check() {
-  ! reset__xui_present && ! reset__our_files_present
+  ! reset__xui_ours && ! reset__our_files_present
 }
 
 step_apply() {
   [[ -f "${BASELINE_DIR}/complete" ]] || vp_warn "没有找到基线记录，只做基本清理"
-  reset__xui_present && reset__uninstall_xui
+  if reset__xui_ours; then
+    reset__uninstall_xui
+  elif reset__xui_present; then
+    vp_log "3x-ui 在基线时就已存在，保留不卸载"
+  fi
+  local web docker
+  web="$(reset__inv WEB)"
+  docker="$(reset__inv DOCKER)"
+  if [[ -n "$web" || "$docker" == "1" ]]; then
+    vp_log "保留原有服务：web=${web:-无} docker=${docker:-0}（本工具不会停止或卸载它们）"
+  fi
   reset__firewall
   reset__swap
-  local had_harden=0
+  local had_harden=0 had_f2b=0
+  if [[ -e /etc/fail2ban/jail.d/90-vps-pilot-sshd.local ]]; then
+    had_f2b=1
+  fi
   if [[ -e /etc/ssh/sshd_config.d/01-vps-pilot.conf ]]; then
     had_harden=1
   fi
@@ -113,7 +147,8 @@ step_apply() {
   reset__auto_upgrades
   sysctl --system >/dev/null 2>&1 || true
   systemctl restart systemd-journald >/dev/null 2>&1 || true
-  if systemctl is-active --quiet fail2ban; then
+  # 只有删除了本工具的 jail 配置才重启；原有 fail2ban 不动
+  if ((had_f2b == 1)) && systemctl is-active --quiet fail2ban; then
     systemctl restart fail2ban >/dev/null 2>&1 || true
   fi
   reset__timezone
@@ -122,7 +157,7 @@ step_apply() {
 }
 
 step_verify() {
-  if reset__xui_present; then
+  if reset__xui_ours; then
     vp_fail E_RESET_XUI "3x-ui 没有卸载干净"
   fi
   if reset__our_files_present; then

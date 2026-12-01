@@ -60,6 +60,8 @@ export interface RunOptions {
   from?: string;
   only?: string;
   noAgent?: boolean;
+  /** 调用方已经预检（preflight + detectConflicts）并让用户确认过冲突 */
+  conflictsChecked?: boolean;
   signal?: AbortSignal;
 }
 
@@ -504,7 +506,6 @@ export class Orchestrator {
         // 还原器只含本角色的密钥（不含 SSH 密码）：agent 不能用别的角色或主机的凭据
         const revealer = new Redactor();
         for (const [k, v] of Object.entries(roleSecrets[role] ?? {})) revealer.add(k, v);
-        const who = await (sessions[i] as SshLike).exec('id -u', { timeoutMs: 15_000 });
         const roleSecretMap = roleSecrets[role] ?? {};
         // 库里已有本机生成的公钥：预先放进密钥表（resume 跳过 generate 时 install 仍能拿到）
         const knownPub = await vault.get(hostSecretKeys.sshPublicKey(hostId));
@@ -512,54 +513,24 @@ export class Orchestrator {
           roleSecretMap.sshPublicKey = knownPub;
           revealer.add('sshPublicKey', knownPub);
         }
-        const ctx: RunContext = {
+        const ctx = await this.buildContext({
           runId,
           role,
-          host: roleHosts[role] as HostRecord,
           scheme,
           state,
-          facts: state.facts[role] as Record<string, string>,
+          plan,
           roleHosts,
-          security: securityTemplateValues(plan.security),
-          planOptions: { agent: plan.options.agent, agentConfirm: plan.options.agentConfirm },
-          ssh: sessions[i] as SshLike,
-          isRoot: who.stdout.trim() === '0',
+          session: sessions[i] as SshLike,
           secrets: roleSecretMap,
-          vault,
-          hosts,
-          redactor,
           revealer,
+          redactor,
           ui,
-          log: (line) => roleLog(role, line),
           recorder,
           outputsDir,
+          roleLog,
           signal: opts.signal,
-          // targetFor 每次都重新读主机记录：运行中主机信息可能被修改
-          reconnect: async () => connect(await this.targetFor(hostId)),
-          connectWith: (target) => connect(target, 15_000),
-          ensureConnected: async (maxWaitSec = 60) => {
-            if (!ctx.ssh.closed) return ctx.ssh;
-            const deadline = Date.now() + maxWaitSec * 1000;
-            let delay = 3_000;
-            for (;;) {
-              try {
-                ctx.ssh = await connect(await this.targetFor(hostId), 15_000);
-                recorder.event({ type: 'reconnect', role, ok: true });
-                roleLog(role, '[ssh] 已重新连接');
-                return ctx.ssh;
-              } catch (err) {
-                const detail = err instanceof Error ? err.message : String(err);
-                if (Date.now() + delay > deadline || opts.signal?.aborted) {
-                  recorder.event({ type: 'reconnect', role, ok: false, detail });
-                  throw err;
-                }
-                roleLog(role, `[ssh] 重连失败（${detail}），${delay / 1000}s 后重试`);
-                await sleep(delay);
-                delay = Math.min(delay * 2, 20_000);
-              }
-            }
-          },
-        };
+          connect,
+        });
         ctxs[role] = ctx;
       }
     } catch (err) {
@@ -790,6 +761,240 @@ export class Orchestrator {
     } finally {
       for (const ctx of Object.values(ctxs)) ctx.ssh.close();
     }
+  }
+
+  /** 建立某个角色的运行上下文（run 与 preflight 共用）。 */
+  private async buildContext(p: {
+    runId: string;
+    role: string;
+    scheme: LoadedScheme;
+    state: DeploymentState;
+    plan: Plan;
+    roleHosts: Record<string, HostRecord>;
+    session: SshLike;
+    secrets: Record<string, string>;
+    revealer: Redactor;
+    redactor: Redactor;
+    ui: Ui;
+    recorder: RunRecorder;
+    outputsDir: string;
+    roleLog: (role: string, line: string) => void;
+    signal?: AbortSignal;
+    connect: (target: SshTarget, readyTimeoutMs?: number) => Promise<SshLike>;
+  }): Promise<RunContext> {
+    const { role, plan, recorder, connect } = p;
+    const hostId = plan.hosts[role] as string;
+    const who = await p.session.exec('id -u', { timeoutMs: 15_000 });
+    const ctx: RunContext = {
+      runId: p.runId,
+      role,
+      host: p.roleHosts[role] as HostRecord,
+      scheme: p.scheme,
+      state: p.state,
+      facts: p.state.facts[role] as Record<string, string>,
+      roleHosts: p.roleHosts,
+      security: securityTemplateValues(plan.security),
+      planOptions: { agent: plan.options.agent, agentConfirm: plan.options.agentConfirm },
+      ssh: p.session,
+      isRoot: who.stdout.trim() === '0',
+      secrets: p.secrets,
+      vault: this.deps.vault,
+      hosts: this.deps.hosts,
+      redactor: p.redactor,
+      revealer: p.revealer,
+      ui: p.ui,
+      log: (line) => p.roleLog(role, line),
+      recorder,
+      outputsDir: p.outputsDir,
+      signal: p.signal,
+      // targetFor 每次都重新读主机记录：运行中主机信息可能被修改
+      reconnect: async () => connect(await this.targetFor(hostId)),
+      connectWith: (target) => connect(target, 15_000),
+      ensureConnected: async (maxWaitSec = 60) => {
+        if (!ctx.ssh.closed) return ctx.ssh;
+        const deadline = Date.now() + maxWaitSec * 1000;
+        let delay = 3_000;
+        for (;;) {
+          try {
+            ctx.ssh = await connect(await this.targetFor(hostId), 15_000);
+            recorder.event({ type: 'reconnect', role, ok: true });
+            p.roleLog(role, '[ssh] 已重新连接');
+            return ctx.ssh;
+          } catch (err) {
+            const detail = err instanceof Error ? err.message : String(err);
+            if (Date.now() + delay > deadline || p.signal?.aborted) {
+              recorder.event({ type: 'reconnect', role, ok: false, detail });
+              throw err;
+            }
+            p.roleLog(role, `[ssh] 重连失败（${detail}），${delay / 1000}s 后重试`);
+            await sleep(delay);
+            delay = Math.min(delay * 2, 20_000);
+          }
+        }
+      },
+    };
+    return ctx;
+  }
+
+  /**
+   * 预检（现状盘点）：只读地执行 common/probe 的步骤，返回每个角色的事实。
+   * 不读写部署状态、不生成方案密钥、不记错题、不调用 agent；连接或步骤失败进入 failures。
+   */
+  async preflight(
+    plan: Plan,
+    opts: { signal?: AbortSignal } = {},
+  ): Promise<{
+    facts: Record<string, Record<string, string>>;
+    failures: Array<{ role: string; step: string; message: string }>;
+  }> {
+    const { vault, hosts, deployments } = this.deps;
+    const connect = this.deps.connect ?? ((t, ms) => SshSession.connect(t, ms));
+    const scheme = this.plan(plan.scheme);
+    const errors = validatePlan(plan, scheme, hosts);
+    if (errors.length)
+      throw new Error(`部署计划不合法：\n${errors.map((e) => `- ${e}`).join('\n')}`);
+
+    const runId = `preflight-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(2).toString('hex')}`;
+    const roles = scheme.def.hosts;
+    const multi = roles.length > 1;
+    const ref = refFor(plan, scheme);
+    const now = new Date().toISOString();
+    // 状态只在内存里，不落盘
+    const state: DeploymentState = {
+      version: 2,
+      planName: plan.name,
+      schemeId: scheme.def.id,
+      schemeVersion: scheme.def.version,
+      hosts: { ...plan.hosts },
+      inputs: resolveInputs(scheme, plan.inputs),
+      security: plan.security,
+      facts: {},
+      steps: {},
+      secretNames: [],
+      startedAt: now,
+      updatedAt: now,
+    };
+    for (const role of roles) {
+      state.facts[role] = {
+        system_state: plan.systemState[plan.hosts[role] as string] ?? 'fresh',
+      };
+    }
+
+    const redactor = new Redactor();
+    for (const role of roles) {
+      const hostId = plan.hosts[role] as string;
+      redactor.add(
+        multi ? `sshPassword.${role}` : 'sshPassword',
+        await vault.get(hostSecretKeys.sshPassword(hostId)),
+      );
+      redactor.add(
+        multi ? `sshPrivateKey.${role}` : 'sshPrivateKey',
+        await vault.get(hostSecretKeys.sshPrivateKey(hostId)),
+      );
+    }
+    const recorder = deployments.recorder(ref, runId);
+    const ui = recordingUi(this.deps.ui, recorder, redactor, multi);
+    recorder.text(`# preflight ${runId} scheme=${scheme.def.id} plan=${plan.name}`);
+    const roleLog = (role: string, line: string) =>
+      recorder.text(`${multi ? `[${role}] ` : ''}${redactor.redact(line)}`);
+    const roleHosts: Record<string, HostRecord> = {};
+    for (const role of roles) roleHosts[role] = hosts.require(plan.hosts[role] as string);
+
+    const failures: Array<{ role: string; step: string; message: string }> = [];
+    const outputsDir = deployments.outputsDir(ref);
+
+    const probeRole = async (role: string): Promise<void> => {
+      const host = roleHosts[role] as HostRecord;
+      let ctx: RunContext | undefined;
+      try {
+        ui.info(
+          `预检 ${multi ? `[${role}] ` : ''}${host.username}@${host.address}:${host.sshPort} …`,
+        );
+        const session = await connect(await this.targetFor(host.id));
+        this.rememberHostKey(host, session.hostKey);
+        try {
+          ctx = await this.buildContext({
+            runId,
+            role,
+            scheme,
+            state,
+            plan,
+            roleHosts,
+            session,
+            secrets: {},
+            revealer: new Redactor(),
+            redactor,
+            ui,
+            recorder,
+            outputsDir,
+            roleLog,
+            signal: opts.signal,
+            connect,
+          });
+        } catch (err) {
+          session.close();
+          throw err;
+        }
+      } catch (err) {
+        failures.push({
+          role,
+          step: 'connect',
+          message: redactor.redact(err instanceof Error ? err.message : String(err)),
+        });
+        return;
+      }
+      const c = ctx;
+      try {
+        const list: Array<{ step: ResolvedStep; si: number }> = [];
+        for (const [si, stage] of scheme.stages.entries()) {
+          if (!stageRoles(stage, scheme).includes(role)) continue;
+          for (const step of stage.steps) {
+            if (step.origin.id === 'common/probe') list.push({ step, si });
+          }
+        }
+        const total = list.length;
+        for (const [idx, { step, si }] of list.entries()) {
+          if (opts.signal?.aborted) {
+            failures.push({ role, step: step.key, message: '已中断' });
+            return;
+          }
+          const stage = scheme.stages[si] as ResolvedStage;
+          try {
+            if (!evalWhen(c, stage.whenRaw) || !shouldRun(c, step)) continue;
+          } catch (err) {
+            failures.push({
+              role,
+              step: step.key,
+              message: err instanceof Error ? err.message : String(err),
+            });
+            return;
+          }
+          ui.stepStart(step, idx, total, role);
+          const result = await runStep(c, step);
+          ui.stepEnd(step, result, role);
+          if (result.status === 'failed') {
+            failures.push({
+              role,
+              step: step.key,
+              message: result.error ? `${result.error.code}：${result.error.message}` : '步骤失败',
+            });
+            return;
+          }
+        }
+      } catch (err) {
+        failures.push({
+          role,
+          step: 'preflight',
+          message: redactor.redact(err instanceof Error ? err.message : String(err)),
+        });
+      } finally {
+        c.ssh.close();
+      }
+    };
+
+    await Promise.all(roles.map(probeRole));
+    recorder.text(`# end preflight failures=${failures.length}`);
+    return { facts: state.facts, failures };
   }
 
   /** 每次都从主机库重新读取（运行中主机记录可能被改）。 */

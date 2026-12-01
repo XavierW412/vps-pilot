@@ -166,6 +166,7 @@ describe('真实剧本', () => {
     expect(scheme.steps.map((s) => s.key)).toEqual([
       'common/probe/system',
       'common/probe/network',
+      'common/probe/inventory',
       'common/baseline/snapshot',
       'common/init/apt-prepare',
       'common/init/upgrade',

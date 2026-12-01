@@ -15,6 +15,7 @@ export {
 export { SilentUi, type Ui } from './engine/ui.js';
 export * from './export/reality.js';
 export { type Incident, IncidentBook } from './incidents/book.js';
+export { type Conflict, type ConflictOptions, detectConflicts } from './plan/conflicts.js';
 export { PlanStore } from './plan/store.js';
 export {
   type Plan,
