@@ -687,8 +687,12 @@ describe('向导：中转 + 落地', () => {
 });
 
 describe('向导：方案没实现的可选配置', () => {
-  it('真实方案目前没有声明 cdn：选项“是”被禁用并提示下一版提供', () => {
-    const ctx = ctxOf({ schemes: [realSingle, reset] });
+  it('方案没有声明 cdn：选项“是”被禁用并提示下一版提供', () => {
+    const noCdn = {
+      ...realSingle,
+      def: { ...realSingle.def, capabilities: { features: [], protocols: [] } },
+    };
+    const ctx = ctxOf({ schemes: [noCdn as typeof realSingle, reset] });
     const node = buildTree(ctx).find((n) => n.id === 'features:cdn:single') as Extract<
       WizardNode,
       { kind: 'select' }

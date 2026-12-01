@@ -1,17 +1,16 @@
 id: single-3xui
-version: 0.7.0
+version: 0.8.0
 title: 单机 3x-ui（VLESS + Reality + Vision）
 description: |
   一台全新的 Ubuntu / Debian VPS：基线备份、系统更新与初始化、优化、fail2ban、安装 3x-ui，创建 VLESS + Reality + Vision 入站
-  和 Hysteria2 入站（同端口号，UDP），
+  和 Hysteria2 入站（同端口号，UDP），可选再加 Cloudflare CDN 备用入口（VLESS + XHTTP + TLS，回源端口只放行 Cloudflare 网段），
   面板只监听 127.0.0.1（通过 SSH 隧道访问），最后从本机验证并导出客户端配置。
 hosts: [main]
 
 # 这个方案的剧本目前真正实现了什么；入口、向导选项、总览都按它过滤。
-# 剧本加入 CDN 时，把对应项加进来。
 capabilities:
-  features: []
-  protocols: [reality, hysteria2]
+  features: [cdn]
+  protocols: [reality, hysteria2, cdn-xhttp]
 
 inputs:
   inboundPort:
@@ -60,6 +59,14 @@ secrets:
   realityPrivateKey: { generate: x25519, pair: realityPublicKey }
   realityShortId: { generate: hex, length: 8 }
   hy2Password: { generate: token, length: 32 }
+  # CDN 备用入口：独立 UUID 和 XHTTP 随机路径（只在 features.cdn 时使用）
+  cdnClientUuid: { generate: uuid }
+  cdnPath: { generate: token, length: 16 }
+  # 以下三项由本地动作 cdn-prepare 写入密钥库（Origin CA 证书 / 私钥 / 域名），这里只负责加载
+  cdnCert: { generate: external }
+  cdnKey: { generate: external }
+  cdnHostname: { generate: external }
+  cdnDnsHost: { generate: external }
 
 pipeline:
   - module: common/probe
@@ -126,6 +133,31 @@ pipeline:
     estimateSec: 12
     with:
       inboundPort: ${inputs.inboundPort}
+  # CDN 备用入口（features.cdn）：本地申请证书 / 创建 DNS → 出口机写证书并建入站；放在 xray 加固之前，让嗅探 / 规则覆盖新入站
+  - step: cdn-prepare
+    title: Cloudflare：DNS 记录 + Origin CA 证书（本地）
+    local: cdn-prepare
+    risk: normal
+    timeoutSec: 120
+    estimateSec: 10
+    when: ${features.cdn}
+  # CDN 回源端口先只放行 Cloudflare 网段，再建入站（入站一开始监听就已经受限）。
+  # ufw 如果是后面的 common/firewall 才开启的，firewall 会按这里输出的事实 cdn_allow_* 补上逐段放行规则
+  - module: common/cdn-allow
+    when: ${features.cdn}
+    with:
+      ports: ${inputs.cdnPort}
+      cidrs: ${lock.components.cloudflare.ipv4}
+  - step: add-cdn-inbound
+    title: 创建 CDN 入站（VLESS + XHTTP + TLS）
+    script: steps/add-cdn-inbound.sh
+    risk: normal
+    timeoutSec: 240
+    estimateSec: 12
+    when: ${features.cdn}
+    with:
+      cdnPort: ${inputs.cdnPort}
+      cdnHostname: ${facts.cdn_hostname}
   - step: xray-hardening
     title: 加固 xray 出站（屏蔽 BT / 邮件端口、仅 IPv4）
     script: steps/xray-hardening.sh
@@ -139,6 +171,8 @@ pipeline:
     with:
       openTcpPorts: ${inputs.inboundPort}
       openUdpPorts: ${inputs.inboundPort}
+      cdnPorts: ${facts.cdn_allow_ports?}
+      cdnCidrs: ${facts.cdn_allow_cidrs?}
   - step: client-probe
     title: 从本机验证连通性
     local: client-probe
@@ -147,6 +181,15 @@ pipeline:
     estimateSec: 3
     with:
       inboundPort: ${inputs.inboundPort}
+  - step: cdn-probe
+    title: 从本机经 Cloudflare 验证 CDN 入口
+    local: cdn-probe
+    risk: safe
+    timeoutSec: 90
+    estimateSec: 5
+    when: ${features.cdn}
+    with:
+      cdnPort: ${inputs.cdnPort}
   - step: export
     title: 导出客户端配置
     local: export-reality
@@ -155,3 +198,4 @@ pipeline:
     estimateSec: 3
     with:
       inboundPort: ${inputs.inboundPort}
+      cdnEnabled: ${features.cdn}

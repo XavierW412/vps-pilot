@@ -42,7 +42,7 @@ describe('旧写法', () => {
     expect(s.stages[0]?.id).toBe('main');
     expect(s.stages[0]?.on).toEqual(['main']);
     expect(s.stages[0]?.steps).toEqual(s.steps);
-    expect(s.steps).toHaveLength(38);
+    expect(s.steps).toHaveLength(42);
   });
 });
 

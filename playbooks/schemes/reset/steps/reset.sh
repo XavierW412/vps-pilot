@@ -12,6 +12,8 @@ RESET_UNIT_DIR=/etc/systemd/system
 RESET_FORWARD_SYSCTL=/etc/sysctl.d/90-vps-pilot-forward.conf
 # add-hysteria2 的自签证书目录（入站随 3x-ui 卸载消失，证书目录单独删除）
 RESET_HY2_DIR=/etc/x-ui/vps-pilot-hy2
+# add-cdn-inbound 的 Origin CA 证书目录（同样单独删除，3x-ui 是原来就有时不会被卸载）
+RESET_CDN_DIR=/etc/x-ui/cf-origin
 
 OUR_FILES=(
   /etc/sysctl.d/90-vps-pilot-net.conf
@@ -29,6 +31,9 @@ OUR_FILES=(
   /etc/sysctl.d/90-vps-pilot-forward.conf
   /etc/vps-pilot/landing-allow.nft
   /etc/systemd/system/vps-pilot-landing-allow.service
+  # common/cdn-allow：CDN 回源端口只放行 Cloudflare 网段
+  /etc/vps-pilot/cdn-allow.nft
+  /etc/systemd/system/vps-pilot-cdn-allow.service
   # sshd-harden 的加固配置：删除后恢复密码登录。
   # 注意：不删公钥（authorized_keys）和 ssh-port 改过的端口（00-vps-pilot-port.conf、
   # ssh.socket drop-in、vps-pilot-sshd-port.local），否则 reset 后可能失联。
@@ -58,12 +63,89 @@ reset__xui_ours() {
   [[ -f ${VP_STATE_DIR}/xui-installed || "$(reset__inv 3XUI)" != "1" ]]
 }
 
+# 3x-ui 是原来就有的（保留）：证书目录里的证书可能还被它的入站引用，面板不可用时保留证书目录（RESET_KEEP_CERTS=1）
+RESET_KEEP_CERTS=0
+RESET_XUI_BIN=/usr/local/x-ui/x-ui
+
 reset__our_files_present() {
   local f
-  for f in ${OUR_FILES[@]+"${OUR_FILES[@]}"} "$RESET_HY2_DIR" /swapfile-vps-pilot /var/lib/vps-pilot; do
+  for f in ${OUR_FILES[@]+"${OUR_FILES[@]}"} /swapfile-vps-pilot /var/lib/vps-pilot; do
     [[ -e "$f" ]] && return 0
   done
+  if [[ "$RESET_KEEP_CERTS" != "1" ]]; then
+    for f in "$RESET_HY2_DIR" "$RESET_CDN_DIR"; do
+      [[ -e "$f" ]] && return 0
+    done
+  fi
   return 1
+}
+
+# CDN 证书目录里的主机名（<主机名>.crt），每行一个；要在删除目录之前取，用于提示 DNS 记录
+reset__cdn_hosts() {
+  local f
+  for f in "$RESET_CDN_DIR"/*.crt; do
+    if [[ -e "$f" ]]; then
+      f="${f##*/}"
+      printf '%s\n' "${f%.crt}"
+    fi
+  done
+}
+
+# 面板 API（reset 没有方案密钥，端口和路径从 x-ui setting -show 读，Token 用专用名称现取；Token 走 0600 头文件，不进命令行）
+RESET_PANEL_BASE=""
+RESET_PANEL_TOKEN=""
+
+reset__panel_init() {
+  local show port base
+  show="$("$RESET_XUI_BIN" setting -show true </dev/null 2>/dev/null)" || return 1
+  port="$(awk '$1 == "port:" && !f {print $2; f = 1}' <<<"$show")"
+  base="$(awk '$1 == "webBasePath:" && !f {print $2; f = 1}' <<<"$show")"
+  base="${base#/}"
+  base="${base%/}"
+  [[ "$port" =~ ^[0-9]+$ ]] || return 1
+  RESET_PANEL_TOKEN="$("$RESET_XUI_BIN" setting -getApiToken -tokenName vps-pilot </dev/null 2>/dev/null |
+    awk '/^apiToken:/ && !f {print $2; f = 1}')"
+  [[ -n "$RESET_PANEL_TOKEN" ]] || return 1
+  RESET_PANEL_BASE="http://127.0.0.1:${port}/${base}/panel/api"
+}
+
+# reset__panel_api <METHOD> <path>
+reset__panel_api() {
+  local hdr rc=0
+  hdr="$(mktemp)"
+  chmod 600 "$hdr"
+  printf 'Authorization: Bearer %s\n' "$RESET_PANEL_TOKEN" >"$hdr"
+  curl -fsS --max-time 20 -X "$1" -H "@${hdr}" "${RESET_PANEL_BASE}${2}" </dev/null || rc=$?
+  rm -f "$hdr"
+  return "$rc"
+}
+
+# 删除面板里本工具创建的入站（tag 以 vps-pilot- 开头：Reality、hy2、cdn）。成功返回 0，面板不可用 / 删除失败返回 1。
+reset__delete_our_inbounds() {
+  local list ids id
+  reset__panel_init || return 1
+  list="$(reset__panel_api GET /inbounds/list)" || return 1
+  ids="$(jq -r '.obj[]? | select((.tag // "") | startswith("vps-pilot-")) | .id' <<<"$list")" || return 1
+  while IFS= read -r id; do
+    if [[ -n "$id" ]]; then
+      vp_log "删除面板里本工具创建的入站 #${id}"
+      reset__panel_api POST "/inbounds/del/${id}" >/dev/null || return 1
+    fi
+  done <<<"$ids"
+}
+
+# 证书目录（Hysteria2 自签、CDN Origin CA）：3x-ui 由本工具卸载时随之消失，直接删；
+# 3x-ui 是原来就有的则先通过面板 API 删除本工具的入站（否则 xray 会引用已删除的证书文件），面板不可用时保留目录并警告。
+reset__cert_dirs() {
+  [[ -e "$RESET_HY2_DIR" || -e "$RESET_CDN_DIR" ]] || return 0
+  if reset__xui_present && [[ -x "$RESET_XUI_BIN" ]]; then
+    if ! reset__delete_our_inbounds; then
+      RESET_KEEP_CERTS=1
+      vp_warn "3x-ui 面板不可用或删除入站失败：保留证书目录 ${RESET_HY2_DIR}、${RESET_CDN_DIR}（入站可能还在使用）。面板恢复后重新执行 reset，或到面板里手动删除 vps-pilot-* 入站再删除这两个目录"
+      return 0
+    fi
+  fi
+  rm -rf "$RESET_HY2_DIR" "$RESET_CDN_DIR"
 }
 
 reset__uninstall_xui() {
@@ -135,7 +217,7 @@ reset__fw_route() {
 reset__relay_landing() {
   local unit had=0
   reset__fw_route
-  for unit in vps-pilot-relay vps-pilot-landing-allow; do
+  for unit in vps-pilot-relay vps-pilot-landing-allow vps-pilot-cdn-allow; do
     if [[ -e "${RESET_UNIT_DIR}/${unit}.service" ]]; then
       had=1
       vp_log "撤销 ${unit}：停止并禁用服务"
@@ -145,6 +227,7 @@ reset__relay_landing() {
   if vp_have nft; then
     nft delete table ip vps_pilot_relay >/dev/null 2>&1 </dev/null || true
     nft delete table inet vps_pilot_landing >/dev/null 2>&1 </dev/null || true
+    nft delete table inet vps_pilot_cdn >/dev/null 2>&1 </dev/null || true
   fi
   if [[ -e "$RESET_FORWARD_SYSCTL" ]]; then
     local base
@@ -208,10 +291,22 @@ reset__fw_inbound_udp() {
   done <"$f"
 }
 
+# 删除 common/cdn-allow 记录的“来自 Cloudflare 网段”的放行规则（每行：端口 网段）。
+reset__fw_cdn() {
+  local f="${VP_STATE_DIR}/fw-cdn-rules" port cidr
+  [[ -f "$f" ]] || return 0
+  while read -r port cidr || [[ -n "${port:-}" ]]; do
+    if [[ "$port" =~ ^[0-9]+$ && "${cidr:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]]; then
+      fw_delete_allow_from_tcp "$cidr" "$port"
+    fi
+  done <"$f"
+}
+
 reset__firewall() {
   command -v ufw >/dev/null 2>&1 || return 0
   reset__fw_inbound
   reset__fw_inbound_udp
+  reset__fw_cdn
   if [[ "$(reset__inv UFW)" == "active" ]]; then
     vp_log "防火墙原本就是开启的，保留；本工具为节点端口加的放行规则已删除"
   elif grep -E 'inactive|not installed' "${BASELINE_DIR}/ufw.txt" >/dev/null 2>&1; then
@@ -251,7 +346,9 @@ step_check() {
 
 step_apply() {
   [[ -f "${BASELINE_DIR}/complete" ]] || vp_warn "没有找到基线记录，只做基本清理"
-  local had_harden=0 had_f2b=0
+  local had_harden=0 had_f2b=0 cdn_hosts host
+  # 先取 CDN 域名（卸载 3x-ui 会连证书目录一起删掉）
+  cdn_hosts="$(reset__cdn_hosts)"
   if reset__xui_ours; then
     reset__uninstall_xui
     had_f2b=1 # 删除了 3x-ui 的 fail2ban jail，需要重启 fail2ban
@@ -265,7 +362,7 @@ step_apply() {
     vp_log "保留原有服务：web=${web:-无} docker=${docker:-0}（本工具不会停止或卸载它们）"
   fi
   reset__firewall
-  rm -rf "$RESET_HY2_DIR"
+  reset__cert_dirs
   reset__swap
   if [[ -e /etc/sysctl.d/90-vps-pilot-exit.conf ]]; then
     RESET_EXIT_FP=1 # 供 verify 检查 tcp_timestamps 是否恢复
@@ -295,6 +392,12 @@ step_apply() {
   reset__timezone
   reset__purge_new_packages
   rm -rf /var/lib/vps-pilot
+  # Cloudflare 上的 DNS 记录是本地动作创建的，reset 在 VPS 上删不了
+  while IFS= read -r host; do
+    if [[ -n "$host" ]]; then
+      vp_warn "Cloudflare 上 ${host} 的 DNS 记录不会自动删除：请到 Cloudflare 控制台（该域名 → DNS）手动删除这条 A 记录；Origin CA 证书也可在 SSL/TLS → Origin Server 里吊销"
+    fi
+  done <<<"$cdn_hosts"
 }
 
 step_verify() {
@@ -307,6 +410,9 @@ step_verify() {
   # 出口指纹：表已删除；tcp_timestamps 已恢复（容器等改不了内核参数的环境，当前值读不到时不判失败）
   if vp_have nft && nft list table inet vps_pilot_exit >/dev/null 2>&1 </dev/null; then
     vp_fail E_RESET_FILES "nftables 表 inet vps_pilot_exit 仍然存在"
+  fi
+  if vp_have nft && nft list table inet vps_pilot_cdn >/dev/null 2>&1 </dev/null; then
+    vp_fail E_RESET_FILES "nftables 表 inet vps_pilot_cdn 仍然存在"
   fi
   local ts_now ts_want
   ts_now="$(sysctl -n net.ipv4.tcp_timestamps 2>/dev/null </dev/null || true)"

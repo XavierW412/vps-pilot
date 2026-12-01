@@ -1,17 +1,17 @@
 id: relay-landing
-version: 0.3.0
+version: 0.4.0
 title: 中转 + 落地（nftables 转发 + VLESS Reality）
 description: |
   落地机部署 3x-ui + VLESS Reality + Hysteria2（UDP）；中转机用 nftables 把端口（TCP + UDP）四层转发到落地机。
   客户端连接中转机，Reality 握手在客户端和落地机之间完成，中转机不解密、没有落地机的节点密钥。
+  可选：落地机再加 Cloudflare CDN 备用入口（不经中转；回源端口只放行 Cloudflare 网段）。
   可选：中转机自己也部署 Reality + Hysteria2 节点（出口 IP 是中转机，使用中转机自己的密钥）。
 hosts: [relay, landing]
 
 # 这个方案的剧本目前真正实现了什么；入口、向导选项、总览都按它过滤。
-# CDN（P4）加入剧本时，把对应项加进来。
 capabilities:
-  features: [relayOwnNode]
-  protocols: [reality, hysteria2]
+  features: [cdn, relayOwnNode]
+  protocols: [reality, hysteria2, cdn-xhttp]
 
 inputs:
   relayPort:
@@ -32,7 +32,7 @@ inputs:
   cdnPort:
     type: port
     title: CDN 回源端口
-    description: 预留（P4）：落地机开启 Cloudflare CDN 备用入口时，Cloudflare 回源到落地机的 HTTPS 端口。目前没有步骤使用它；用到 ${inputs.cdnPort} 的步骤必须 when ${features.cdn}。
+    description: 落地机开启 Cloudflare CDN 备用入口时，Cloudflare 回源到落地机的 HTTPS 端口（不经中转）。用到 ${inputs.cdnPort} 的步骤必须 when ${features.cdn}。
     choices: ["2053", "2083", "2087", "2096", "8443"]
   realityTarget:
     type: hostname
@@ -68,6 +68,13 @@ secrets:
   realityPrivateKey: { generate: x25519, pair: realityPublicKey, on: [relay, landing] }
   realityShortId: { generate: hex, length: 8, on: [relay, landing] }
   hy2Password: { generate: token, length: 32, on: [relay, landing] }
+  # CDN 备用入口只在落地机（出口）：证书 / 私钥 / UUID / 路径都只属于落地机，不会注入中转机的脚本
+  cdnClientUuid: { generate: uuid, on: landing }
+  cdnPath: { generate: token, length: 16, on: landing }
+  cdnCert: { generate: external, on: landing }
+  cdnKey: { generate: external, on: landing }
+  cdnHostname: { generate: external, on: landing }
+  cdnDnsHost: { generate: external, on: landing }
 
 pipeline:
   # 第 1 阶段：两台机器并行做通用准备（模块顺序与 single-3xui 一致）
@@ -104,6 +111,12 @@ pipeline:
     on: landing
     modules:
       - module: common/exit-fingerprint
+      # CDN 回源端口先只放行 Cloudflare 网段（独立 nft 表，与 landing-allow-relay 互不影响），早于任何入站监听
+      - module: common/cdn-allow
+        when: ${features.cdn}
+        with:
+          ports: ${inputs.cdnPort}
+          cidrs: ${lock.components.cloudflare.ipv4}
     steps:
       - use: single-3xui/install-3xui
       - use: single-3xui/panel-lockdown
@@ -114,6 +127,14 @@ pipeline:
       - use: single-3xui/add-hysteria2
         with:
           inboundPort: ${inputs.landingPort}
+      # CDN 备用入口：local 步骤在 landing 阶段里照常执行（ctx 是落地机角色），证书 / 私钥只进落地机的脚本
+      - use: single-3xui/cdn-prepare
+        when: ${features.cdn}
+      - use: single-3xui/add-cdn-inbound
+        when: ${features.cdn}
+        with:
+          cdnPort: ${inputs.cdnPort}
+          cdnHostname: ${facts.cdn_hostname}
       - use: single-3xui/xray-hardening
         with:
           inboundPort: ${inputs.landingPort}
@@ -154,7 +175,7 @@ pipeline:
           landingPort: ${inputs.landingPort}
 
   # 第 5 阶段：落地机节点端口只接受中转机，放在转发配好之后，避免中转机连通性检查被拦
-  # ports 是端口列表（逗号分隔）；P4 的 CDN 端口会另加一条只放行 Cloudflare 的规则
+  # ports 是端口列表（逗号分隔）；CDN 回源端口不放进来（由 landing 阶段的 common/cdn-allow 只放行 Cloudflare 网段）
   - stage: lockdown
     on: landing
     steps:
@@ -197,6 +218,16 @@ pipeline:
           server: ${hosts.relay.address}
           port: ${inputs.relayOwnPort}
           exitRole: relay
+      - step: cdn-probe
+        title: 从本机经 Cloudflare 验证落地机的 CDN 入口
+        local: cdn-probe
+        risk: safe
+        timeoutSec: 90
+        estimateSec: 5
+        when: ${features.cdn}
+        with:
+          cdnPort: ${inputs.cdnPort}
+          exitRole: landing
       - step: export
         title: 导出客户端配置（地址为中转机）
         local: export-reality
@@ -210,3 +241,4 @@ pipeline:
           ownEnabled: ${features.relayOwnNode}
           ownRole: relay
           ownPortInput: relayOwnPort
+          cdnEnabled: ${features.cdn}

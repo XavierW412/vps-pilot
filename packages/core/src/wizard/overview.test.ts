@@ -277,7 +277,7 @@ describe('buildOverview：入口与需要放行的端口', () => {
 });
 
 describe('buildOverview：只显示方案声明支持的入口', () => {
-  it('single-3xui 有 Reality 和 Hysteria2（UDP 同端口）：没有 CDN 入口', () => {
+  it('single-3xui 有 Reality、Hysteria2（UDP 同端口）和 CDN 入口', () => {
     const o = buildOverview(
       plan({
         features: { cdn: true },
@@ -287,9 +287,9 @@ describe('buildOverview：只显示方案声明支持的入口', () => {
       single,
       hosts,
     );
-    expect(o.entries.map((e) => e.protocol)).toEqual(['reality', 'hysteria2']);
+    expect(o.entries.map((e) => e.protocol)).toEqual(['reality', 'hysteria2', 'cdn-xhttp']);
     expect(o.openPorts[0]?.udp).toEqual([23456]);
-    expect(o.openPorts[0]?.tcp).toEqual([12345, 23456]);
-    expect(o.userActions.join('\n')).not.toContain('Cloudflare');
+    // 2053 是 CDN 回源端口（只需对 Cloudflare 开放）
+    expect(o.openPorts[0]?.tcp).toEqual([2053, 12345, 23456]);
   });
 });

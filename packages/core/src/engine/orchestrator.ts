@@ -24,7 +24,7 @@ import {
   secretRoles,
 } from '../playbook/types.js';
 import { cloudflareSecretKeys } from '../secrets/keys.js';
-import { Redactor, scrubForIncident } from '../secrets/redact.js';
+import { addSecretValue, isRevealable, Redactor, scrubForIncident } from '../secrets/redact.js';
 import type { Vault } from '../secrets/vault.js';
 import { type SshLike, SshSession, type SshTarget } from '../ssh/client.js';
 import {
@@ -95,6 +95,30 @@ export type DeployResult = RunResult;
 const NEEDS_USER_CODES: Record<string, string | ((step: ResolvedStep) => string)> = {
   E_SSH_PORT_BLOCKED:
     '到云厂商控制台的安全组 / 防火墙放行新的 SSH 端口（TCP 入站），然后用 --resume 继续',
+  // Cloudflare 相关：都要用户到 Cloudflare 或本机处理，agent 无能为力（也不能碰 Token）
+  E_CF_AUTH:
+    '重新复制完整的 Cloudflare API Token（不带空格、不是 Global API Key）并保存到本机密钥库，然后用 --resume 继续',
+  E_CF_API: '查看失败信息里 Cloudflare 返回的原因，到 Cloudflare 处理后用 --resume 继续',
+  E_CF_NETWORK: '检查本机网络（能否访问 api.cloudflare.com），然后用 --resume 继续',
+  E_CF_RATE_LIMIT: '稍等几分钟（Cloudflare API 速率限制）后用 --resume 继续',
+  E_CF_DNS_CONFLICT:
+    '该子域名在 Cloudflare 上已有不是本工具创建的记录：换一个子域名（计划里的 cdn.subdomain），或先到 Cloudflare 删除该记录，然后用 --resume 继续',
+  E_CDN_NO_IP:
+    '确认出口机有公网 IPv4（本工具暂不支持纯 IPv6 出口），重跑 common/probe 后用 --resume 继续',
+  E_CDN_DOMAIN: '在计划里填写托管在 Cloudflare 的域名（cdn.domain）',
+  E_CDN_PROBE_ORIGIN:
+    '检查：Cloudflare 的 SSL/TLS 模式是 Full (strict)、Origin CA 证书与域名一致且未过期、云厂商安全组放行回源端口（对 Cloudflare 网段）、' +
+    '以及是否被 Bot Fight Mode / Under Attack 拦截（关闭 Bot Fight Mode）；处理后用 --from cdn-probe 重试',
+  E_CDN_PROBE_NET:
+    '检查本机网络（能否连到 Cloudflare 的回源端口 / 是否开着全局代理）、DNS 是否已生效、云厂商安全组是否放行回源端口；处理后用 --from cdn-probe 重试',
+  E_CF_TOKEN_MISSING:
+    '运行 vps-pilot 时按提示保存 Cloudflare API Token（只存本机密钥库），然后用 --resume 继续',
+  E_CF_TOKEN_INVALID: '到 Cloudflare 重新创建 API Token 并保存到本机密钥库，然后用 --resume 继续',
+  E_CF_PERMISSION: '到 Cloudflare 给 API Token 补上缺少的权限（见失败信息），然后用 --resume 继续',
+  E_CF_ZONE_NOT_FOUND:
+    '确认域名托管在这个 Cloudflare 账号下，且 Token 的权限范围包含它，然后用 --resume 继续',
+  E_CF_SSL_NOT_STRICT:
+    '到 Cloudflare 把该域名的 SSL/TLS 加密模式设为 Full (strict)，或在计划里设置 cdn.setSslStrict: true 让工具修改，然后用 --resume 继续',
   // 新连接连不上：VPS 上的自动回滚还在计时，agent 不能碰它（取消回滚会导致永久失联）
   E_SSH_RECHECK: (step) => {
     const raw = step.withRaw.rollbackSec;
@@ -233,6 +257,9 @@ export async function ensureSchemeSecrets(
         continue;
       }
       switch (def.generate) {
+        case 'external':
+          // 由本地动作写入密钥库；还没有就不生成（对应的步骤只会在动作之后运行）
+          continue;
         case 'token':
           out[name] = randomToken(def.length);
           break;
@@ -487,7 +514,8 @@ export class Orchestrator {
     }
     for (const [role, m] of Object.entries(roleSecrets)) {
       for (const [k, v] of Object.entries(m)) {
-        redactor.add((nameCount.get(k) ?? 0) > 1 ? `${role}.${k}` : k, v);
+        // 多行的值（PEM 私钥）逐行也登记：续跑 / --from 时密钥是从密钥库加载的，也要覆盖
+        addSecretValue(redactor, (nameCount.get(k) ?? 0) > 1 ? `${role}.${k}` : k, v);
       }
     }
     // Cloudflare Token（开启 CDN 时用户在本机保存）：只登记脱敏，agent 不能使用
@@ -560,6 +588,8 @@ export class Orchestrator {
         // 还原器只含本角色的密钥（不含 SSH 密码）：agent 不能用别的角色或主机的凭据
         const revealer = new Redactor();
         for (const [k, v] of Object.entries(roleSecrets[role] ?? {})) {
+          // 私钥类密钥（cdnKey）只脱敏、不可还原：agent 不能拿到它
+          if (!isRevealable(k)) continue;
           revealer.add(k, v);
           // 同名密钥时日志里的占位符带角色前缀（relay.panelPassword）：只登记本角色的别名，让 agent 从日志复制的占位符能还原
           if ((nameCount.get(k) ?? 0) > 1) revealer.add(`${role}.${k}`, v);
@@ -856,6 +886,7 @@ export class Orchestrator {
       security: securityTemplateValues(plan.security, hostId),
       features: featuresTemplateValues(plan.features),
       planOptions: { agent: plan.options.agent, agentConfirm: plan.options.agentConfirm },
+      cdn: plan.cdn,
       ssh: p.session,
       isRoot: who.stdout.trim() === '0',
       secrets: p.secrets,

@@ -92,7 +92,7 @@ M1 完成标志（维护者，记录到 docs/test-reports/，格式见 docs/test
 5. E：本地 Web 界面（`vps-pilot ui`）
 6. G：节点多入口 + 中转机自己的节点
 7. I：Reality 伪装目标自动挑选（RealiTLScanner）；有域名时“偷自己”
-8. H：Cloudflare CDN 备用入口（XHTTP + TLS）
+8. H：Cloudflare CDN 备用入口（XHTTP + TLS）：P4 已实现（分支 feat/cdn-entry，叠在 feat/hysteria2 之上）——本机生成 P-256 私钥 + 最小 PKCS#10 CSR 申请 Origin CA 证书、DNS 橙云 A 记录、SSL 模式只检查（`cdn.setSslStrict` 才改）、3x-ui VLESS + XHTTP(packet-up) + TLS 入站、回源端口只放行 Cloudflare 网段（`common/cdn-allow`）、cdn-probe、分享链接与 Mihomo（≥ v1.19.22）导出（sing-box 不支持 XHTTP，不导出）。未做：ACME / 通配符、Origin Rules、优选 IP、`cdn cleanup`（DNS 记录需手动删）。真机待验证：XHTTP 经 Cloudflare 的实际连通与客户端兼容、CF 网段放行（ufw + nft）、Origin CA 申请权限（Token 需 SSL and Certificates:Edit）
 9. J：出口一致性（TTL / 时间戳 / 窗口缩放；客户端泄露检查说明）
 10. 安全出站（perfection-checklist 第 3 节）：SSRF 拦截、BT / 25 端口、关闭访问日志、IPv4 单出口、每设备独立凭据、凭据轮换
 11. Hysteria2（第 4 节）：P3 已实现入口（分支 feat/hysteria2）——3x-ui 自带 hysteria 入站、与 Reality 同端口号（UDP）、自签证书 + 指纹钉扎、masquerade；未做端口跳跃 / salamander / Brutal / ACME。真机待验证：3x-ui 是否接受同端口号的 TCP + UDP 入站、客户端 pinSHA256 连通、经中转 UDP 转发

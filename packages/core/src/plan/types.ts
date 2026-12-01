@@ -66,6 +66,8 @@ export const CdnSchema = z
       .string()
       .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
       .optional(),
+    /** true = 允许工具把该域名的 Cloudflare SSL/TLS 模式改成 Full (strict)（整个域名的设置）；默认只检查并提示 */
+    setSslStrict: z.boolean().optional(),
   })
   .strict();
 export type CdnConfig = z.infer<typeof CdnSchema>;

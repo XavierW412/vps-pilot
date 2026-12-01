@@ -133,8 +133,16 @@ export function mihomoConfig(
   nodes: RealityNode[],
   /** 其他协议的 proxies 条目（例如 Hysteria2），排在 Reality 节点之后 */
   extraProxies: Array<Record<string, unknown> & { name: string }> = [],
+  opts: {
+    /** 备用 / 慢速节点（例如 CDN）：放进手动选择组，但不参与自动测速组 AUTO */
+    backupProxies?: Array<Record<string, unknown> & { name: string }>;
+    /** 写在文件开头的注释行（例如版本要求） */
+    notes?: string[];
+  } = {},
 ): string {
-  const names = [...nodes.map((n) => n.name), ...extraProxies.map((x) => x.name)];
+  const backup = opts.backupProxies ?? [];
+  const autoNames = [...nodes.map((n) => n.name), ...extraProxies.map((x) => x.name)];
+  const names = [...autoNames, ...backup.map((x) => x.name)];
   const config = {
     'mixed-port': 7890,
     'allow-lan': false,
@@ -152,13 +160,13 @@ export function mihomoConfig(
       nameserver: ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
       'proxy-server-nameserver': ['https://dns.alidns.com/dns-query'],
     },
-    proxies: [...nodes.map(mihomoProxy), ...extraProxies],
+    proxies: [...nodes.map(mihomoProxy), ...extraProxies, ...backup],
     'proxy-groups': [
       { name: 'PROXY', type: 'select', proxies: [...names, 'DIRECT'] },
       {
         name: 'AUTO',
         type: 'url-test',
-        proxies: names,
+        proxies: autoNames,
         url: 'https://www.gstatic.com/generate_204',
         interval: 300,
       },
@@ -171,7 +179,8 @@ export function mihomoConfig(
       'MATCH,PROXY',
     ],
   };
-  return `# 由 vps-pilot 生成。适用于 Mihomo 内核（Clash Verge Rev、FlClash、Clash Meta for Android 等）\n${stringify(config)}`;
+  const notes = (opts.notes ?? []).map((l) => `# ${l}\n`).join('');
+  return `# 由 vps-pilot 生成。适用于 Mihomo 内核（Clash Verge Rev、FlClash、Clash Meta for Android 等）\n${notes}${stringify(config)}`;
 }
 
 /** sing-box 出站片段（只给 outbound，完整配置格式随 sing-box 版本变化较大）。 */

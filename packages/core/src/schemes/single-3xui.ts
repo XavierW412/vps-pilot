@@ -5,6 +5,14 @@ import { checkServerIdentity, connect as tlsConnect } from 'node:tls';
 import { failed, outcome, type RunContext, secretsOfRole } from '../engine/context.js';
 import { registerLocalAction, registerSchemeHooks } from '../engine/runner.js';
 import {
+  buildXuiCdnInbound,
+  type CdnNode,
+  cdnNodeName,
+  MIHOMO_XHTTP_MIN_VERSION,
+  mihomoCdnProxy,
+  vlessXhttpShareLink,
+} from '../export/cdn.js';
+import {
   buildXuiHysteria2Inbound,
   type Hysteria2Node,
   hysteria2ShareLink,
@@ -104,6 +112,21 @@ function hasHysteria2(ctx: RunContext): boolean {
 
 registerSchemeHooks(SCHEME_ID, {
   extraSecrets(ctx, withParams, step): Record<string, string> {
+    // CDN 入站：VLESS + XHTTP + TLS（独立 UUID 和随机路径）；端口 / 域名来自 with（relay-landing 复用时同样传入）
+    if (step.key === `${SCHEME_ID}/add-cdn-inbound`) {
+      const cdnPort = Number(withParams.cdnPort);
+      const hostname = withParams.cdnHostname;
+      if (!Number.isInteger(cdnPort) || cdnPort <= 0 || !hostname) return {};
+      const inbound = buildXuiCdnInbound({
+        port: cdnPort,
+        remark: `${ctx.state.inputs.remark || 'vps-pilot-reality'}-cdn`,
+        uuid: secret(ctx, 'cdnClientUuid'),
+        email: `vps-pilot-cdn-${cdnPort}`,
+        hostname,
+        path: `/${secret(ctx, 'cdnPath')}`,
+      });
+      return { cdnInboundJsonB64: Buffer.from(JSON.stringify(inbound)).toString('base64') };
+    }
     // 入站端口来自步骤的 with.inboundPort；方案没有任何端口信息的步骤（例如 install-3xui）不需要入站 JSON
     const port = inboundPortOf(ctx, withParams);
     if (port === undefined) return {};
@@ -281,6 +304,24 @@ export function exportHysteria2Nodes(
   return out;
 }
 
+/**
+ * CDN 备用入口节点（ cdnEnabled 为真时）：域名取自出口角色的事实 cdn_hostname，端口是方案输入 cdnPort，
+ * UUID / 路径取自出口角色的密钥；缺任何一项返回 undefined。名字加 -cdn 后缀。
+ */
+export function cdnNodeFor(
+  ctx: RunContext,
+  withParams: Record<string, string>,
+  baseName: string,
+): CdnNode | undefined {
+  if (!isTruthy(withParams.cdnEnabled ?? 'false')) return undefined;
+  const exitRole = withParams.exitRole ?? ctx.role;
+  const hostname = ctx.state.facts[exitRole]?.cdn_hostname;
+  const port = Number(ctx.state.inputs.cdnPort);
+  const sec = secretsOfRole(ctx, exitRole);
+  if (!hostname || !Number.isInteger(port) || !sec.cdnClientUuid || !sec.cdnPath) return undefined;
+  return { name: baseName, hostname, port, uuid: sec.cdnClientUuid, path: `/${sec.cdnPath}` };
+}
+
 registerLocalAction('export-reality', async (ctx, _step, withParams) => {
   const nodes = exportNodes(ctx, withParams);
   const primary = nodes[0] as RealityNode;
@@ -288,17 +329,31 @@ registerLocalAction('export-reality', async (ctx, _step, withParams) => {
     return failed('E_EXPORT', '缺少节点参数');
   }
   const hy2 = exportHysteria2Nodes(ctx, withParams);
+  const cdnWanted = isTruthy(withParams.cdnEnabled ?? 'false');
+  const cdnNode = cdnNodeFor(ctx, withParams, primary.name);
   mkdirSync(ctx.outputsDir, { recursive: true });
   // 有 Hysteria2 节点时一定走多节点文件格式
-  const multi = nodes.length > 1 || hy2.nodes.length > 0;
+  const multi = nodes.length > 1 || hy2.nodes.length > 0 || cdnNode !== undefined;
   const files: Record<string, string> = {
     // share-link.txt 始终是主节点（CLI 用它显示链接和二维码）
     'share-link.txt': `${vlessShareLink(primary)}\n`,
-    'mihomo.yaml': mihomoConfig(nodes, hy2.nodes.map(mihomoHysteria2Proxy)),
+    'mihomo.yaml': mihomoConfig(nodes, hy2.nodes.map(mihomoHysteria2Proxy), {
+      backupProxies: cdnNode ? [mihomoCdnProxy(cdnNode)] : [],
+      notes: cdnNode
+        ? [
+            `CDN 备用节点（${cdnNodeName(cdnNode)}）使用 XHTTP，需要 Mihomo ${MIHOMO_XHTTP_MIN_VERSION} 或更新；它不参与自动测速组`,
+          ]
+        : [],
+    }),
     'sing-box-outbound.json': `${JSON.stringify(singBoxOutbound(primary), null, 2)}\n`,
   };
   if (multi) {
-    const links = [...nodes.map(vlessShareLink), ...hy2.nodes.map(hysteria2ShareLink)];
+    const links = [
+      ...nodes.map(vlessShareLink),
+      ...hy2.nodes.map(hysteria2ShareLink),
+      // CDN 入口：分享链接 + Mihomo；sing-box 不支持 XHTTP，不导出（见 export/cdn.ts）
+      ...(cdnNode ? [vlessXhttpShareLink(cdnNode)] : []),
+    ];
     const outbounds = [...nodes.map(singBoxOutbound), ...hy2.nodes.map(singBoxHysteria2Outbound)];
     files['share-links.txt'] = `${links.join('\n')}\n`;
     files['sing-box-outbounds.json'] = `${JSON.stringify(outbounds, null, 2)}\n`;
@@ -315,5 +370,12 @@ registerLocalAction('export-reality', async (ctx, _step, withParams) => {
   const warnings = hy2.missing.map(
     (role) => `没有找到角色 ${role} 的 Hysteria2 证书事实或密码，未导出该出口的 Hysteria2 节点`,
   );
+  if (cdnWanted && !cdnNode)
+    warnings.push('没有找到 CDN 入口的域名事实或密钥，未导出 CDN 备用节点');
+  if (cdnNode) {
+    warnings.push(
+      `${cdnNodeName(cdnNode)}：备用 / 慢速入口，导出到分享链接和 Mihomo（需要 ${MIHOMO_XHTTP_MIN_VERSION} 或更新）；sing-box 不支持 XHTTP，不导出`,
+    );
+  }
   return outcome('ok', { facts: { exported_at: new Date().toISOString() }, warnings });
 });

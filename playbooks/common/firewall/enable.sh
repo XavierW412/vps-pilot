@@ -27,6 +27,31 @@ fw__udp_ports() {
   fi
 }
 
+# CDN 回源端口 × Cloudflare 网段（WITH_CDN_PORTS / WITH_CDN_CIDRS，都可为空），每行“端口 网段”。
+# common/cdn-allow 可能在本模块开启 ufw 之前执行（当时 ufw 没开，没加规则），这里补上；记录格式与 cdn-allow 相同，reset 据此撤销。
+fw__cdn_rules() {
+  local p c
+  local -a ports cidrs
+  IFS=',' read -ra ports <<<"${WITH_CDN_PORTS:-}"
+  IFS=',' read -ra cidrs <<<"${WITH_CDN_CIDRS:-}"
+  for p in ${ports[@]+"${ports[@]}"}; do
+    p="${p//[[:space:]]/}"
+    for c in ${cidrs[@]+"${cidrs[@]}"}; do
+      c="${c//[[:space:]]/}"
+      if [[ -n "$p" && -n "$c" ]]; then
+        printf '%s %s\n' "$p" "$c"
+      fi
+    done
+  done
+}
+
+fw__cdn_all_allowed() {
+  local p c
+  while read -r p c; do
+    fw_allows_from_tcp "$c" "$p" || return 1
+  done < <(fw__cdn_rules)
+}
+
 fw__all_allowed() {
   local p
   while read -r p; do
@@ -35,6 +60,7 @@ fw__all_allowed() {
   while read -r p; do
     fw_allows_udp_anywhere "$p" || return 1
   done < <(fw__udp_ports)
+  fw__cdn_all_allowed
 }
 
 step_check() {
@@ -56,6 +82,14 @@ step_apply() {
     fi
     fw_allow_udp "$p"
   done < <(fw__udp_ports)
+  local c
+  while read -r p c; do
+    if ! fw_allows_from_tcp "$c" "$p"; then
+      mkdir -p "$VP_STATE_DIR"
+      printf '%s %s\n' "$p" "$c" >>"${VP_STATE_DIR}/fw-cdn-rules"
+      fw_allow_from_tcp "$c" "$p"
+    fi
+  done < <(fw__cdn_rules)
 
   if ! fw_is_active; then
     # shellcheck disable=SC2046
@@ -76,5 +110,9 @@ step_verify() {
   while read -r p; do
     fw_allows_udp_anywhere "$p" || vp_fail E_FW_RULE_MISSING "端口 ${p}/udp 未放行"
   done < <(fw__udp_ports)
+  local c
+  while read -r p c; do
+    fw_allows_from_tcp "$c" "$p" || vp_fail E_FW_RULE_MISSING "端口 ${p}/tcp 没有对 Cloudflare 网段 ${c} 放行"
+  done < <(fw__cdn_rules)
   vp_fact firewall ufw
 }

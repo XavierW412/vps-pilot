@@ -5,6 +5,7 @@
 - 一个 **VLESS + Reality + Vision** 节点（不需要域名和证书）；
 - 一个 **Hysteria2** 节点（UDP，端口号与 Reality 相同，自签证书 + 指纹钉扎，见下文“Hysteria2 入口”）；
 - **3x-ui 面板**，只监听 VPS 的 127.0.0.1，只能通过 `vps-pilot tunnel <主机>` 建 SSH 隧道访问；
+- 可选：**Cloudflare CDN 备用入口**（VLESS + XHTTP + TLS，`features.cdn`，见下文“CDN 备用入口”）；
 - 客户端配置：分享链接 + 二维码、Mihomo（Clash Meta）完整配置、sing-box 出站片段。
 
 ## 你需要填写的
@@ -66,10 +67,14 @@ SSH 与防火墙相关的选项由部署计划的 `security` 提供（模板 `${
 | 29    | reality-target          | VPS        | 检测伪装目标                                                                                                                |
 | 30    | add-inbound             | VPS        | 创建入站                                                                                                                    |
 | 31    | add-hysteria2           | VPS        | 创建 Hysteria2 入站（UDP，自签证书）                                                                                        |
-| 32    | xray-hardening          | VPS        | 加固 xray 出站（屏蔽 BT / 邮件端口、仅 IPv4）                                                                               |
-| 33–35 | common/firewall         | VPS + 本机 | `security.firewall` 为真时（[说明](../../common/firewall/README.md)）                                                       |
-| 36    | client-probe            | 本机       | 从你的电脑验证节点                                                                                                          |
-| 37    | export                  | 本机       | 生成客户端配置                                                                                                              |
+| 32    | cdn-prepare             | 本机       | `features.cdn` 为真时：Cloudflare DNS 记录 + Origin CA 证书（见“CDN 备用入口”）                                             |
+| 33    | add-cdn-inbound         | VPS        | `features.cdn` 为真时：写证书、创建 VLESS + XHTTP + TLS 入站                                                                |
+| 34    | xray-hardening          | VPS        | 加固 xray 出站（屏蔽 BT / 邮件端口、仅 IPv4）                                                                               |
+| 35–37 | common/firewall         | VPS + 本机 | `security.firewall` 为真时（[说明](../../common/firewall/README.md)）                                                       |
+| 38    | common/cdn-allow        | VPS        | `features.cdn` 为真时：回源端口只放行 Cloudflare 网段（[说明](../../common/cdn-allow/README.md)）                           |
+| 39    | client-probe            | 本机       | 从你的电脑验证节点                                                                                                          |
+| 40    | cdn-probe               | 本机       | `features.cdn` 为真时：经 Cloudflare 验证回源                                                                               |
+| 41    | export                  | 本机       | 生成客户端配置                                                                                                              |
 
 序号按全部模块都启用时计算；未启用的模块整段跳过。
 
@@ -161,6 +166,43 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 - **client-probe 不探测 UDP**（Node 没有 QUIC 客户端），日志里会写明；以服务端确认监听为准。真正的连通性请用客户端测试。
 - **reset**：删除证书目录与记录的 UDP 放行规则；入站随 3x-ui 卸载消失。
 
+### CDN 备用入口（cdn-prepare / add-cdn-inbound / cdn-allow / cdn-probe）
+
+IP 被墙时的最后一条退路：客户端 → Cloudflare → 出口机，出口 IP 不变（网站仍看到出口机的 IP）。只在计划里开启 `features.cdn` 时执行。
+
+- **需要什么**：托管在 Cloudflare 的域名（`cdn.domain`）+ 最小权限 API Token（Zone:Read、DNS:Edit、SSL and Certificates:Edit、Zone Settings:Read；
+  要让工具改 SSL 模式（`cdn.setSslStrict: true`）时 Zone Settings 需要 Edit）。Token 由 CLI 在本机输入、存本机密钥库，不进日志、不给模型。
+- **做了什么**：
+  1. `cdn-prepare`（本机）：取 zone；域名的 SSL/TLS 模式必须是 **Full (strict)**——不是的话**不擅自修改**（这是整个域名的设置），
+     步骤失败并提示“到 Cloudflare 设为 Full (strict)，或在计划里设置 `cdn.setSslStrict: true` 让工具修改”；
+     创建 / 更新 `<子域名>.<域名>` 的 A 记录（指向出口机 IPv4，**橙云代理开启**）；在本机生成 ECDSA P-256 私钥 + CSR，
+     向 Cloudflare 申请 **Origin CA 证书**（15 年，私钥不离开本机，只发 CSR），证书与私钥存本机密钥库（按出口机隔离）。
+     子域名：`cdn.subdomain` 有就用，否则随机生成普通名字（`static-3f2a`、`img-…`、`cdn-…` 等，避免 vpn / proxy / node），记入密钥库和事实 `cdn_hostname`，续跑不变。
+     已有证书主机名一致、与私钥成对、至少还有 30 天有效期时复用，不重复申请。Cloudflare 不会提醒 Origin CA 到期，到期时间记在事实 `cdn_cert_expires`。
+  2. `add-cdn-inbound`（出口机）：证书写到 `/etc/x-ui/cf-origin/<域名>.{crt,key}`（目录 0700、私钥 0600），通过 3x-ui API 创建 tag `vps-pilot-cdn-<端口>` 的入站：
+     VLESS，network `xhttp`（`mode: packet-up`），TLS（alpn h2 / http/1.1，证书用文件），独立 UUID（密钥 `cdnClientUuid`）和随机路径（密钥 `cdnPath`，16 位）。
+     续跑按 tag 识别：关键字段一致、证书没变、xray 在监听就保留，否则删掉重建。端口冲突只算占用 TCP 的其他入站（与 add-inbound 相同）。放在 xray-hardening 之前，让嗅探 / 屏蔽规则覆盖新入站。
+  3. `common/cdn-allow`（出口机）：回源端口只对 Cloudflare 的 IPv4 网段开放（固定在 `versions.lock.yaml` 的 `components.cloudflare`，来源 https://www.cloudflare.com/ips-v4）。
+     独立 nftables 表 `inet vps_pilot_cdn`（其他来源包括 IPv6 直接丢弃），ufw 已开启时再逐段加放行规则。
+     放在 `add-cdn-inbound` **之前**，入站一开始监听就已经只接受 Cloudflare；如果 ufw 是后面的 `common/firewall` 才开启的，
+     firewall 会按 cdn-allow 输出的事实（`cdn_allow_ports` / `cdn_allow_cidrs`）补上逐段放行规则。
+     端口或域名变了（重跑时）：旧的 `vps-pilot-cdn-<旧端口>` 入站、旧端口的 ufw 规则（按记录）和旧证书文件会被清理。
+  4. `cdn-probe`（本机）：访问 `https://<域名>:<端口>/<路径>`，只要不是 52x 就说明回源成功；521 源站拒绝 / 522 超时 / 523 DNS 记录不对 / 525、526 SSL 握手或证书问题（检查 Full (strict) 与证书）分别给出原因。
+- **为什么 packet-up**：`stream-up` 需要 Cloudflare 开启 gRPC 且只能用 443；`packet-up` 在 Cloudflare 的任意 HTTPS 回源端口（443 / 2053 / 2083 / 2087 / 2096 / 8443）都能工作，保留默认的保活（Cloudflare 约 100 秒断开空闲连接）。
+- **速度**：经过 Cloudflare 的免费线路，通常比直连慢、延迟高，只作为备用入口（节点名后缀 `-cdn`，备注“备用 / 慢速”）。
+- **客户端**：导出分享链接（`share-links.txt`，带 `alpn=h2,http/1.1`）和 Mihomo 节点（`mihomo.yaml`，`network: xhttp` + `xhttp-opts`，**需要 Mihomo ≥ v1.19.22**，
+  文件开头有注释；节点在手动选择组里，不参与自动测速组）。sing-box（v1.14.7 / v1.15 alpha）不支持 XHTTP，**不导出**；NekoBox 基于 sing-box，同样不支持。
+  分享链接可用于 v2rayN、v2rayNG、Clash Verge Rev（Shadowrocket 内核支持，链接导入待实机确认）。（查证 2026-12-01：Mihomo adapter/outbound/vless.go、transport/xhttp/config.go。）
+- **DNS 记录安全**：不覆盖别人的记录——同名的 CNAME / AAAA，或内容不是出口 IP 且不是本工具创建的 A 记录，都会以 `E_CF_DNS_CONFLICT` 停下（换子域名或先删除该记录）。
+  子域名在确定后立刻记进密钥库，证书申请等后面的步骤失败后重跑，子域名不变、DNS 记录不会重复创建。
+- **私钥**：Origin CA 私钥（密钥 `cdnKey`）只脱敏、不可被 agent 还原（占位符 `{{secret:cdnKey}}` 无法还原）；PEM 的每一行单独脱敏。
+- **事实**：`cdn_hostname`、`cdn_cert_expires`、`cdn_inbound_tag`、`cdn_cert_not_after`、`cdn_probe`
+- **错误码**：`E_CF_TOKEN_MISSING` / `E_CF_TOKEN_INVALID` / `E_CF_PERMISSION` / `E_CF_ZONE_NOT_FOUND` / `E_CF_SSL_NOT_STRICT`（以上都需要用户处理，不交给 agent）、
+  `E_CF_RATE_LIMIT`、`E_CF_API`、`E_CDN_NO_IP`、`E_CDN_CERT_MISSING`、`E_CDN_CERT_PERM`、`E_CDN_PROBE_ORIGIN`、`E_CDN_PROBE_NET`
+- **reset**：删除证书目录、CDN 放行规则（nft 表、服务、ufw 规则）。3x-ui 是原来就有的（保留）时，先通过面板 API 删除 `vps-pilot-*` 入站（Reality、hy2、cdn）再删证书目录；
+  面板不可用时保留证书目录并警告（面板恢复后重跑 reset）。**DNS 记录不会自动删除**（reset 会在输出里提示域名）：
+  到 Cloudflare 控制台 → 该域名 → DNS → 删除 `<子域名>` 这条 A 记录（本期没有 `cdn cleanup` 命令）；Origin CA 证书也可在 SSL/TLS → Origin Server 里吊销。
+
 ### xray-hardening：安全出站
 
 出口机的流量会被滥用（BT 下载、发垃圾邮件、扫描内网），这些会给 VPS 带来滥用投诉甚至封机。本步骤通过面板 API 修改 xray 配置模板（不直接改数据库）：
@@ -209,13 +251,13 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 
 写入 `<数据目录>/deployments/<主机>/single-3xui/outputs/`：
 
-| 文件                      | 用途                                                                                           |
-| ------------------------- | ---------------------------------------------------------------------------------------------- |
-| `share-link.txt`          | `vless://…` 分享链接（Reality 主节点），v2rayN / v2rayNG / Shadowrocket / NekoBox 等可直接导入 |
-| `share-links.txt`         | 每行一个节点：Reality 节点在前，`hysteria2://…`（名字带 `-hy2`，带 `pinSHA256`）在后           |
-| `mihomo.yaml`             | 完整的 Mihomo 配置：Reality + Hysteria2 节点 + 手动选择 / 自动测速分组 + 国内直连规则          |
-| `sing-box-outbounds.json` | sing-box 出站片段数组（含 Hysteria2，内嵌服务端证书），放进你自己的配置里                      |
-| `sing-box-outbound.json`  | 只含 Reality 主节点的 sing-box 出站片段                                                        |
+| 文件                      | 用途                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------- |
+| `share-link.txt`          | `vless://…` 分享链接（Reality 主节点），v2rayN / v2rayNG / Shadowrocket 等可直接导入  |
+| `share-links.txt`         | 每行一个节点：Reality 节点在前，`hysteria2://…`（名字带 `-hy2`，带 `pinSHA256`）在后  |
+| `mihomo.yaml`             | 完整的 Mihomo 配置：Reality + Hysteria2 节点 + 手动选择 / 自动测速分组 + 国内直连规则 |
+| `sing-box-outbounds.json` | sing-box 出站片段数组（含 Hysteria2，内嵌服务端证书），放进你自己的配置里             |
+| `sing-box-outbound.json`  | 只含 Reality 主节点的 sing-box 出站片段                                               |
 
 找不到出口的 Hysteria2 事实（例如旧部署没有跑过 add-hysteria2）时只导出 Reality 节点并给出警告。
 
@@ -236,6 +278,8 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | `/usr/local/x-ui/`、`/etc/x-ui/`                                                                | 3x-ui 程序和数据库                                                              |
 | `/etc/x-ui/vps-pilot-hy2/`                                                                      | Hysteria2 自签证书和私钥（reset 会删除）                                        |
+| `/etc/x-ui/cf-origin/`                                                                          | CDN 备用入口的 Origin CA 证书和私钥（开启 cdn 时；reset 会删除）                |
+| `/etc/vps-pilot/cdn-allow.nft`、`vps-pilot-cdn-allow.service`                                   | CDN 回源端口只放行 Cloudflare 网段（开启 cdn 时；reset 会删除）                 |
 | `/var/backups/vps-pilot/baseline/`                                                              | 基线记录（reset 用，不会被 reset 删除）                                         |
 | `/var/lib/vps-pilot/`                                                                           | 标记文件（apt 刷新时间、安装标记）                                              |
 | `/etc/sysctl.d/90-vps-pilot-net.conf`、`90-vps-pilot-swap.conf`                                 | BBR、swappiness                                                                 |
