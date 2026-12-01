@@ -11,3 +11,4 @@ steps:
     script: snapshot.sh
     risk: safe
     timeoutSec: 300
+    estimateSec: 4

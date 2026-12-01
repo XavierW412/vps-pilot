@@ -14,43 +14,52 @@ steps:
     script: apt-prepare.sh
     risk: normal
     timeoutSec: 900
+    estimateSec: 60
   - id: upgrade
     title: 升级系统软件包
     script: upgrade.sh
     risk: normal
     timeoutSec: 1800
+    estimateSec: 390
   - id: reboot
     title: 需要时重启并重连
     local: reboot-if-required
     risk: normal
     timeoutSec: 420
+    estimateSec: 90
   - id: base-packages
     title: 安装基础依赖
     script: base-packages.sh
     risk: normal
     timeoutSec: 900
+    estimateSec: 10
   - id: timezone
     title: 设置时区
     script: timezone.sh
     risk: normal
     timeoutSec: 60
+    estimateSec: 2
   - id: time-sync
     title: 开启时间同步
     script: time-sync.sh
     risk: normal
     timeoutSec: 300
+    estimateSec: 6
   - id: swap
     title: 按配置添加 swap
     script: swap.sh
     risk: normal
     timeoutSec: 300
+    estimateSec: 4
   - id: journald
     title: 限制日志大小
     script: journald.sh
     risk: normal
     timeoutSec: 60
+    estimateSec: 2
   - id: auto-upgrades
     title: 开启安全自动更新
     script: auto-upgrades.sh
     risk: normal
     timeoutSec: 600
+    estimateSec: 4

@@ -15,13 +15,16 @@ steps:
     script: disable-password.sh
     risk: dangerous
     timeoutSec: 120
+    estimateSec: 9
   - id: ssh-recheck
     title: 用新的 SSH 连接确认没有失联
     local: ssh-recheck
     risk: safe
     timeoutSec: 60
+    estimateSec: 4
   - id: confirm
     title: 取消回滚任务
     script: confirm.sh
     risk: normal
     timeoutSec: 60
+    estimateSec: 2

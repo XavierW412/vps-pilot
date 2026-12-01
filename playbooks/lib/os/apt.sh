@@ -93,3 +93,181 @@ fw_enable() {
 fw_disable_cmd() {
   printf '%s\n' "$(command -v ufw) --force disable"
 }
+
+# fw_allow_cmd <port>：输出“放行该 TCP 端口”的完整命令行（给回滚脚本用）。
+fw_allow_cmd() {
+  printf '%s\n' "$(command -v ufw) allow ${1}/tcp"
+}
+
+# fw_delete_allow_tcp <port>：删除放行该 TCP 端口的规则（规则不存在也算成功）。
+fw_delete_allow_tcp() {
+  ufw --force delete allow "${1}/tcp" >/dev/null 2>&1 || true
+}
+
+# ---------------------------------------------------------------------------
+# sshd 监听端口
+#
+# 三种模式（os_ssh_listen_mode）：
+#   service           ssh.service 自己监听。写 sshd_config.d 的 Port，reload 生效。
+#   socket-generator  Ubuntu 22.10+/24.04：ssh.socket 激活，daemon-reload 时由
+#                     sshd-socket-generator 读取 sshd_config 的 Port 生成 socket 配置。
+#                     写 Port 后 daemon-reload + restart ssh.socket（reload ssh 对监听器无效）。
+#   socket-dropin     没有 generator 却手动启用了 ssh.socket（Debian）：
+#                     Port 指令不会被 socket 读取，要写 ssh.socket.d 的 ListenStream。
+# ---------------------------------------------------------------------------
+
+# 文件名 00- 开头，不和 sshd-harden 的 01-vps-pilot.conf 冲突（多个 Port 会累加）。
+OS_SSH_PORT_CONF=/etc/ssh/sshd_config.d/00-vps-pilot-port.conf
+OS_SSH_SOCKET_DROPIN_DIR=/etc/systemd/system/ssh.socket.d
+OS_SSH_SOCKET_DROPIN="${OS_SSH_SOCKET_DROPIN_DIR}/vps-pilot-port.conf"
+
+# os_ssh_unit：sshd 的 systemd 服务名（Debian 系是 ssh）。
+os_ssh_unit() {
+  if systemctl list-unit-files ssh.service >/dev/null 2>&1; then
+    printf 'ssh'
+  else
+    printf 'sshd'
+  fi
+}
+
+# os_ssh_listen_mode：输出 service | socket-generator | socket-dropin。
+os_ssh_listen_mode() {
+  if systemctl is-active --quiet ssh.socket; then
+    if [[ -e /usr/lib/systemd/system-generators/sshd-socket-generator ]]; then
+      printf 'socket-generator'
+    else
+      printf 'socket-dropin'
+    fi
+  else
+    printf 'service'
+  fi
+}
+
+# os_ssh_reload_config：让正在运行的 sshd 重新读取配置（不改变监听端口；服务没运行就什么都不做）。
+os_ssh_reload_config() {
+  local unit
+  unit="$(os_ssh_unit)"
+  if systemctl is-active --quiet "$unit"; then
+    systemctl reload "$unit"
+  fi
+}
+
+# os_ssh_listen_address_custom：sshd 是否配置了自定义 ListenAddress（不是 0.0.0.0 / ::）。
+# 自定义时 ListenAddress 会套用到所有 Port，本工具不处理这种情况。
+os_ssh_listen_address_custom() {
+  local t key addr
+  t="$(sshd -T 2>/dev/null || true)"
+  while read -r key addr _; do
+    if [[ "$key" != listenaddress ]]; then
+      continue
+    fi
+    addr="${addr%:*}"
+    case "$addr" in
+      0.0.0.0 | '[::]' | '::') ;;
+      *) return 0 ;;
+    esac
+  done <<<"$t"
+  return 1
+}
+
+# os_ssh_configured_ports：本工具写入的监听端口（每行一个，没有写过则无输出）。
+os_ssh_configured_ports() {
+  if [[ -f "$OS_SSH_PORT_CONF" ]]; then
+    awk '$1 == "Port" {print $2}' "$OS_SSH_PORT_CONF"
+  fi
+  if [[ -f "$OS_SSH_SOCKET_DROPIN" ]]; then
+    awk -F= '$1 == "ListenStream" && $2 != "" {print $2}' "$OS_SSH_SOCKET_DROPIN"
+  fi
+}
+
+# os_ssh_ports_script <模式> <端口...>：输出一段 sh 脚本，把 sshd 监听端口设为给定列表并生效。
+# 同一份脚本既用来应用，也用来当作自动回滚任务（systemd-run 里不能调用本文件的函数）。
+os_ssh_ports_script() {
+  local mode="$1" p
+  shift
+  printf '%s\n' '#!/bin/sh' 'set -e' 'umask 022' 'mkdir -p /run/sshd'
+  case "$mode" in
+    service | socket-generator)
+      printf 'rm -f %s\n' "$OS_SSH_SOCKET_DROPIN"
+      printf 'mkdir -p /etc/ssh/sshd_config.d\n'
+      printf '{\n'
+      printf "  echo '# 由 vps-pilot 生成（common/ssh-port）'\n"
+      for p in "$@"; do
+        printf "  echo 'Port %s'\n" "$p"
+      done
+      printf '} > %s\n' "$OS_SSH_PORT_CONF"
+      printf 'sshd -t\n'
+      if [[ "$mode" == service ]]; then
+        printf 'systemctl reload %s\n' "$(os_ssh_unit)"
+      else
+        printf 'systemctl daemon-reload\nsystemctl restart ssh.socket\n'
+      fi
+      ;;
+    socket-dropin)
+      printf 'rm -f %s\n' "$OS_SSH_PORT_CONF"
+      printf 'mkdir -p %s\n' "$OS_SSH_SOCKET_DROPIN_DIR"
+      printf '{\n'
+      printf "  echo '# 由 vps-pilot 生成（common/ssh-port）'\n"
+      printf "  echo '[Socket]'\n"
+      printf "  echo 'ListenStream='\n"
+      for p in "$@"; do
+        printf "  echo 'ListenStream=%s'\n" "$p"
+      done
+      printf '} > %s\n' "$OS_SSH_SOCKET_DROPIN"
+      printf 'sshd -t\n'
+      printf 'systemctl daemon-reload\nsystemctl restart ssh.socket\n'
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+os__ssh_backup_dir() {
+  printf '%s/ssh-port-backup' "${VP_STATE_DIR}"
+}
+
+# 应用失败时把配置文件恢复成应用之前的样子（原来没有就删除）。
+os__ssh_restore_files() {
+  local dir f name
+  dir="$(os__ssh_backup_dir)"
+  for f in "$OS_SSH_PORT_CONF" "$OS_SSH_SOCKET_DROPIN"; do
+    name="$(basename "$f")"
+    if [[ -f "${dir}/${name}" ]]; then
+      cp -p "${dir}/${name}" "$f"
+    else
+      rm -f "$f"
+    fi
+  done
+}
+
+# os_ssh_apply_ports <端口...>：把 sshd 监听端口设为给定列表并生效。
+# 失败时恢复原配置并返回 1（调用方负责 vp_fail，不要在 $(...) 里调用）。
+os_ssh_apply_ports() {
+  local mode script dir f
+  mode="$(os_ssh_listen_mode)"
+  dir="$(os__ssh_backup_dir)"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  for f in "$OS_SSH_PORT_CONF" "$OS_SSH_SOCKET_DROPIN"; do
+    if [[ -f "$f" ]]; then
+      cp -p "$f" "${dir}/$(basename "$f")"
+    fi
+  done
+  script="${VP_STATE_DIR}/ssh-ports-apply.sh"
+  os_ssh_ports_script "$mode" "$@" >"$script"
+  chmod 700 "$script"
+  if ! /bin/sh "$script" </dev/null; then
+    vp_warn "应用 sshd 端口配置失败，正在恢复原配置"
+    os__ssh_restore_files
+    # 尽力让 sshd 回到原配置（失败也不再追究）
+    if [[ "$mode" == service ]]; then
+      os_ssh_reload_config || true
+    else
+      systemctl daemon-reload || true
+      systemctl restart ssh.socket || true
+    fi
+    return 1
+  fi
+  return 0
+}

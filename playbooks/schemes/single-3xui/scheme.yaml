@@ -1,5 +1,5 @@
 id: single-3xui
-version: 0.2.1
+version: 0.3.0
 title: 单机 3x-ui（VLESS + Reality + Vision）
 description: |
   一台全新的 Ubuntu / Debian VPS：基线备份、系统更新与初始化、优化、fail2ban、安装 3x-ui，创建 VLESS + Reality + Vision 入站，
@@ -33,11 +33,6 @@ inputs:
     title: 时区
     description: auto = 按 VPS 所在位置自动设置；也可以填 UTC、Asia/Tokyo 等
     default: auto
-  enableFirewall:
-    type: boolean
-    title: 开启防火墙（ufw，带自动回滚）
-    description: 测试中发现开启时会断开已建立的 SSH 连接，原因查明前默认关闭
-    default: "false"
   allowUntestedOs:
     type: boolean
     title: 允许未经验证的系统版本
@@ -64,11 +59,25 @@ pipeline:
       timezone: ${inputs.timezone}
   - module: common/optimize
   - module: common/security
+    when: ${security.fail2ban}
+  # 顺序很重要：ssh-key 先把本机切换为密钥登录（输出 ssh_key_verified=1），
+  # sshd-harden 依赖它才能关闭密码登录；改端口放在最后，此时本机已用密钥连接。
+  - module: common/ssh-key
+    when: ${security.sshKeyLogin}
+    with:
+      loginUser: ${host.username}
+  - module: common/sshd-harden
+    when: ${security.disablePassword}
+  - module: common/ssh-port
+    when: ${security.sshPortChanged}
+    with:
+      newPort: ${security.sshPort}
   - step: install-3xui
     title: 安装 3x-ui
     script: steps/install-3xui.sh
     risk: normal
     timeoutSec: 900
+    estimateSec: 20
     with:
       version: ${lock.components.3x-ui.version}
       installScriptUrl: ${lock.components.3x-ui.installScriptUrl}
@@ -78,18 +87,21 @@ pipeline:
     script: steps/panel-lockdown.sh
     risk: normal
     timeoutSec: 120
+    estimateSec: 6
   - step: reality-target
     title: 检测 Reality 伪装目标
     script: steps/reality-target.sh
     risk: safe
     timeoutSec: 60
+    estimateSec: 3
   - step: add-inbound
     title: 创建 VLESS + Reality 入站
     script: steps/add-inbound.sh
     risk: normal
     timeoutSec: 180
+    estimateSec: 10
   - module: common/firewall
-    when: ${inputs.enableFirewall}
+    when: ${security.firewall}
     with:
       openTcpPorts: ${inputs.inboundPort}
   - step: client-probe
@@ -97,8 +109,10 @@ pipeline:
     local: client-probe
     risk: safe
     timeoutSec: 60
+    estimateSec: 3
   - step: export
     title: 导出客户端配置
     local: export-reality
     risk: safe
     timeoutSec: 30
+    estimateSec: 3

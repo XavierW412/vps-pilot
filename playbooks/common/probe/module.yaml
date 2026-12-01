@@ -10,8 +10,10 @@ steps:
     script: system.sh
     risk: safe
     timeoutSec: 120
+    estimateSec: 3
   - id: network
     title: 探测网络
     script: network.sh
     risk: safe
     timeoutSec: 120
+    estimateSec: 3

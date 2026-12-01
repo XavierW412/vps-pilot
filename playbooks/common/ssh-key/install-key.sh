@@ -3,7 +3,10 @@
 # 输入：SECRET_SSH_PUBLIC_KEY（一行 OpenSSH 格式公钥，以 "vps-pilot@<主机>" 结尾）、WITH_LOGIN_USER（默认 root）
 
 key__home() {
-  getent passwd "${WITH_LOGIN_USER:-root}" | cut -d: -f6
+  local entry
+  # 用户不存在时输出空（由 step_apply 报 E_SSH_KEY_USER），不能让管道失败触发 ERR
+  entry="$(getent passwd "${WITH_LOGIN_USER:-root}" || true)"
+  printf '%s' "$entry" | cut -d: -f6
 }
 
 key__file() {
@@ -11,7 +14,12 @@ key__file() {
 }
 
 key__present() {
-  [[ -f "$(key__file)" ]] && grep -Fx "$SECRET_SSH_PUBLIC_KEY" "$(key__file)" >/dev/null
+  local file
+  file="$(key__file)"
+  if [[ -f "$file" ]] && grep -Fx "$SECRET_SSH_PUBLIC_KEY" "$file" >/dev/null; then
+    return 0
+  fi
+  return 1
 }
 
 step_check() {

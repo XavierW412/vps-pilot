@@ -12,7 +12,7 @@ ssh-recheck  在你本机新开一条 SSH 连接
   └─ 连不上 → 停下。5 分钟内 VPS 会自动关闭防火墙，SSH 恢复
 ```
 
-在方案里可以关闭整个模块（single-3xui 的输入 `enableFirewall`）。**目前默认关闭**：在 lisa（Ubuntu 22.04）上开启时，已建立的 SSH 连接被拦断，原因还在排查（见 docs/test-reports/2026-11-30-lisa-ubuntu22.md 问题 3）。
+在方案里可以关闭整个模块（single-3xui 由部署计划的安全选项 `security.firewall` 控制）。**目前默认关闭**：在 lisa（Ubuntu 22.04）上开启时，已建立的 SSH 连接被拦断，原因还在排查（见 docs/test-reports/2026-11-30-lisa-ubuntu22.md 问题 3）。
 
 ## 参数
 
@@ -30,7 +30,7 @@ ssh-recheck  在你本机新开一条 SSH 连接
 - **check**：ufw 已开启，并且 SSH 端口和所有指定端口都已放行。
 - **apply**：
   1. 安装 ufw；
-  2. 放行 SSH 端口（来自 probe 的 `ssh_port`）和 `openTcpPorts`；
+  2. 放行 SSH 端口（事实 `ssh_port`：来自 probe；如果前面执行过 common/ssh-port，则是改后的新端口）和 `openTcpPorts`；
   3. 如果 ufw 还没开启：用 `systemd-run` 安排一个定时任务 `vps-pilot-rollback-firewall`，`rollbackSec` 秒后执行 `ufw --force disable`；
   4. 默认拒绝入站、允许出站，开启 ufw。
 - **verify**：ufw 已开启，每个端口都已放行。

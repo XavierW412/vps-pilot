@@ -8,15 +8,29 @@
 
 ## 你需要填写的
 
-| 输入              | 说明                                                                                     | 默认              |
-| ----------------- | ---------------------------------------------------------------------------------------- | ----------------- |
-| `inboundPort`     | 入站端口。443 通常最自然；被干扰时可以换                                                 | 443               |
-| `realityTarget`   | 伪装目标网站，必须支持 TLS 1.3 + HTTP/2，部署时会从 VPS 上检测                           | www.microsoft.com |
-| `fingerprint`     | 客户端 TLS 指纹                                                                          | chrome            |
-| `remark`          | 节点名称                                                                                 | vps-pilot-reality |
-| `timezone`        | 时区；`auto` = 按 VPS 位置自动设置                                                       | auto              |
-| `enableFirewall`  | 是否开启 ufw 防火墙（带自动回滚）；测试中发现会断开已建立的 SSH 连接，原因查明前默认关闭 | false             |
-| `allowUntestedOs` | 是否允许未验证过的系统版本                                                               | false             |
+| 输入              | 说明                                                           | 默认              |
+| ----------------- | -------------------------------------------------------------- | ----------------- |
+| `inboundPort`     | 入站端口。443 通常最自然；被干扰时可以换                       | 443               |
+| `realityTarget`   | 伪装目标网站，必须支持 TLS 1.3 + HTTP/2，部署时会从 VPS 上检测 | www.microsoft.com |
+| `fingerprint`     | 客户端 TLS 指纹                                                | chrome            |
+| `remark`          | 节点名称                                                       | vps-pilot-reality |
+| `timezone`        | 时区；`auto` = 按 VPS 位置自动设置                             | auto              |
+| `allowUntestedOs` | 是否允许未验证过的系统版本                                     | false             |
+
+## 安全选项（来自部署计划，不是方案输入）
+
+SSH 与防火墙相关的选项由部署计划的 `security` 提供（模板 `${security.*}`），方案按它们决定是否执行对应模块：
+
+| 选项                       | 控制的模块                                                                                  | 默认            |
+| -------------------------- | ------------------------------------------------------------------------------------------- | --------------- |
+| `security.fail2ban`        | `common/security`（fail2ban）                                                               | 由计划决定      |
+| `security.sshKeyLogin`     | `common/ssh-key`（装公钥并切换为密钥登录，登录用户取 `${host.username}`）                   | 由计划决定      |
+| `security.disablePassword` | `common/sshd-harden`（关闭密码登录，依赖密钥登录已验证）                                    | 由计划决定      |
+| `security.sshPortChanged`  | `common/ssh-port`（新端口 `security.sshPort`；需要你去云厂商安全组放行新端口）              | 默认不改（D24） |
+| `security.firewall`        | `common/firewall`（ufw，带自动回滚）；测试中发现会断开已建立的 SSH 连接，原因查明前默认关闭 | 关闭            |
+
+执行顺序：fail2ban → ssh-key → sshd-harden → ssh-port，之后才安装 3x-ui，防火墙（若开启）放行的 SSH 端口是改后的端口。
+原来的输入 `enableFirewall` 已删除（方案 0.3.0），改由 `security.firewall` 控制。
 
 ## 工具自动生成的（保存在本地加密库，不会发给大模型）
 
@@ -33,24 +47,29 @@
 
 ## 完整流程
 
-| #     | 步骤            | 在哪执行   | 做什么                                                                                                                      |
-| ----- | --------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------- |
-| 1–2   | common/probe    | VPS        | 探测系统、网络（[说明](../../common/probe/README.md)）                                                                      |
-| 3     | common/baseline | VPS        | 记录系统原始状态（[说明](../../common/baseline/README.md)）                                                                 |
-| 4–12  | common/init     | VPS + 本机 | 软件源、系统升级、必要时重启、基础工具、时区、时间同步、swap、日志上限、自动安全更新（[说明](../../common/init/README.md)） |
-| 13    | common/optimize | VPS        | BBR（[说明](../../common/optimize/README.md)）                                                                              |
-| 14    | common/security | VPS        | fail2ban（[说明](../../common/security/README.md)）                                                                         |
-| 15    | install-3xui    | VPS        | 安装 3x-ui                                                                                                                  |
-| 16    | panel-lockdown  | VPS        | 面板只监听 127.0.0.1                                                                                                        |
-| 17    | reality-target  | VPS        | 检测伪装目标                                                                                                                |
-| 18    | add-inbound     | VPS        | 创建入站                                                                                                                    |
-| 19–21 | common/firewall | VPS + 本机 | 默认关闭（[说明](../../common/firewall/README.md)）                                                                         |
-| 22    | client-probe    | 本机       | 从你的电脑验证节点                                                                                                          |
-| 23    | export          | 本机       | 生成客户端配置                                                                                                              |
+| #     | 步骤               | 在哪执行   | 做什么                                                                                                                      |
+| ----- | ------------------ | ---------- | --------------------------------------------------------------------------------------------------------------------------- |
+| 1–2   | common/probe       | VPS        | 探测系统、网络（[说明](../../common/probe/README.md)）                                                                      |
+| 3     | common/baseline    | VPS        | 记录系统原始状态（[说明](../../common/baseline/README.md)）                                                                 |
+| 4–12  | common/init        | VPS + 本机 | 软件源、系统升级、必要时重启、基础工具、时区、时间同步、swap、日志上限、自动安全更新（[说明](../../common/init/README.md)） |
+| 13    | common/optimize    | VPS        | BBR（[说明](../../common/optimize/README.md)）                                                                              |
+| 14    | common/security    | VPS        | fail2ban，`security.fail2ban` 为真时（[说明](../../common/security/README.md)）                                             |
+| 15–17 | common/ssh-key     | VPS + 本机 | 生成并安装公钥、切换为密钥登录，`security.sshKeyLogin` 为真时（[说明](../../common/ssh-key/README.md)）                     |
+| 18–20 | common/sshd-harden | VPS + 本机 | 关闭密码登录（带自动回滚），`security.disablePassword` 为真时（[说明](../../common/sshd-harden/README.md)）                 |
+| 21–25 | common/ssh-port    | VPS + 本机 | 修改 SSH 端口（带自动回滚），`security.sshPortChanged` 为真时（[说明](../../common/ssh-port/README.md)）                    |
+| 26    | install-3xui       | VPS        | 安装 3x-ui                                                                                                                  |
+| 27    | panel-lockdown     | VPS        | 面板只监听 127.0.0.1                                                                                                        |
+| 28    | reality-target     | VPS        | 检测伪装目标                                                                                                                |
+| 29    | add-inbound        | VPS        | 创建入站                                                                                                                    |
+| 30–32 | common/firewall    | VPS + 本机 | `security.firewall` 为真时（[说明](../../common/firewall/README.md)）                                                       |
+| 33    | client-probe       | 本机       | 从你的电脑验证节点                                                                                                          |
+| 34    | export             | 本机       | 生成客户端配置                                                                                                              |
+
+序号按全部模块都启用时计算；未启用的模块整段跳过。
 
 ## 方案自己的步骤
 
-### 15. install-3xui：安装 3x-ui
+### install-3xui：安装 3x-ui
 
 版本固定为 `versions.lock.yaml` 里的 **v3.12.0**。
 
@@ -74,14 +93,14 @@
 > 官方脚本在非交互模式下会让面板先监听所有网卡（HTTP，无证书）。端口、路径、账号都是随机的，
 > 下一步会马上改成只监听本地，暴露时间只有几秒。
 
-### 16. panel-lockdown：面板只监听 127.0.0.1
+### panel-lockdown：面板只监听 127.0.0.1
 
 - **check**：`x-ui setting -getListen` 是 127.0.0.1；`x-ui setting -show` 里的端口、路径和本地保存的一致，且不是默认账号；面板正在 127.0.0.1 上监听。
 - **apply**：设置不一致就重新写入账号、密码、端口、路径；设置 `-listenIP 127.0.0.1`；重启 `x-ui`。
 - **verify**：上面几项都满足，并且面板端口**没有**在任何非本地地址上监听。
 - **错误码**：`E_PANEL_LISTEN`、`E_PANEL_SETTINGS`、`E_PANEL_NOT_LISTENING`、`E_PANEL_EXPOSED`
 
-### 17. reality-target：检测伪装目标
+### reality-target：检测伪装目标
 
 Reality 会把未认证的连接转发给伪装目标网站，所以目标必须稳定、支持 TLS 1.3 和 HTTP/2。
 
@@ -92,7 +111,7 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 - **输出的事实**：`reality_target_handshake_sec`、`reality_target_http_code`
 - 失败时 agent 不会自己换目标，只会问你。
 
-### 18. add-inbound：创建入站
+### add-inbound：创建入站
 
 入站 JSON 在你本机生成（包含 Reality 私钥），base64 编码后作为密钥变量传给脚本。
 
@@ -117,7 +136,7 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 嗅探   开启（http / tls / quic / fakedns）
 ```
 
-### 22. client-probe：从你的电脑验证（本地）
+### client-probe：从你的电脑验证（本地）
 
 1. **TCP 连接** `<VPS 地址>:<入站端口>`（8 秒超时）
    - 超时 → `E_CLIENT_TCP_TIMEOUT`：多半是云厂商安全组没放行，或端口被干扰
@@ -128,7 +147,7 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 
 > 如果你的电脑正开着全局代理或 TUN 模式，探测会经过代理，结果可能不准。
 
-### 23. export：生成客户端配置（本地）
+### export：生成客户端配置（本地）
 
 写入 `<数据目录>/deployments/<主机>/single-3xui/outputs/`：
 
@@ -151,17 +170,20 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 
 ## VPS 上会留下什么
 
-| 位置                                                            | 内容                                    |
-| --------------------------------------------------------------- | --------------------------------------- |
-| `/usr/local/x-ui/`、`/etc/x-ui/`                                | 3x-ui 程序和数据库                      |
-| `/var/backups/vps-pilot/baseline/`                              | 基线记录（reset 用，不会被 reset 删除） |
-| `/var/lib/vps-pilot/`                                           | 标记文件（apt 刷新时间、安装标记）      |
-| `/etc/sysctl.d/90-vps-pilot-net.conf`、`90-vps-pilot-swap.conf` | BBR、swappiness                         |
-| `/etc/needrestart/conf.d/90-vps-pilot.conf`                     | 关闭 needrestart 弹窗                   |
-| `/etc/systemd/journald.conf.d/90-vps-pilot.conf`                | 日志上限                                |
-| `/etc/fail2ban/jail.d/90-vps-pilot-sshd.local`                  | fail2ban sshd                           |
-| `/etc/apt/apt.conf.d/20auto-upgrades`                           | 自动安全更新                            |
-| `/swapfile-vps-pilot`                                           | swap（需要时）                          |
-| ufw 规则                                                        | 仅开启防火墙时                          |
+| 位置                                                            | 内容                                                                            |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `/usr/local/x-ui/`、`/etc/x-ui/`                                | 3x-ui 程序和数据库                                                              |
+| `/var/backups/vps-pilot/baseline/`                              | 基线记录（reset 用，不会被 reset 删除）                                         |
+| `/var/lib/vps-pilot/`                                           | 标记文件（apt 刷新时间、安装标记）                                              |
+| `/etc/sysctl.d/90-vps-pilot-net.conf`、`90-vps-pilot-swap.conf` | BBR、swappiness                                                                 |
+| `/etc/needrestart/conf.d/90-vps-pilot.conf`                     | 关闭 needrestart 弹窗                                                           |
+| `/etc/systemd/journald.conf.d/90-vps-pilot.conf`                | 日志上限                                                                        |
+| `/etc/fail2ban/jail.d/90-vps-pilot-sshd.local`                  | fail2ban sshd                                                                   |
+| `/etc/ssh/sshd_config.d/01-vps-pilot.conf`                      | 关闭密码登录（reset 会删除）                                                    |
+| `~/.ssh/authorized_keys`                                        | vps-pilot 公钥一行（reset 保留）                                                |
+| `/etc/ssh/sshd_config.d/00-vps-pilot-port.conf` 等              | 修改过的 SSH 端口（reset 保留，见 [ssh-port](../../common/ssh-port/README.md)） |
+| `/etc/apt/apt.conf.d/20auto-upgrades`                           | 自动安全更新                                                                    |
+| `/swapfile-vps-pilot`                                           | swap（需要时）                                                                  |
+| ufw 规则                                                        | 仅开启防火墙时                                                                  |
 
 撤销这些改动：`vps-pilot reset <主机>`（见 [reset 方案](../reset/README.md)）。

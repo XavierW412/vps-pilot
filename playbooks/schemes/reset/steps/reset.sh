@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # 按 /var/backups/vps-pilot/baseline 撤销本工具做过的改动。可以重复执行。
-# 不触碰 SSH 配置；防火墙只在基线里是关闭状态时才关闭。
+# SSH：只删除 sshd-harden 的加固配置（恢复密码登录）；保留公钥和已修改的端口。
+# 防火墙只在基线里是关闭状态时才关闭。
 
 BASELINE_DIR=/var/backups/vps-pilot/baseline
 
@@ -10,6 +11,10 @@ OUR_FILES=(
   /etc/needrestart/conf.d/90-vps-pilot.conf
   /etc/systemd/journald.conf.d/90-vps-pilot.conf
   /etc/fail2ban/jail.d/90-vps-pilot-sshd.local
+  # sshd-harden 的加固配置：删除后恢复密码登录。
+  # 注意：不删公钥（authorized_keys）和 ssh-port 改过的端口（00-vps-pilot-port.conf、
+  # ssh.socket drop-in、vps-pilot-sshd-port.local），否则 reset 后可能失联。
+  /etc/ssh/sshd_config.d/01-vps-pilot.conf
 )
 
 reset__xui_present() {
@@ -96,7 +101,15 @@ step_apply() {
   reset__xui_present && reset__uninstall_xui
   reset__firewall
   reset__swap
+  local had_harden=0
+  if [[ -e /etc/ssh/sshd_config.d/01-vps-pilot.conf ]]; then
+    had_harden=1
+  fi
   rm -f "${OUR_FILES[@]}"
+  if ((had_harden == 1)); then
+    vp_log "已删除 SSH 加固配置，重载 sshd 以恢复密码登录"
+    os_ssh_reload_config || vp_warn "sshd 重载失败，密码登录可能还没有恢复"
+  fi
   reset__auto_upgrades
   sysctl --system >/dev/null 2>&1 || true
   systemctl restart systemd-journald >/dev/null 2>&1 || true
