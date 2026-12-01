@@ -96,7 +96,7 @@ export async function runWizard(
     applyValue(node, draft, answer.value, ctx);
     i++;
   }
-  return draftToPlan(draft);
+  return draftToPlan(draft, ctx);
 }
 
 /** 便捷入口：按上下文建树并执行。 */

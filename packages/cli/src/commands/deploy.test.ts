@@ -1,5 +1,7 @@
+import { LEGACY_SECURITY, loadScheme } from '@vps-pilot/core';
 import { describe, expect, it } from 'vitest';
 import {
+  allocateDeployPorts,
   failureSummary,
   parseSshPort,
   resolveSecurity,
@@ -179,5 +181,34 @@ describe('resolveSecurity / securityArgs', () => {
       ' --keep-password --ssh-port 22',
     );
     expect(securityArgs(securityFromOptions({ sshKey: false }))).toBe(' --no-ssh-key');
+  });
+});
+
+describe('allocateDeployPorts（deploy 快捷方式）', () => {
+  const scheme = loadScheme('single-3xui');
+  it('新部署：补齐随机端口，避开 SSH 端口；-i 指定的保留', () => {
+    const sec = { ...LEGACY_SECURITY, sshPort: 20000 };
+    const r = allocateDeployPorts(scheme, 'h1', sec, {}, () => 20000);
+    expect(r.inputs.inboundPort).toBe('20001');
+    expect(Object.keys(r.allocated).sort()).toEqual(['cdnPort', 'inboundPort']);
+    const given = allocateDeployPorts(scheme, 'h1', sec, { inboundPort: '443' });
+    expect(given.inputs.inboundPort).toBe('443');
+    expect(Object.keys(given.allocated)).toEqual(['cdnPort']);
+  });
+  it('每台主机的 SSH 端口按 sshPorts 取', () => {
+    const sec = { ...LEGACY_SECURITY, sshPort: 22, sshPorts: { h1: 20000 } };
+    expect(allocateDeployPorts(scheme, 'h1', sec, {}, () => 20000).inputs.inboundPort).toBe(
+      '20001',
+    );
+  });
+});
+
+describe('sshLoginNotice：多主机端口', () => {
+  it('按主机取 sshPorts', () => {
+    const n = sshLoginNotice(
+      { sshKeyLogin: true, disablePassword: true, sshPort: 22, sshPorts: { h2: 3333 } },
+      { id: 'h2', auth: 'vault-key', sshPort: 3333 },
+    );
+    expect(n).toContain('3333');
   });
 });

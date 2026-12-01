@@ -9,9 +9,9 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
-import { type Plan, PlanSchema } from './types.js';
+import { migratePlan, type Plan, PlanSchema } from './types.js';
 
-/** 部署计划文件：<dataDir>/plans/<name>.yaml（权限 0600，原子写入）。 */
+/** 部署计划文件：<dataDir>/plans/<name>.yaml（权限 0600，原子写入）。读到 schemaVersion 1 时自动迁移为 2，保存时写 2。 */
 export class PlanStore {
   private readonly dir: string;
 
@@ -40,7 +40,7 @@ export class PlanStore {
     for (const f of readdirSync(this.dir)) {
       if (!f.endsWith('.yaml')) continue;
       try {
-        const plan = PlanSchema.parse(parse(readFileSync(join(this.dir, f), 'utf8')));
+        const plan = PlanSchema.parse(migratePlan(parse(readFileSync(join(this.dir, f), 'utf8'))));
         if (plan.name === f.slice(0, -'.yaml'.length)) plans.push(plan);
       } catch {
         // 损坏的计划文件不影响其他计划
@@ -52,7 +52,7 @@ export class PlanStore {
   load(name: string): Plan | null {
     const file = this.path(name);
     if (!existsSync(file)) return null;
-    const plan = PlanSchema.parse(parse(readFileSync(file, 'utf8')));
+    const plan = PlanSchema.parse(migratePlan(parse(readFileSync(file, 'utf8'))));
     if (plan.name !== name) {
       throw new Error(`计划文件 ${name}.yaml 里的 name（${plan.name}）与文件名不一致`);
     }

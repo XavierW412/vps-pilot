@@ -18,6 +18,8 @@ const base: Overview = {
       ],
     },
   ],
+  entries: [],
+  openPorts: [],
   userActions: ['在云厂商安全组放行 TCP 2222'],
   conflicts: [
     {
@@ -54,6 +56,57 @@ describe('renderOverview', () => {
   it('无阻塞时不出现“不能执行”', () => {
     const t = renderOverview({ ...base, conflicts: [], preflightFailures: [], blocking: false });
     expect(t).not.toContain('不能执行');
+  });
+  it('入口区块与按机器列出的放行端口（CDN 回源端口标注只对 Cloudflare 开放）', () => {
+    const t = renderOverview({
+      ...base,
+      conflicts: [],
+      preflightFailures: [],
+      blocking: false,
+      entries: [
+        {
+          id: 'a',
+          label: 'Reality（直连）',
+          protocol: 'reality',
+          transport: 'tcp',
+          exitRole: 'main',
+          connectRole: 'main',
+          connectHostId: 'h1',
+          connectAddress: '1.2.3.4',
+          port: '23456',
+        },
+        {
+          id: 'b',
+          label: 'CDN XHTTP（备用入口）',
+          protocol: 'cdn-xhttp',
+          transport: 'tcp',
+          exitRole: 'main',
+          connectRole: 'cdn',
+          connectAddress: 'example.com',
+          port: '443',
+          originPort: '2053',
+        },
+      ],
+      openPorts: [
+        {
+          role: 'main',
+          hostId: 'h1',
+          address: '1.2.3.4',
+          tcp: [12345, 23456, 2053],
+          udp: [23456],
+          cloudflareOnly: [2053],
+        },
+      ],
+    });
+    expect(t).toContain('入口');
+    expect(t).toContain('Reality（直连）');
+    expect(t).toContain('1.2.3.4:23456');
+    expect(t).toContain('example.com:443');
+    expect(t).toContain('回源到 :2053');
+    expect(t).toContain('需要在云厂商安全组放行的端口');
+    expect(t).toContain('TCP 12345, 23456, 2053');
+    expect(t).toContain('2053 只需对 Cloudflare 开放');
+    expect(t).toContain('UDP 23456');
   });
   it('formatDuration', () => {
     expect(formatDuration(45)).toBe('45 秒');

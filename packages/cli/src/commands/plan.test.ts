@@ -1,6 +1,11 @@
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadScheme, PlanSchema, PlanStore } from '@vps-pilot/core';
 import { describe, expect, it } from 'vitest';
 import {
   assertPlanNameFree,
+  completePlanPorts,
   isBlocked,
   needsPreflight,
   planStatusLabel,
@@ -50,5 +55,49 @@ describe('planStatusLabel', () => {
     expect(planStatusLabel({ ...base, completedAt: '2026-01-02T03:04:05Z' })).toContain(
       '已完成（2026-01-02 03:04）',
     );
+  });
+});
+
+describe('completePlanPorts（plan run 自动补端口并写回）', () => {
+  const scheme = loadScheme('single-3xui');
+  const mk = (inputs: Record<string, string> = {}) =>
+    PlanSchema.parse({
+      schemaVersion: 2,
+      name: 'my-plan',
+      topology: 'single',
+      scheme: 'single-3xui',
+      hosts: { main: 'h1' },
+      systemState: { h1: 'fresh' },
+      security: { sshPort: 12345 },
+      inputs,
+    });
+
+  it('缺端口：补齐、写回计划文件、打印一行提示；再次读取已有端口', () => {
+    const store = new PlanStore(mkdtempSync(join(tmpdir(), 'vp-cli-plan-')));
+    const logs: string[] = [];
+    const done = completePlanPorts(store, mk(), scheme, (m) => logs.push(m));
+    expect(done.inputs.inboundPort).toMatch(/^2\d{4}$/);
+    expect(done.inputs.cdnPort).toBeDefined();
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain('inboundPort=');
+    const saved = store.require('my-plan');
+    expect(saved.inputs).toEqual(done.inputs);
+    expect(readFileSync(store.path('my-plan'), 'utf8')).toContain('inboundPort');
+  });
+
+  it('用户已填的端口保留；没有缺失时不写文件、不提示', () => {
+    const store = new PlanStore(mkdtempSync(join(tmpdir(), 'vp-cli-plan-')));
+    const logs: string[] = [];
+    const partial = completePlanPorts(store, mk({ inboundPort: '443' }), scheme, (m) =>
+      logs.push(m),
+    );
+    expect(partial.inputs.inboundPort).toBe('443');
+    expect(logs[0]).not.toContain('inboundPort=');
+    const full = mk({ inboundPort: '443', cdnPort: '2053' });
+    const store2 = new PlanStore(mkdtempSync(join(tmpdir(), 'vp-cli-plan-')));
+    const logs2: string[] = [];
+    expect(completePlanPorts(store2, full, scheme, (m) => logs2.push(m))).toBe(full);
+    expect(logs2).toEqual([]);
+    expect(store2.names()).toEqual([]);
   });
 });

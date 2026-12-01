@@ -4,6 +4,8 @@ import { randomPort } from '../util/random.js';
 export const SystemStateSchema = z.enum(['fresh', 'existing']);
 export type SystemState = z.infer<typeof SystemStateSchema>;
 
+const portSchema = z.number().int().min(1).max(65535);
+
 export const SecuritySchema = z.object({
   sshKeyLogin: z.boolean().default(true),
   disablePassword: z.boolean().default(true),
@@ -11,7 +13,12 @@ export const SecuritySchema = z.object({
    * schema 默认 22（手写 YAML 省略时不改端口）。
    * 所有“生成”计划的入口（向导、deploy 快捷方式）都要显式写入端口，默认是随机高位端口。
    */
-  sshPort: z.number().int().min(1).max(65535).default(22),
+  sshPort: portSchema.default(22),
+  /**
+   * 每台主机单独的 SSH 端口（主机 id → 端口）。某台主机的实际端口 = sshPorts[主机 id] ?? sshPort。
+   * 多主机计划里每台机器各取各的，互不相同。
+   */
+  sshPorts: z.record(z.string(), portSchema).default({}),
   fail2ban: z.boolean().default(true),
   /** 测试记录问题 3 查明前默认关闭 */
   firewall: z.boolean().default(false),
@@ -25,10 +32,50 @@ export const PlanOptionsSchema = z.object({
 });
 export type PlanOptions = z.infer<typeof PlanOptionsSchema>;
 
+/** 拓扑：single = 单机直连；relay = 中转 + 落地。 */
+export const TopologySchema = z.enum(['single', 'relay']);
+export type Topology = z.infer<typeof TopologySchema>;
+
+/** 拓扑对应的方案 id（方案由拓扑决定）。 */
+export const SCHEME_BY_TOPOLOGY: Record<Topology, string> = {
+  single: 'single-3xui',
+  relay: 'relay-landing',
+};
+
+export function schemeForTopology(topology: Topology): string {
+  return SCHEME_BY_TOPOLOGY[topology];
+}
+
+/** 可选配置（入口按它自动添加，用户不直接选入口）。 */
+export const FeaturesSchema = z
+  .object({
+    /** Cloudflare CDN 备用入口（single：主机；relay：落地机，不经中转） */
+    cdn: z.boolean().default(false),
+    /** relay：中转机自己也提供一个节点 */
+    relayOwnNode: z.boolean().default(false),
+  })
+  .strict();
+export type Features = z.infer<typeof FeaturesSchema>;
+
+export const CdnSchema = z
+  .object({
+    /** 托管在 Cloudflare 的域名，例如 example.com */
+    domain: z.string().regex(/^(?!-)[a-z0-9-]+(\.[a-z0-9-]+)+$/),
+    /** 节点用的子域名前缀（kebab-case）；不填由剧本决定 */
+    subdomain: z
+      .string()
+      .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+      .optional(),
+  })
+  .strict();
+export type CdnConfig = z.infer<typeof CdnSchema>;
+
 export const PlanSchema = z
   .object({
-    schemaVersion: z.literal(1),
+    schemaVersion: z.literal(2),
     name: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+    topology: TopologySchema,
+    /** 由拓扑决定（schemeForTopology）；保留字段便于直接读计划文件 */
     scheme: z.string(),
     /** 角色 → 主机 id */
     hosts: z.record(z.string(), z.string()),
@@ -36,6 +83,8 @@ export const PlanSchema = z
     systemState: z.record(z.string(), SystemStateSchema).default({}),
     // zod 4 的 default 不会再解析默认值，用 prefault 才能得到内层的全部默认值
     security: SecuritySchema.prefault({}),
+    features: FeaturesSchema.prefault({}),
+    cdn: CdnSchema.optional(),
     inputs: z.record(z.string(), z.string()).default({}),
     options: PlanOptionsSchema.prefault({}),
   })
@@ -56,6 +105,7 @@ export function recommendedSecurity(): Security {
     sshKeyLogin: true,
     disablePassword: true,
     sshPort: randomSshPort(),
+    sshPorts: {},
     fail2ban: true,
     firewall: false,
   };
@@ -69,18 +119,50 @@ export const LEGACY_SECURITY: Security = {
   sshKeyLogin: true,
   disablePassword: true,
   sshPort: 22,
+  sshPorts: {},
   fail2ban: true,
   firewall: false,
 };
 
-/** 模板 ${security.*} 用的扁平字符串表。 */
-export function securityTemplateValues(s: Security): Record<string, string> {
+/** 某台主机的实际 SSH 端口（计划里的“目标端口”）。旧状态文件没有 sshPorts，按空处理。 */
+export function sshPortFor(s: Pick<Security, 'sshPort' | 'sshPorts'>, hostId: string): number {
+  return s.sshPorts?.[hostId] ?? s.sshPort;
+}
+
+/** 模板 ${security.*} 用的扁平字符串表；sshPort / sshPortChanged 是 hostId 这台主机的值。 */
+export function securityTemplateValues(s: Security, hostId: string): Record<string, string> {
+  const port = sshPortFor(s, hostId);
   return {
     sshKeyLogin: String(s.sshKeyLogin),
     disablePassword: String(s.disablePassword),
-    sshPort: String(s.sshPort),
+    sshPort: String(port),
     fail2ban: String(s.fail2ban),
     firewall: String(s.firewall),
-    sshPortChanged: String(s.sshPort !== 22),
+    sshPortChanged: String(port !== 22),
   };
+}
+
+/** 模板 ${features.*} 用的扁平字符串表。 */
+export function featuresTemplateValues(f: Features): Record<string, string> {
+  return { cdn: String(f.cdn), relayOwnNode: String(f.relayOwnNode) };
+}
+
+/**
+ * 计划 schemaVersion 1 → 2：topology 由 scheme 推出（没有已知方案时按角色数），features 全关。
+ * 其他输入原样返回，交给 PlanSchema 校验。
+ */
+export function migratePlan(raw: unknown): unknown {
+  if (
+    typeof raw !== 'object' ||
+    raw === null ||
+    (raw as { schemaVersion?: unknown }).schemaVersion !== 1
+  ) {
+    return raw;
+  }
+  const v1 = raw as { scheme?: unknown; hosts?: unknown };
+  const roleCount =
+    typeof v1.hosts === 'object' && v1.hosts !== null ? Object.keys(v1.hosts).length : 1;
+  const topology: Topology =
+    v1.scheme === SCHEME_BY_TOPOLOGY.relay || roleCount > 1 ? 'relay' : 'single';
+  return { ...(raw as object), schemaVersion: 2, topology, features: {} };
 }

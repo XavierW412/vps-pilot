@@ -15,11 +15,23 @@ inputs:
   relayPort:
     type: port
     title: 中转机对外端口
-    default: "443"
+    description: 客户端连接中转机的端口（TCP + UDP 同号）。默认在 20000–29999 随机分配。
+    random: { min: 20000, max: 29999 }
   landingPort:
     type: port
     title: 落地机节点端口
-    default: "443"
+    description: 落地机上 Reality（TCP）与 Hysteria2（UDP）监听的端口。默认在 20000–29999 随机分配。
+    random: { min: 20000, max: 29999 }
+  relayOwnPort:
+    type: port
+    title: 中转机自有节点端口
+    description: 开启“中转机自己的节点”时使用；不能与中转机对外端口相同。
+    random: { min: 20000, max: 29999 }
+  cdnPort:
+    type: port
+    title: CDN 回源端口
+    description: 落地机开启 Cloudflare CDN 备用入口时，Cloudflare 回源到落地机的 HTTPS 端口。
+    choices: ["2053", "2083", "2087", "2096", "8443"]
   realityTarget:
     type: hostname
     title: Reality 伪装目标网站
@@ -46,7 +58,7 @@ secrets: # 节点密钥只属于落地机
   panelUsername: { generate: token, length: 12, on: landing }
   panelPassword: { generate: token, length: 24, on: landing }
   panelBasePath: { generate: token, length: 18, on: landing }
-  panelPort: { generate: port, min: 20000, max: 60000, on: landing }
+  panelPort: { generate: port, min: 40000, max: 59999, on: landing }
   clientUuid: { generate: uuid, on: landing }
   realityPrivateKey: { generate: x25519, pair: realityPublicKey, on: landing }
   realityShortId: { generate: hex, length: 8, on: landing }

@@ -45,7 +45,8 @@ pipeline:
 
 const plan = (): Plan =>
   PlanSchema.parse({
-    schemaVersion: 1,
+    schemaVersion: 2,
+    topology: 'relay',
     name: 'pre-plan',
     scheme: 'pre',
     hosts: { relay: 'h-relay', landing: 'h-landing' },

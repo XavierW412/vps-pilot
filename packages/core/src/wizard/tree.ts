@@ -1,10 +1,19 @@
+import { randomInt } from 'node:crypto';
+import { allocatePorts, CLOUDFLARE_HTTPS_PORTS, nodePortUses, portSlots } from '../plan/ports.js';
 import { defaultSshPort, portInputValues } from '../plan/ssh-port.js';
 import {
+  type Features,
   type Plan,
   PlanSchema,
+  RANDOM_SSH_PORT_MAX,
+  RANDOM_SSH_PORT_MIN,
   randomSshPort,
   recommendedSecurity,
+  SCHEME_BY_TOPOLOGY,
   type Security,
+  schemeForTopology,
+  sshPortFor,
+  type Topology,
 } from '../plan/types.js';
 import { checkInputValue } from '../playbook/inputs.js';
 import type { InputDef, LoadedScheme } from '../playbook/types.js';
@@ -21,7 +30,8 @@ export interface WizardOption {
 
 /** 构造 Plan 用的可变草稿。 */
 export interface Draft {
-  topology?: 'single' | 'relay-landing';
+  topology?: Topology;
+  /** 由拓扑决定（schemeForTopology） */
   scheme?: string;
   name?: string;
   /** 角色 → 主机 id */
@@ -31,6 +41,14 @@ export interface Draft {
   security: Security;
   /** 随机选好的 SSH 端口（创建草稿时生成一次；推荐配置和自定义的默认值都用它） */
   suggestedSshPort: number;
+  /** 随机端口分配的种子（创建草稿时生成一次，返回上一步不会变） */
+  portSeed: number;
+  /** 可选配置 */
+  features: Features;
+  /** 开启 CDN 时的域名 */
+  cdnDomain?: string;
+  /** “自定义”安全模式下用户选择逐个修改端口 */
+  customPorts?: boolean;
   inputs: Record<string, string>;
   options: { agent: boolean; agentConfirm: boolean };
   securityMode?: 'recommended' | 'custom';
@@ -81,31 +99,53 @@ export type WizardNode =
       apply(draft: Draft, hostId: string): void;
     });
 
+/** 草稿里每台主机的 SSH 端口默认值（主机 id → 端口）。 */
+export function suggestSshPorts(
+  draft: Draft,
+  ctx: WizardContext,
+): Record<string, { port: number; random: boolean }> {
+  const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
+  const taken = scheme ? portInputValues(scheme, draft.inputs) : [];
+  const span = RANDOM_SSH_PORT_MAX - RANDOM_SSH_PORT_MIN + 1;
+  const out: Record<string, { port: number; random: boolean }> = {};
+  for (const [i, id] of Object.values(draft.hosts).entries()) {
+    const hostPort = ctx.hosts.find((h) => h.id === id)?.sshPort ?? 22;
+    const previous = draft.scheme ? ctx.previousSshPort?.(id, draft.scheme) : undefined;
+    // 每台主机从种子错开一段距离，并避开前面主机已选的端口，保证互不相同
+    const random =
+      RANDOM_SSH_PORT_MIN + ((draft.suggestedSshPort - RANDOM_SSH_PORT_MIN + i * 997) % span);
+    const port = defaultSshPort({
+      hostPorts: [hostPort],
+      previousPort: previous,
+      taken: [...taken, ...Object.values(out).map((o) => o.port)],
+      random,
+    });
+    out[id] = { port, random: hostPort === 22 && previous === undefined };
+  }
+  return out;
+}
+
 /**
- * 当前草稿下 SSH 端口的默认值：已改过端口的主机沿用现有端口，其次上次部署的端口，
+ * 第一台主机的 SSH 端口默认值：已改过端口的主机沿用现有端口，其次上次部署的端口，
  * 否则取创建草稿时随机好的端口（撞上节点端口输入时顺延）。纯函数，返回上一步结果不变。
  */
 export function suggestSshPort(
   draft: Draft,
   ctx: WizardContext,
 ): { port: number; random: boolean } {
-  const ids = Object.values(draft.hosts);
-  const hostPorts = ids.map((id) => ctx.hosts.find((h) => h.id === id)?.sshPort ?? 22);
-  const previous = draft.scheme
-    ? ids
-        .map((id) => ctx.previousSshPort?.(id, draft.scheme as string))
-        .find((p) => p !== undefined)
-    : undefined;
+  const first = Object.values(draft.hosts)[0];
+  const all = suggestSshPorts(draft, ctx);
+  const own = first ? all[first] : undefined;
+  if (own) return own;
   const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
-  const taken = scheme ? portInputValues(scheme, draft.inputs) : [];
-  const port = defaultSshPort({
-    hostPorts,
-    previousPort: previous,
-    taken,
-    random: draft.suggestedSshPort,
-  });
-  const keep = hostPorts.some((p) => p !== 22) || previous !== undefined;
-  return { port, random: !keep };
+  return {
+    port: defaultSshPort({
+      hostPorts: [22],
+      taken: scheme ? portInputValues(scheme, draft.inputs) : [],
+      random: draft.suggestedSshPort,
+    }),
+    random: true,
+  };
 }
 
 export const CUSTOM_VALUE = '__custom__';
@@ -118,19 +158,54 @@ export function newDraft(): Draft {
     // 创建草稿时随机一次并保存，返回上一步不会重新随机
     security: { ...recommendedSecurity(), sshPort: port },
     suggestedSshPort: port,
+    portSeed: randomInt(1, 2 ** 31),
+    features: { cdn: false, relayOwnNode: false },
     inputs: {},
     options: { agent: true, agentConfirm: true },
   };
 }
 
+/** 确定性伪随机（mulberry32）：同一个种子总是给出同一串端口。 */
+function seededRandom(seed: number): (min: number, max: number) => number {
+  let a = seed >>> 0;
+  const next = () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return (min, max) => min + Math.floor(next() * (max - min + 1));
+}
+
+/** 草稿对应的（未经校验的）计划，用于端口分配与冲突检查。 */
+function planOfDraft(draft: Draft): Plan {
+  return {
+    schemaVersion: 2,
+    name: draft.name ?? 'draft',
+    topology: draft.topology ?? 'single',
+    scheme: draft.scheme ?? '',
+    hosts: { ...draft.hosts },
+    systemState: { ...draft.systemState },
+    security: { ...draft.security, sshPorts: { ...draft.security.sshPorts } },
+    features: { ...draft.features },
+    cdn: draft.features.cdn && draft.cdnDomain ? { domain: draft.cdnDomain } : undefined,
+    inputs: { ...draft.inputs },
+    options: { ...draft.options },
+  };
+}
+
+/** 草稿里还没填的随机端口，按当前草稿分配的结果（名称 → 端口）。纯函数：同一草稿总是同一结果。 */
+export function suggestedPorts(draft: Draft, ctx: WizardContext): Record<string, string> {
+  const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
+  if (!scheme) return {};
+  return allocatePorts(planOfDraft(draft), scheme, { random: seededRandom(draft.portSeed) })
+    .allocated;
+}
+
 /** 可选方案：排除 reset（它不是用户部署的方案）。 */
 export function selectableSchemes(ctx: WizardContext): LoadedScheme[] {
   return ctx.schemes.filter((s) => s.def.id !== 'reset');
-}
-
-function schemeOptions(draft: Draft, ctx: WizardContext): LoadedScheme[] {
-  const want = draft.topology === 'relay-landing' ? 2 : 1;
-  return selectableSchemes(ctx).filter((s) => s.def.hosts.length === want);
 }
 
 export function kebab(s: string): string {
@@ -151,6 +226,7 @@ export function defaultPlanName(draft: Draft, existing: string[]): string {
 }
 
 const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const DOMAIN_RE = /^(?!-)[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 const onlyScheme = (id: string) => (draft: Draft) => draft.scheme === id;
 const isCustom = (draft: Draft) => draft.securityMode === 'custom';
 
@@ -164,6 +240,8 @@ function inputNodes(scheme: LoadedScheme): WizardNode[] {
 }
 
 function nodesForInput(sid: string, name: string, def: InputDef): WizardNode[] {
+  // 随机 / 候选端口不逐个询问：生成计划时自动分配（“自定义”安全模式可另外修改）
+  if (def.type === 'port' && (def.random || def.choices)) return [];
   const question = def.description ? `${def.title}\n${def.description}` : def.title;
   const id = `input:${sid}:${name}`;
   const when = onlyScheme(sid);
@@ -246,6 +324,45 @@ function nodesForInput(sid: string, name: string, def: InputDef): WizardNode[] {
   }
 }
 
+/** 当前草稿下会监听的、可以自定义的随机端口输入名。 */
+function customizablePorts(ctx: WizardContext, draft: Draft): string[] {
+  const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
+  if (!scheme) return [];
+  const slots = portSlots(planOfDraft(draft), scheme);
+  return Object.entries(scheme.def.inputs)
+    .filter(([, def]) => def.type === 'port' && (def.random || def.choices))
+    .map(([name]) => name)
+    .filter((name) => slots.find((s) => s.input === name)?.applicable);
+}
+
+/** 自定义端口的校验：格式、同机冲突、与 SSH 端口冲突、CDN 回源端口范围。 */
+function checkPortInput(
+  name: string,
+  def: InputDef,
+  value: string,
+  draft: Draft,
+  ctx: WizardContext,
+): string | undefined {
+  if (!value) return `${def.title} 不能为空`;
+  const bad = checkInputValue(def, value);
+  if (bad) return bad;
+  const n = Number(value);
+  if (name === 'cdnPort' && !CLOUDFLARE_HTTPS_PORTS.includes(n)) {
+    return `Cloudflare 只能回源到这些端口：${CLOUDFLARE_HTTPS_PORTS.join(' / ')}`;
+  }
+  const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
+  if (!scheme) return undefined;
+  const plan = planOfDraft(draft);
+  const inputs = { ...suggestedPorts(draft, ctx), ...draft.inputs, [name]: value };
+  const mine = nodePortUses(plan, scheme, inputs).find((u) => u.input === name);
+  if (!mine) return undefined;
+  if (sshPortFor(plan.security, mine.hostId) === n) return '不能与这台机器的 SSH 端口相同';
+  const clash = nodePortUses(plan, scheme, inputs).find(
+    (u) => u.hostId === mine.hostId && u.input !== name && u.port === n,
+  );
+  return clash ? '同一台机器上的端口不能重复' : undefined;
+}
+
 /**
  * 决策树：按顺序的节点表。“下一步问什么”由各节点的 when 决定。
  * 与界面无关（CLI 与以后的 Web 共用）；方案相关的节点（角色、输入）由 ctx.schemes 展开。
@@ -253,52 +370,43 @@ function nodesForInput(sid: string, name: string, def: InputDef): WizardNode[] {
 export function buildTree(ctx: WizardContext): WizardNode[] {
   const tree: WizardNode[] = [];
 
+  const hasRelay = ctx.schemes.some((s) => s.def.id === SCHEME_BY_TOPOLOGY.relay);
   tree.push({
     kind: 'select',
     id: 'topology',
     question: '几台机器？',
     options: () => [
-      { value: 'single', label: '一台（单机）', recommended: true },
+      { value: 'single', label: '一台（单机直连）', recommended: true },
       {
-        value: 'relay-landing',
+        value: 'relay',
         label: '两台（中转 + 落地）',
-        disabled: 'M3 提供',
+        hint: '客户端连中转机，出口 IP 是落地机',
+        disabled: hasRelay ? undefined : '下一版提供',
       },
     ],
     apply: (draft, v) => {
-      draft.topology = v as Draft['topology'];
-    },
-  });
-
-  tree.push({
-    kind: 'select',
-    id: 'scheme',
-    question: '选择方案',
-    options: (draft, c) =>
-      schemeOptions(draft, c).map((s, i) => ({
-        value: s.def.id,
-        label: s.def.title,
-        hint: s.def.description,
-        recommended: i === 0,
-      })),
-    // 只有一个可用方案时不问，自动选中
-    when: (draft, c) => schemeOptions(draft, c).length > 1,
-    skipValue: (draft, c) => schemeOptions(draft, c)[0]?.def.id,
-    apply: (draft, v) => {
-      draft.scheme = v;
+      draft.topology = v as Topology;
+      draft.scheme = schemeForTopology(v as Topology);
     },
   });
 
   const schemes = selectableSchemes(ctx);
 
   // 每个方案的每个角色：选主机
+  const ROLE_QUESTIONS: Record<string, string> = {
+    relay: '选择“中转机”（你能直连、客户端连接的那台机器）',
+    landing: '选择“落地机”（出口：网站看到的 IP 是它）',
+  };
   for (const s of schemes) {
     for (const role of s.def.hosts) {
       tree.push({
         kind: 'hostPick',
         id: `host:${s.def.id}:${role}`,
         role,
-        question: s.def.hosts.length > 1 ? `选择“${role}”角色的主机` : '部署到哪台主机？',
+        question:
+          s.def.hosts.length > 1
+            ? (ROLE_QUESTIONS[role] ?? `选择“${role}”角色的主机`)
+            : '部署到哪台主机？',
         when: onlyScheme(s.def.id),
         apply: (draft, hostId) => {
           draft.hosts[role] = hostId;
@@ -330,6 +438,49 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
     }
   }
 
+  // 可选配置：入口按配置自动添加，用户不直接选入口
+  tree.push({
+    kind: 'confirm',
+    id: 'features:cdn:single',
+    question: '加 Cloudflare CDN 备用入口？（IP 被墙时用，需要托管在 Cloudflare 的域名）',
+    when: (draft) => draft.topology === 'single',
+    initial: () => false,
+    apply: (draft, v) => {
+      draft.features.cdn = v;
+    },
+  });
+  tree.push({
+    kind: 'confirm',
+    id: 'features:relayOwnNode',
+    question: '中转机也提供自己的节点？（出口 IP 是中转机本身）',
+    when: (draft) => draft.topology === 'relay',
+    initial: () => false,
+    apply: (draft, v) => {
+      draft.features.relayOwnNode = v;
+    },
+  });
+  tree.push({
+    kind: 'confirm',
+    id: 'features:cdn:relay',
+    question: '落地机加 Cloudflare CDN 备用入口？（不经中转；需要托管在 Cloudflare 的域名）',
+    when: (draft) => draft.topology === 'relay',
+    initial: () => false,
+    apply: (draft, v) => {
+      draft.features.cdn = v;
+    },
+  });
+  tree.push({
+    kind: 'text',
+    id: 'cdn:domain',
+    question: '托管在 Cloudflare 的域名（例如 example.com）',
+    when: (draft) => draft.features.cdn,
+    initial: (draft) => draft.cdnDomain ?? '',
+    validate: (v) => (DOMAIN_RE.test(v.trim().toLowerCase()) ? undefined : '域名格式不正确'),
+    apply: (draft, v) => {
+      draft.cdnDomain = v.trim().toLowerCase();
+    },
+  });
+
   // 方案输入
   for (const s of schemes) tree.push(...inputNodes(s));
 
@@ -340,7 +491,10 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
     question: '安全配置',
     options: (draft, ctx) => {
       const s = suggestSshPort(draft, ctx);
-      const portText = s.random ? `SSH 端口随机（例如 ${s.port}）` : `沿用 SSH 端口 ${s.port}`;
+      const multi = Object.keys(draft.hosts).length > 1;
+      const portText = s.random
+        ? `SSH 端口随机（例如 ${s.port}${multi ? '，每台机器不同' : ''}）`
+        : `沿用 SSH 端口 ${s.port}`;
       return [
         {
           value: 'recommended',
@@ -354,8 +508,17 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
     apply: (draft, v, ctx) => {
       draft.securityMode = v as 'recommended' | 'custom';
       if (v === 'recommended') {
-        // 端口沿用草稿里已随机好的那个，保证返回上一步后不变
-        draft.security = { ...recommendedSecurity(), sshPort: suggestSshPort(draft, ctx).port };
+        // 端口沿用草稿里已随机好的那个，保证返回上一步后不变；多台主机各取各的
+        const ids = Object.values(draft.hosts);
+        const ports = suggestSshPorts(draft, ctx);
+        draft.security = {
+          ...recommendedSecurity(),
+          sshPort: suggestSshPort(draft, ctx).port,
+          sshPorts:
+            ids.length > 1
+              ? Object.fromEntries(ids.map((id) => [id, (ports[id] as { port: number }).port]))
+              : {},
+        };
       }
     },
   });
@@ -370,6 +533,7 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
       if (!v) {
         draft.security.disablePassword = false;
         draft.security.sshPort = 22;
+        draft.security.sshPorts = {};
       }
     },
   });
@@ -383,26 +547,52 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
       draft.security.disablePassword = v;
     },
   });
+  const checkSshPort = (v: string, draft: Draft, ctx: WizardContext): string | undefined => {
+    const n = Number(v.trim());
+    if (!Number.isInteger(n) || n < 1 || n > 65535) return '请输入 1-65535 之间的端口';
+    const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
+    if (n !== 22 && scheme && portInputValues(scheme, draft.inputs).includes(n)) {
+      return 'SSH 端口不能与节点端口相同';
+    }
+    return undefined;
+  };
+  const SSH_PORT_QUESTION =
+    'SSH 端口（默认随机高位端口；填 22 表示不改；不是 22 时需要在云厂商安全组放行新端口）';
   tree.push({
     kind: 'text',
     id: 'security:sshPort',
-    question:
-      'SSH 端口（默认随机高位端口；填 22 表示不改；不是 22 时需要在云厂商安全组放行新端口）',
-    when: (draft) => isCustom(draft) && draft.security.sshKeyLogin,
+    question: SSH_PORT_QUESTION,
+    when: (draft) =>
+      isCustom(draft) && draft.security.sshKeyLogin && Object.keys(draft.hosts).length <= 1,
     initial: (draft, ctx) => String(suggestSshPort(draft, ctx).port),
-    validate: (v, draft, ctx) => {
-      const n = Number(v.trim());
-      if (!Number.isInteger(n) || n < 1 || n > 65535) return '请输入 1-65535 之间的端口';
-      const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
-      if (n !== 22 && scheme && portInputValues(scheme, draft.inputs).includes(n)) {
-        return 'SSH 端口不能与节点端口相同';
-      }
-      return undefined;
-    },
+    validate: checkSshPort,
     apply: (draft, v) => {
       draft.security.sshPort = Number(v.trim());
     },
   });
+  // 多台主机：每台单独问
+  for (const role of new Set(schemes.flatMap((s) => (s.def.hosts.length > 1 ? s.def.hosts : [])))) {
+    tree.push({
+      kind: 'text',
+      id: `security:sshPort:${role}`,
+      question: `“${role}”这台机器的${SSH_PORT_QUESTION}`,
+      when: (draft) =>
+        isCustom(draft) &&
+        draft.security.sshKeyLogin &&
+        Object.keys(draft.hosts).length > 1 &&
+        role in draft.hosts,
+      initial: (draft, ctx) =>
+        String(suggestSshPorts(draft, ctx)[draft.hosts[role] as string]?.port ?? 22),
+      validate: checkSshPort,
+      apply: (draft, v) => {
+        const n = Number(v.trim());
+        const id = draft.hosts[role] as string;
+        draft.security.sshPorts[id] = n;
+        // 第一个角色的端口同时作为默认值（sshPort）
+        if (role === Object.keys(draft.hosts)[0]) draft.security.sshPort = n;
+      },
+    });
+  }
   tree.push({
     kind: 'confirm',
     id: 'security:fail2ban',
@@ -423,6 +613,37 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
       draft.security.firewall = v;
     },
   });
+
+  // 端口默认全部随机分配（生成计划时）；“自定义”安全模式下可以逐个修改
+  tree.push({
+    kind: 'confirm',
+    id: 'ports:custom',
+    question: '自定义端口？（默认全部随机分配高位端口，一般不用改）',
+    when: (draft, c) => isCustom(draft) && customizablePorts(c, draft).length > 0,
+    initial: () => false,
+    apply: (draft, v) => {
+      draft.customPorts = v;
+    },
+  });
+  for (const s of schemes) {
+    for (const [name, def] of Object.entries(s.def.inputs)) {
+      if (def.type !== 'port' || !(def.random || def.choices)) continue;
+      tree.push({
+        kind: 'text',
+        id: `ports:input:${s.def.id}:${name}`,
+        question: def.description ? `${def.title}\n${def.description}` : def.title,
+        when: (draft, c) =>
+          isCustom(draft) &&
+          draft.customPorts === true &&
+          customizablePorts(c, draft).includes(name),
+        initial: (draft, c) => draft.inputs[name] ?? suggestedPorts(draft, c)[name] ?? '',
+        validate: (v, draft, c) => checkPortInput(name, def, v.trim(), draft, c),
+        apply: (draft, v) => {
+          draft.inputs[name] = v.trim();
+        },
+      });
+    }
+  }
 
   tree.push({
     kind: 'select',
@@ -460,18 +681,28 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
   return tree;
 }
 
-/** 草稿 → 部署计划（经 PlanSchema 校验）。 */
-export function draftToPlan(draft: Draft): Plan {
+/**
+ * 草稿 → 部署计划（经 PlanSchema 校验）。
+ * 没有填写的随机端口在这里分配（allocatePorts，用草稿的种子，结果与向导里显示的默认值一致）。
+ */
+export function draftToPlan(draft: Draft, ctx: Pick<WizardContext, 'schemes'>): Plan {
   if (!draft.scheme) throw new Error('向导没有选择方案');
   if (!draft.name) throw new Error('向导没有填写计划名称');
-  return PlanSchema.parse({
-    schemaVersion: 1,
+  if (!draft.topology) throw new Error('向导没有选择拓扑');
+  const plan = PlanSchema.parse({
+    schemaVersion: 2,
     name: draft.name,
+    topology: draft.topology,
     scheme: draft.scheme,
     hosts: { ...draft.hosts },
     systemState: { ...draft.systemState },
     security: { ...draft.security },
+    features: { ...draft.features },
+    cdn: draft.features.cdn && draft.cdnDomain ? { domain: draft.cdnDomain } : undefined,
     inputs: { ...draft.inputs },
     options: { ...draft.options },
   });
+  const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
+  if (!scheme) return plan;
+  return allocatePorts(plan, scheme, { random: seededRandom(draft.portSeed) }).plan;
 }

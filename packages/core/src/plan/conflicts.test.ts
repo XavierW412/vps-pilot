@@ -18,11 +18,13 @@ const relay = {
 
 const plan = (over: Record<string, unknown> = {}): Plan =>
   PlanSchema.parse({
-    schemaVersion: 1,
+    schemaVersion: 2,
+    topology: 'single',
     name: 'p',
     scheme: 'single-3xui',
     hosts: { main: 'h1' },
     systemState: { h1: 'existing' },
+    inputs: { inboundPort: '443', cdnPort: '2053' },
     ...over,
   });
 
@@ -72,7 +74,12 @@ describe('detectConflicts', () => {
   });
 
   it('relay-landing：按角色检查各自的端口', () => {
-    const p = plan({ scheme: 'relay-landing', hosts: { relay: 'h1', landing: 'h2' } });
+    const p = plan({
+      topology: 'relay',
+      scheme: 'relay-landing',
+      hosts: { relay: 'h1', landing: 'h2' },
+      inputs: {},
+    });
     const c = detectConflicts(p, relay, {
       relay: { inv_tcp_ports: '8443' },
       landing: { inv_tcp_ports: '8443' },
@@ -82,8 +89,8 @@ describe('detectConflicts', () => {
     expect(c2.map((x) => `${x.role}:${x.code}`)).toEqual(['relay:E_PORT_IN_USE']);
   });
 
-  it('未知方案不检查端口', () => {
-    const other = { def: { ...single.def, id: 'unknown' } } as unknown as LoadedScheme;
+  it('方案没有对应的端口输入时不检查端口', () => {
+    const other = { def: { ...single.def, id: 'unknown', inputs: {} } } as unknown as LoadedScheme;
     expect(codes(plan(), { inv_tcp_ports: '443' }, other)).toEqual([]);
   });
 

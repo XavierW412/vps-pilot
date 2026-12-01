@@ -16,10 +16,27 @@ export { SilentUi, type Ui } from './engine/ui.js';
 export * from './export/reality.js';
 export { type Incident, IncidentBook } from './incidents/book.js';
 export { type Conflict, type ConflictOptions, detectConflicts } from './plan/conflicts.js';
+export { type Entry, entriesFor, openPorts, type RolePorts } from './plan/entries.js';
+export {
+  type AllocateContext,
+  type AllocateResult,
+  allocatePorts,
+  CDN_PORT_CHOICES,
+  CLOUDFLARE_HTTPS_PORTS,
+  missingPortInputs,
+  NODE_PORT_MAX,
+  NODE_PORT_MIN,
+  type PortSlot,
+  portSlots,
+} from './plan/ports.js';
 export { avoidPorts, defaultSshPort, portInputValues } from './plan/ssh-port.js';
 export { PlanStore } from './plan/store.js';
 export {
+  type CdnConfig,
+  type Features,
+  featuresTemplateValues,
   LEGACY_SECURITY,
+  migratePlan,
   type Plan,
   type PlanOptions,
   PlanSchema,
@@ -27,9 +44,13 @@ export {
   RANDOM_SSH_PORT_MIN,
   randomSshPort,
   recommendedSecurity,
+  SCHEME_BY_TOPOLOGY,
   type Security,
   type SystemState,
+  schemeForTopology,
   securityTemplateValues,
+  sshPortFor,
+  type Topology,
 } from './plan/types.js';
 export { validatePlan } from './plan/validate.js';
 export { checkInputValue } from './playbook/inputs.js';
@@ -43,6 +64,7 @@ export type {
   SchemeDef,
 } from './playbook/types.js';
 export { panelAccess } from './schemes/single-3xui.js';
+export { CLOUDFLARE_TOKEN_PERMISSIONS, cloudflareSecretKeys } from './secrets/keys.js';
 export { Redactor } from './secrets/redact.js';
 export { Vault } from './secrets/vault.js';
 export { HostKeyMismatchError, loadPrivateKey, type SshLike, SshSession } from './ssh/client.js';

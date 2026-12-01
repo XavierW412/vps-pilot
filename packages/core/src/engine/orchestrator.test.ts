@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { AgentRuntime } from '../agent/runtime.js';
 import { LEGACY_SECURITY, type Plan, PlanSchema } from '../plan/types.js';
 import { loadScheme } from '../playbook/loader.js';
+import { cloudflareSecretKeys } from '../secrets/keys.js';
 import { refFor } from '../store/deployments.js';
 import { HostStore } from '../store/hosts.js';
 import { registerLocalAction } from './runner.js';
@@ -78,6 +79,8 @@ pipeline:
           target: "\${facts.landing.public_ipv4}"
           addr: "\${hosts.landing.address}"
           mine: "\${host.address}"
+          sshp: "\${security.sshPort}"
+          cdn: "\${features.cdn}"
   - stage: gated
     on: landing
     when: "\${inputs.gate}"
@@ -141,7 +144,8 @@ async function harness(
 
 function duoPlan(over: Partial<Plan> = {}): Plan {
   return PlanSchema.parse({
-    schemaVersion: 1,
+    schemaVersion: 2,
+    topology: 'relay',
     name: 'duo-plan',
     scheme: 'duo',
     hosts: { relay: 'h-relay', landing: 'h-landing' },
@@ -396,6 +400,37 @@ describe('两角色并行', () => {
     expect(log).toContain('{{secret:landSecret}}');
   });
 
+  it('${security.sshPort} 按当前主机取值，${features.x} 取计划的可选配置', async () => {
+    const h = await harness();
+    h.net.rules['h-landing/duo/expose'] = { out: ['::fact::public_ipv4=1.2.3.4', '::result::ok'] };
+    const res = await h.orch.run(
+      duoPlan({
+        security: { ...LEGACY_SECURITY, sshPort: 2200, sshPorts: { 'h-relay': 2201 } },
+        features: { cdn: true, relayOwnNode: false },
+        cdn: { domain: 'example.com' },
+      }),
+    );
+    expect(res.ok).toBe(true);
+    const relayConnect = h.net.scripts.find(
+      (s) => s.hostId === 'h-relay' && s.stepId === 'duo/connect',
+    );
+    expect(relayConnect?.stdin).toMatch(/export WITH_SSHP='?2201'?\n/);
+    expect(relayConnect?.stdin).toMatch(/export WITH_CDN='?true'?\n/);
+  });
+
+  it('Cloudflare API Token 登记进脱敏器：步骤回显它，日志里是占位符', async () => {
+    const h = await harness();
+    await h.vault.set(cloudflareSecretKeys.apiToken, 'cf-token-abcdef-123456');
+    h.net.rules['h-landing/duo/expose'] = {
+      out: ['token is cf-token-abcdef-123456', '::fact::public_ipv4=1.2.3.4', '::result::ok'],
+    };
+    const res = await h.orch.run(duoPlan());
+    expect(res.ok).toBe(true);
+    const log = readFileSync(res.logFile as string, 'utf8');
+    expect(log).not.toContain('cf-token-abcdef-123456');
+    expect(log).toContain('{{secret:cloudflareApiToken}}');
+  });
+
   it('stage 的 when 为假：整个 stage 记 skipped；为真则执行', async () => {
     const h = await harness();
     h.net.rules['h-landing/duo/expose'] = { out: ['::fact::public_ipv4=1.2.3.4', '::result::ok'] };
@@ -486,7 +521,8 @@ describe('refFor / DeploymentStore', () => {
     const uno = loadScheme('uno', h.root);
     expect(refFor(duoPlan(), duo)).toEqual({ planName: 'duo-plan' });
     const unoPlan = PlanSchema.parse({
-      schemaVersion: 1,
+      schemaVersion: 2,
+      topology: 'single',
       name: 'x',
       scheme: 'uno',
       hosts: { main: 'solo' },

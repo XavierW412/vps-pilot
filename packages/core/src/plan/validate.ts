@@ -1,8 +1,8 @@
 import { resolveInputs } from '../playbook/inputs.js';
 import type { LoadedScheme } from '../playbook/types.js';
 import type { HostStore } from '../store/hosts.js';
-import { portInputValues } from './ssh-port.js';
-import type { Plan } from './types.js';
+import { CLOUDFLARE_HTTPS_PORTS, nodePortUses } from './ports.js';
+import { type Plan, SCHEME_BY_TOPOLOGY, schemeForTopology, sshPortFor } from './types.js';
 
 /** 校验部署计划与方案、主机库是否一致；返回中文错误列表（空 = 合法）。 */
 export function validatePlan(
@@ -40,16 +40,68 @@ export function validatePlan(
     if (!hostIds.has(id)) errors.push(`系统状态里有计划之外的主机：${id}`);
   }
 
+  // 拓扑与方案一致（自定义方案只检查角色数）
+  const wantRoles = plan.topology === 'relay' ? 2 : 1;
+  if (scheme.def.hosts.length !== wantRoles) {
+    errors.push(
+      `拓扑 ${plan.topology} 需要 ${wantRoles} 台主机，但方案 ${scheme.def.id} 有 ${scheme.def.hosts.length} 个角色`,
+    );
+  }
+  if (
+    Object.values(SCHEME_BY_TOPOLOGY).includes(plan.scheme) &&
+    plan.scheme !== schemeForTopology(plan.topology)
+  ) {
+    errors.push(
+      `拓扑 ${plan.topology} 对应的方案是 ${schemeForTopology(plan.topology)}，但计划写的是 ${plan.scheme}`,
+    );
+  }
+  if (plan.features.relayOwnNode && plan.topology !== 'relay') {
+    errors.push('“中转机自己的节点”只能用于中转 + 落地');
+  }
+  if (plan.features.cdn && !plan.cdn?.domain) {
+    errors.push('开启 CDN 备用入口需要填写域名（cdn.domain）');
+  }
+
   const sec = plan.security;
   if (sec.disablePassword && !sec.sshKeyLogin) {
     errors.push('禁用密码登录需要先开启密钥登录');
   }
-  if (sec.sshPort !== 22 && !sec.sshKeyLogin) {
+  for (const id of Object.keys(sec.sshPorts)) {
+    if (!hostIds.has(id)) errors.push(`sshPorts 里有计划之外的主机：${id}`);
+  }
+  if (!sec.sshKeyLogin && [...hostIds].some((id) => sshPortFor(sec, id) !== 22)) {
     errors.push('修改 SSH 端口需要开启密钥登录（改端口流程依赖密钥连接）');
   }
 
-  if (sec.sshPort !== 22 && portInputValues(scheme, plan.inputs).includes(sec.sshPort)) {
-    errors.push(`SSH 端口不能与节点端口相同（${sec.sshPort}）`);
+  // 每台机器上的端口（SSH + 节点）互不相同
+  let resolved: Record<string, string> = { ...plan.inputs };
+  try {
+    resolved = resolveInputs(scheme, plan.inputs);
+  } catch {
+    // 缺值 / 非法值在下面单独报告；这里用已有的值尽量检查
+  }
+  const uses = nodePortUses(plan, scheme, resolved);
+  for (const id of hostIds) {
+    const sshPort = sshPortFor(sec, id);
+    const mine = uses.filter((u) => u.hostId === id);
+    for (const u of mine) {
+      if (u.port === sshPort) errors.push(`SSH 端口不能与节点端口相同（${sshPort}，主机 ${id}）`);
+    }
+    const byPort = new Map<number, string[]>();
+    for (const u of mine) byPort.set(u.port, [...(byPort.get(u.port) ?? []), u.input]);
+    for (const [port, names] of byPort) {
+      if (names.length > 1) {
+        errors.push(`主机 ${id} 上的端口 ${port} 被多个用途占用：${names.join('、')}`);
+      }
+    }
+  }
+  if (plan.features.cdn && 'cdnPort' in scheme.def.inputs) {
+    const n = Number((resolved.cdnPort ?? '').trim());
+    if (Number.isInteger(n) && !CLOUDFLARE_HTTPS_PORTS.includes(n)) {
+      errors.push(
+        `CDN 回源端口 ${n} 不是 Cloudflare 支持的 HTTPS 端口（${CLOUDFLARE_HTTPS_PORTS.join(' / ')}）`,
+      );
+    }
   }
 
   for (const k of Object.keys(plan.inputs)) {

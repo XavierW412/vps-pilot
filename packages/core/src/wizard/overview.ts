@@ -1,5 +1,11 @@
 import type { Conflict } from '../plan/conflicts.js';
-import { type Plan, securityTemplateValues } from '../plan/types.js';
+import { type Entry, entriesFor, openPorts } from '../plan/entries.js';
+import {
+  featuresTemplateValues,
+  type Plan,
+  securityTemplateValues,
+  sshPortFor,
+} from '../plan/types.js';
 import { resolveInputs } from '../playbook/inputs.js';
 import { isTruthy, resolveTemplate, type TemplateContext } from '../playbook/template.js';
 import type { LoadedScheme, ResolvedStage, ResolvedStep, Risk } from '../playbook/types.js';
@@ -23,6 +29,37 @@ export interface PreflightFailure {
   message: string;
 }
 
+/** 总览里的一个入口：客户端连哪里、用什么协议。 */
+export interface OverviewEntry {
+  id: string;
+  label: string;
+  protocol: Entry['protocol'];
+  transport: Entry['transport'];
+  /** 出口所在角色（出口 IP） */
+  exitRole: string;
+  /** 客户端连接的角色；CDN 入口为 'cdn' */
+  connectRole: string;
+  /** 客户端连接的主机 id（CDN 入口为空） */
+  connectHostId?: string;
+  /** 客户端连接的地址：主机地址；CDN 入口为域名 */
+  connectAddress: string;
+  /** 客户端连接的端口；缺值时为空串 */
+  port: string;
+  /** CDN 入口：Cloudflare 回源到出口机的端口 */
+  originPort?: string;
+}
+
+/** 某台机器需要在云厂商安全组放行的端口。 */
+export interface OverviewOpenPorts {
+  role: string;
+  hostId: string;
+  address: string;
+  tcp: number[];
+  udp: number[];
+  /** tcp 里只需要对 Cloudflare 开放的端口 */
+  cloudflareOnly: number[];
+}
+
 export interface Overview {
   hosts: Array<{
     role: string;
@@ -32,6 +69,10 @@ export interface Overview {
     steps: OverviewStep[];
     estimateSec: number;
   }>;
+  /** 入口：按拓扑与可选配置自动添加 */
+  entries: OverviewEntry[];
+  /** 每台机器需要放行的端口（含 SSH） */
+  openPorts: OverviewOpenPorts[];
   /** 需要用户自己做的事 */
   userActions: string[];
   conflicts: Conflict[];
@@ -95,7 +136,8 @@ export function buildOverview(
     hosts: Object.fromEntries(roles.map((r) => [r, hostInfo(r)])),
     roles,
     roleFacts: {},
-    security: securityTemplateValues(plan.security),
+    security: securityTemplateValues(plan.security, plan.hosts[role] as string),
+    features: featuresTemplateValues(plan.features),
   });
 
   const perRole: Record<string, { steps: OverviewStep[]; estimateSec: number }> =
@@ -123,12 +165,15 @@ export function buildOverview(
   }
 
   const userActions: string[] = [];
-  if (plan.security.sshPort !== 22) {
+  const multiHost = roles.length > 1;
+  for (const role of roles) {
+    const id = plan.hosts[role] as string;
+    const port = sshPortFor(plan.security, id);
+    if (port === 22) continue;
+    const who = multiHost ? `${id}（${role}）` : '';
     userActions.push(
-      `在云厂商安全组放行 TCP ${plan.security.sshPort}（部署到改端口这一步时会检查）`,
-    );
-    userActions.push(
-      `部署完成后 SSH 登录请使用新端口 ${plan.security.sshPort}（ssh -p ${plan.security.sshPort} ...）`,
+      `在云厂商安全组放行 ${who}TCP ${port}（部署到改端口这一步时会检查）`,
+      `部署完成后 SSH 登录${who ? ` ${who}` : ''}请使用新端口 ${port}（ssh -p ${port} ...）`,
     );
   }
   const hostIds = roles.map((r) => plan.hosts[r] as string);
@@ -140,6 +185,37 @@ export function buildOverview(
   if (hostIds.some((id) => plan.systemState[id] === 'existing')) {
     userActions.push('已做加强备份；reset 只撤销本工具的改动');
   }
+  if (plan.features.cdn) {
+    userActions.push(
+      `CDN 备用入口需要 Cloudflare：域名 ${plan.cdn?.domain ?? '（未填）'} 要托管在 Cloudflare，` +
+        '并在本机保存 API Token（权限：Zone:Read、DNS:Edit、SSL and Certificates:Edit、Zone Settings:Read）',
+    );
+  }
+
+  const addressOf = (role: string) => hosts[plan.hosts[role] as string]?.address ?? '';
+  const entries: OverviewEntry[] = entriesFor(plan).map((e) => {
+    const cdn = e.connectRole === 'cdn';
+    return {
+      id: e.id,
+      label: e.label,
+      protocol: e.protocol,
+      transport: e.transport,
+      exitRole: e.exitRole,
+      connectRole: e.connectRole,
+      connectHostId: cdn ? undefined : plan.hosts[e.connectRole],
+      connectAddress: cdn ? (plan.cdn?.domain ?? '') : addressOf(e.connectRole),
+      // 客户端连 CDN 域名的 443，回源端口是 cdnPort
+      port: cdn ? '443' : (inputs[e.portInput] ?? ''),
+      originPort: cdn ? inputs[e.portInput] : undefined,
+    };
+  });
+  const open = openPorts(plan, inputs);
+  const openList: OverviewOpenPorts[] = roles.map((role) => ({
+    role,
+    hostId: plan.hosts[role] as string,
+    address: addressOf(role),
+    ...(open[role] ?? { tcp: [], udp: [], cloudflareOnly: [] }),
+  }));
 
   return {
     hosts: roles.map((role) => {
@@ -154,6 +230,8 @@ export function buildOverview(
         estimateSec: entry.estimateSec,
       };
     }),
+    entries,
+    openPorts: openList,
     userActions,
     conflicts,
     preflightFailures,

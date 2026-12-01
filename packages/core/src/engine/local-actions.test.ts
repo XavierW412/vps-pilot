@@ -292,7 +292,8 @@ pipeline:
 
 const planFor = (scheme: string): Plan =>
   PlanSchema.parse({
-    schemaVersion: 1,
+    schemaVersion: 2,
+    topology: 'single',
     name: `${scheme}-plan`,
     scheme,
     hosts: { main: 'solo' },

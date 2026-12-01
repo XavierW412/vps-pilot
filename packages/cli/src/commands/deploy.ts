@@ -2,17 +2,21 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as p from '@clack/prompts';
 import {
+  allocatePorts,
   defaultSshPort,
   type InputDef,
   LEGACY_SECURITY,
+  type LoadedScheme,
   listSchemes,
   loadScheme,
   Orchestrator,
+  PlanSchema,
   portInputValues,
   type RunResult,
   recommendedSecurity,
   type SchemeDef,
   type Security,
+  sshPortFor,
 } from '@vps-pilot/core';
 import { type Command, InvalidArgumentError } from 'commander';
 import pc from 'picocolors';
@@ -58,6 +62,8 @@ async function collectInputs(
 ): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const [name, def] of Object.entries(scheme.inputs)) {
+    // 随机 / 候选端口不询问：稍后自动分配（-i inboundPort=443 可指定）
+    if (def.type === 'port' && (def.random || def.choices)) continue;
     out[name] = useDefaults && def.default !== undefined ? def.default : await askInput(def);
   }
   return out;
@@ -208,6 +214,28 @@ export function abortOnSigint(): { signal: AbortSignal; dispose: () => void } {
   return { signal: controller.signal, dispose: () => process.off('SIGINT', handler) };
 }
 
+/** deploy 快捷方式（单机、不开可选配置）：为缺失的随机端口输入分配端口，避开该主机的 SSH 端口。 */
+export function allocateDeployPorts(
+  scheme: LoadedScheme,
+  hostId: string,
+  security: Security,
+  inputs: Record<string, string>,
+  random?: (min: number, max: number) => number,
+): { inputs: Record<string, string>; allocated: Record<string, string> } {
+  const draft = PlanSchema.parse({
+    schemaVersion: 2,
+    name: 'deploy',
+    topology: 'single',
+    scheme: scheme.def.id,
+    hosts: { [scheme.def.hosts[0] as string]: hostId },
+    systemState: { [hostId]: 'fresh' },
+    security,
+    inputs,
+  });
+  const r = allocatePorts(draft, scheme, { random });
+  return { inputs: r.plan.inputs, allocated: r.allocated };
+}
+
 export async function deployInteractive(env: Env, opts: DeployCliOptions): Promise<void> {
   let hostId = opts.host;
   if (!hostId) {
@@ -230,6 +258,11 @@ export async function deployInteractive(env: Env, opts: DeployCliOptions): Promi
           schemes.map((s) => ({ value: s.id, label: s.title })),
         ));
   const scheme = loadScheme(schemeId);
+  if (scheme.def.hosts.length !== 1) {
+    throw new Error(
+      `deploy 只支持单机方案；${scheme.def.title} 需要 ${scheme.def.hosts.length} 台主机，请用 vps-pilot new`,
+    );
+  }
   p.log.info(`方案：${scheme.def.title}  ${pc.dim(`v${scheme.def.version}`)}`);
 
   const overrides = parseInputs(opts.input);
@@ -269,6 +302,19 @@ export async function deployInteractive(env: Env, opts: DeployCliOptions): Promi
       );
   if (!isReset && security.sshPort !== 22 && taken.includes(security.sshPort)) {
     throw new Error(`SSH 端口不能与节点端口相同（${security.sshPort}），请换一个 --ssh-port`);
+  }
+
+  // 新部署：缺失的随机端口在这里分配（续跑沿用上次的 inputs）；用户用 -i 指定的保留
+  if (!isReset && !((resume || partial) && previous)) {
+    const r = allocateDeployPorts(scheme, host.id, security, inputs);
+    inputs = r.inputs;
+    if (Object.keys(r.allocated).length) {
+      p.log.info(
+        `已随机分配端口：${Object.entries(r.allocated)
+          .map(([k, v]) => `${k}=${v}`)
+          .join('、')}（-i 名称=端口 可指定）`,
+      );
+    }
   }
 
   const noAgent = opts.agent === false;
@@ -404,7 +450,8 @@ export async function printRunResult(
 
 /** 部署完成后关于密钥登录 / 端口的提示；没有变化时返回 undefined。 */
 export function sshLoginNotice(
-  security: { sshKeyLogin: boolean; disablePassword: boolean; sshPort: number },
+  security: Pick<Security, 'sshKeyLogin' | 'disablePassword' | 'sshPort'> &
+    Partial<Pick<Security, 'sshPorts'>>,
   host: { id: string; auth: string; sshPort: number },
 ): string | undefined {
   if (!security.sshKeyLogin && host.auth !== 'vault-key') return undefined;
@@ -412,9 +459,13 @@ export function sshLoginNotice(
     `已切换为密钥登录（密码登录${security.disablePassword ? '已关闭' : '仍可用'}）。` +
       `自己 ssh 登录：${pc.cyan(`vps-pilot host export-key ${host.id}`)}`,
   ];
-  if (security.sshPort !== 22) {
+  const port = sshPortFor(
+    { sshPort: security.sshPort, sshPorts: security.sshPorts ?? {} },
+    host.id,
+  );
+  if (port !== 22) {
     lines.push(
-      `SSH 端口已改为 ${security.sshPort}，登录时请使用新端口（ssh -p ${security.sshPort} ...）；若云厂商有安全组，需放行 TCP ${security.sshPort}。`,
+      `SSH 端口已改为 ${port}，登录时请使用新端口（ssh -p ${port} ...）；若云厂商有安全组，需放行 TCP ${port}。`,
     );
   }
   return lines.join('\n');

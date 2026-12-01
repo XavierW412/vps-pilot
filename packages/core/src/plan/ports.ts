@@ -1,0 +1,183 @@
+import type { LoadedScheme } from '../playbook/types.js';
+import { randomPort } from '../util/random.js';
+import { type Plan, sshPortFor } from './types.js';
+
+/** 节点端口（Reality TCP + Hysteria2 UDP 共用端口号）的随机范围；写在 scheme.yaml 的 random 里，这里只用于文档与测试。 */
+export const NODE_PORT_MIN = 20000;
+export const NODE_PORT_MAX = 29999;
+
+/** CDN 回源端口的随机候选（Cloudflare 代理 HTTPS 流量支持的端口）。 */
+export const CDN_PORT_CHOICES = [2053, 2083, 2087, 2096, 8443];
+
+/** Cloudflare 能代理的 HTTPS 端口全集（用户自己填写 cdnPort 时的合法范围）。 */
+export const CLOUDFLARE_HTTPS_PORTS = [443, 2053, 2083, 2087, 2096, 8443];
+
+type PlanShape = Pick<Plan, 'topology' | 'features' | 'hosts'>;
+
+/** 方案里一个端口输入占用哪台机器的端口。 */
+export interface PortSlot {
+  input: string;
+  role: string;
+  /** 角色对应的主机 id（计划里没有该角色时为空） */
+  hostId?: string;
+  /** 当前拓扑 / 可选配置下是否真的会监听 */
+  applicable: boolean;
+  /** 只需要对 Cloudflare 开放（CDN 回源） */
+  cloudflareOnly?: boolean;
+}
+
+/** 单机拓扑的角色：计划里的第一个角色（single-3xui 为 main）。 */
+export function mainRole(plan: Pick<Plan, 'hosts'>): string {
+  return Object.keys(plan.hosts)[0] ?? 'main';
+}
+
+/**
+ * 端口输入 → 机器。按拓扑与可选配置决定；
+ * 传入方案时，方案里没有被上面覆盖的 port 输入按“第一个角色、始终监听”处理（兼容自定义方案）。
+ */
+export function portSlots(plan: PlanShape, scheme?: Pick<LoadedScheme, 'def'>): PortSlot[] {
+  const slot = (
+    input: string,
+    role: string,
+    applicable: boolean,
+    cloudflareOnly = false,
+  ): PortSlot => ({
+    input,
+    role,
+    hostId: plan.hosts[role],
+    applicable,
+    ...(cloudflareOnly ? { cloudflareOnly } : {}),
+  });
+  let slots: PortSlot[];
+  if (plan.topology === 'relay') {
+    slots = [
+      slot('relayPort', 'relay', true),
+      slot('landingPort', 'landing', true),
+      slot('relayOwnPort', 'relay', plan.features.relayOwnNode),
+      slot('cdnPort', 'landing', plan.features.cdn, true),
+    ];
+  } else {
+    const main = mainRole(plan);
+    slots = [slot('inboundPort', main, true), slot('cdnPort', main, plan.features.cdn, true)];
+  }
+  if (scheme) {
+    const first = scheme.def.hosts[0] ?? mainRole(plan);
+    for (const [name, def] of Object.entries(scheme.def.inputs)) {
+      if (def.type === 'port' && !slots.some((s) => s.input === name)) {
+        slots.push(slot(name, first, true));
+      }
+    }
+  }
+  return slots;
+}
+
+/** 某台主机上要监听的节点端口（已解析的输入里有合法值的、当前会监听的）。 */
+export interface NodePortUse {
+  role: string;
+  hostId: string;
+  input: string;
+  port: number;
+}
+
+export function nodePortUses(
+  plan: PlanShape,
+  scheme: LoadedScheme,
+  inputs: Record<string, string>,
+) {
+  const out: NodePortUse[] = [];
+  for (const s of portSlots(plan, scheme)) {
+    if (!s.applicable || !s.hostId || !(s.input in scheme.def.inputs)) continue;
+    const n = Number((inputs[s.input] ?? '').trim());
+    if (Number.isInteger(n) && n > 0)
+      out.push({ role: s.role, hostId: s.hostId, input: s.input, port: n });
+  }
+  return out;
+}
+
+export interface AllocateContext {
+  /** 返回 [min, max] 内的整数（含两端）；默认密码学随机，测试注入固定序列 */
+  random?: (min: number, max: number) => number;
+}
+
+export interface AllocateResult {
+  plan: Plan;
+  /** 本次新分配的输入（名称 → 端口） */
+  allocated: Record<string, string>;
+}
+
+/**
+ * 为计划里缺失的 random / choices 端口输入分配端口；用户已填的保留。
+ * 同一台主机上的所有端口（含该主机的 SSH 端口和用户已填的端口）互不相同：
+ * 冲突时在范围内顺延（random 到 max 后回绕到 min，choices 按列表顺序循环），所以结果由随机数唯一决定。
+ */
+export function allocatePorts(
+  plan: Plan,
+  scheme: LoadedScheme,
+  ctx: AllocateContext = {},
+): AllocateResult {
+  const rng = ctx.random ?? randomPort;
+  const slots = portSlots(plan, scheme);
+  const inputs = { ...plan.inputs };
+  const takenBy = new Map<string, Set<number>>();
+  const keyOf = (s: PortSlot) => s.hostId ?? s.role;
+  const takenFor = (s: PortSlot): Set<number> => {
+    let set = takenBy.get(keyOf(s));
+    if (!set) {
+      set = new Set();
+      if (s.hostId) set.add(sshPortFor(plan.security, s.hostId));
+      takenBy.set(keyOf(s), set);
+    }
+    return set;
+  };
+  // 先登记用户已填的端口
+  for (const s of slots) {
+    const n = Number((inputs[s.input] ?? '').trim());
+    if (Number.isInteger(n) && n > 0) takenFor(s).add(n);
+  }
+
+  const allocated: Record<string, string> = {};
+  for (const [name, def] of Object.entries(scheme.def.inputs)) {
+    if (def.type !== 'port' || !(def.random || def.choices)) continue;
+    if ((inputs[name] ?? '').trim()) continue;
+    const s = slots.find((x) => x.input === name);
+    if (!s) continue;
+    const taken = takenFor(s);
+    let port: number | undefined;
+    if (def.random) {
+      const { min, max } = def.random;
+      let p = rng(min, max);
+      for (let i = 0; i <= max - min; i++) {
+        if (!taken.has(p)) {
+          port = p;
+          break;
+        }
+        p = p >= max ? min : p + 1;
+      }
+    } else if (def.choices) {
+      const list = def.choices.map(Number);
+      const start = rng(0, list.length - 1);
+      for (let i = 0; i < list.length; i++) {
+        const p = list[(start + i) % list.length] as number;
+        if (!taken.has(p)) {
+          port = p;
+          break;
+        }
+      }
+    }
+    if (port === undefined) throw new Error(`没有可用的端口：${def.title}（${name}）`);
+    taken.add(port);
+    inputs[name] = String(port);
+    allocated[name] = String(port);
+  }
+  return { plan: { ...plan, inputs }, allocated };
+}
+
+/** 计划里还缺值的 random / choices 端口输入名。 */
+export function missingPortInputs(plan: Pick<Plan, 'inputs'>, scheme: LoadedScheme): string[] {
+  return Object.entries(scheme.def.inputs)
+    .filter(
+      ([name, def]) =>
+        def.type === 'port' && (def.random || def.choices) && !(plan.inputs[name] ?? '').trim(),
+    )
+    .map(([name]) => name);
+}

@@ -27,6 +27,9 @@ export function resolveInputs(
   const out: Record<string, string> = {};
   for (const [name, def] of Object.entries(scheme.def.inputs)) {
     const value = (given[name] ?? def.default ?? '').trim();
+    if (!value && def.type === 'port' && (def.random || def.choices)) {
+      throw new Error(`缺少端口：${def.title}（${name}）。运行向导，或在计划里填写`);
+    }
     if (!value) throw new Error(`缺少输入：${def.title}（${name}）`);
     const err = checkInputValue(def, value);
     if (err) throw new Error(err);

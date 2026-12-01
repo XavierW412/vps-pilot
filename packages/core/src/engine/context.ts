@@ -21,6 +21,8 @@ export interface RunContext {
   roleHosts: Record<string, HostRecord>;
   /** 部署计划的安全选项（securityTemplateValues 的结果） */
   security: Record<string, string>;
+  /** 部署计划的可选配置（featuresTemplateValues 的结果） */
+  features: Record<string, string>;
   planOptions: Pick<PlanOptions, 'agent' | 'agentConfirm'>;
   scheme: LoadedScheme;
   state: DeploymentState;

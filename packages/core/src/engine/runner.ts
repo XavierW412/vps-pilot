@@ -31,6 +31,7 @@ function templateCtx(ctx: RunContext): TemplateContext {
     roles: ctx.scheme.def.hosts,
     roleFacts: ctx.state.facts,
     security: ctx.security,
+    features: ctx.features,
   };
 }
 

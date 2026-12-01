@@ -42,14 +42,28 @@ export const ModuleSchema = z.object({
 });
 export type ModuleDef = z.infer<typeof ModuleSchema>;
 
-export const InputDefSchema = z.object({
-  type: z.enum(['string', 'port', 'hostname', 'enum', 'boolean']),
-  title: z.string(),
-  description: z.string().optional(),
-  default: z.string().optional(),
-  options: z.array(z.string()).optional(),
-  suggestions: z.array(z.string()).optional(),
-});
+export const InputDefSchema = z
+  .object({
+    type: z.enum(['string', 'port', 'hostname', 'enum', 'boolean']),
+    title: z.string(),
+    description: z.string().optional(),
+    default: z.string().optional(),
+    options: z.array(z.string()).optional(),
+    suggestions: z.array(z.string()).optional(),
+    /** port 类型：没有填写时在 [min, max] 内随机分配（allocatePorts） */
+    random: z
+      .object({ min: z.number().int().min(1).max(65535), max: z.number().int().min(1).max(65535) })
+      .refine((r) => r.min <= r.max, { message: 'random.min 不能大于 max' })
+      .optional(),
+    /** port 类型：没有填写时从这些端口里随机选一个 */
+    choices: z.array(z.string().regex(/^\d+$/)).min(1).optional(),
+  })
+  .refine((d) => (d.random === undefined && d.choices === undefined) || d.type === 'port', {
+    message: 'random / choices 只能用于 port 类型的输入',
+  })
+  .refine((d) => d.random === undefined || d.choices === undefined, {
+    message: 'random 与 choices 只能二选一',
+  });
 export type InputDef = z.infer<typeof InputDefSchema>;
 
 /** 多主机方案里，密钥属于哪个角色。 */

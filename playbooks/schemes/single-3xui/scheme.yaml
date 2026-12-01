@@ -9,9 +9,14 @@ hosts: [main]
 inputs:
   inboundPort:
     type: port
-    title: 入站端口
-    description: Reality 入站监听的 TCP 端口。443 通常最自然；被干扰时可换成其他端口。
-    default: "443"
+    title: 节点端口
+    description: Reality（TCP）与 Hysteria2（UDP）共用的端口号。默认在 20000–29999 随机分配，也可以指定（例如 443）。
+    random: { min: 20000, max: 29999 }
+  cdnPort:
+    type: port
+    title: CDN 回源端口
+    description: 开启 Cloudflare CDN 备用入口时，Cloudflare 回源到本机的 HTTPS 端口（Cloudflare 只支持固定的几个端口）。
+    choices: ["2053", "2083", "2087", "2096", "8443"]
   realityTarget:
     type: hostname
     title: Reality 伪装目标网站
@@ -43,7 +48,7 @@ secrets:
   panelUsername: { generate: token, length: 12 }
   panelPassword: { generate: token, length: 24 }
   panelBasePath: { generate: token, length: 18 }
-  panelPort: { generate: port, min: 20000, max: 60000 }
+  panelPort: { generate: port, min: 40000, max: 59999 }
   clientUuid: { generate: uuid }
   realityPrivateKey: { generate: x25519, pair: realityPublicKey }
   realityShortId: { generate: hex, length: 8 }

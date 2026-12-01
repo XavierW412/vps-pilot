@@ -4,6 +4,7 @@ import type { AgentEvent, AgentRuntime } from '../agent/runtime.js';
 import type { IncidentBook } from '../incidents/book.js';
 import { defaultSshPort, portInputValues } from '../plan/ssh-port.js';
 import {
+  featuresTemplateValues,
   type Plan,
   recommendedSecurity,
   type Security,
@@ -14,6 +15,7 @@ import { resolveInputs } from '../playbook/inputs.js';
 import { loadScheme } from '../playbook/loader.js';
 import type { StepOutcome } from '../playbook/output.js';
 import type { LoadedScheme, ResolvedStage, ResolvedStep, SecretDef } from '../playbook/types.js';
+import { cloudflareSecretKeys } from '../secrets/keys.js';
 import { Redactor, scrubForIncident } from '../secrets/redact.js';
 import type { Vault } from '../secrets/vault.js';
 import { type SshLike, SshSession, type SshTarget } from '../ssh/client.js';
@@ -334,12 +336,14 @@ export class Orchestrator {
       else this.deps.ui.warn(`方案 ${scheme.def.id} 没有输入 ${k}，已忽略`);
     }
     const plan: Plan = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       name: sanitizePlanName(`${opts.hostId}-${opts.schemeId}`),
+      topology: scheme.def.hosts.length > 1 ? 'relay' : 'single',
       scheme: opts.schemeId,
       hosts: { [scheme.def.hosts[0] as string]: opts.hostId },
       systemState: { [opts.hostId]: 'fresh' },
       security: opts.security ?? this.defaultSecurity(opts, scheme, inputs),
+      features: { cdn: false, relayOwnNode: false },
       inputs,
       options: { agent: !opts.noAgent, agentConfirm: true },
     };
@@ -458,6 +462,8 @@ export class Orchestrator {
     for (const m of Object.values(roleSecrets)) {
       for (const [k, v] of Object.entries(m)) redactor.add(k, v);
     }
+    // Cloudflare Token（开启 CDN 时用户在本机保存）：只登记脱敏，agent 不能使用
+    redactor.add('cloudflareApiToken', await vault.get(cloudflareSecretKeys.apiToken));
     for (const role of roles) {
       const hostId = plan.hosts[role] as string;
       redactor.add(
@@ -813,7 +819,8 @@ export class Orchestrator {
       state: p.state,
       facts: p.state.facts[role] as Record<string, string>,
       roleHosts: p.roleHosts,
-      security: securityTemplateValues(plan.security),
+      security: securityTemplateValues(plan.security, hostId),
+      features: featuresTemplateValues(plan.features),
       planOptions: { agent: plan.options.agent, agentConfirm: plan.options.agentConfirm },
       ssh: p.session,
       isRoot: who.stdout.trim() === '0',
@@ -903,6 +910,7 @@ export class Orchestrator {
     }
 
     const redactor = new Redactor();
+    redactor.add('cloudflareApiToken', await vault.get(cloudflareSecretKeys.apiToken));
     for (const role of roles) {
       const hostId = plan.hosts[role] as string;
       redactor.add(
