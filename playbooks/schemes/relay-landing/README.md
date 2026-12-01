@@ -46,7 +46,7 @@
 - 开启 `net.ipv4.ip_forward`（`/etc/sysctl.d/90-vps-pilot-forward.conf`）。
 - 规则：`meta l4proto { tcp, udp } th dport <relayPort> dnat ip to <落地机>:<landingPort>`；postrouting `masquerade` 限定落地机地址与端口（落地机看到的来源是中转机）。
 - DNAT 规则带 `fib daddr type local`（只改写目的地址是本机的包，容器访问外部同端口不受影响）。
-- **FORWARD 放行**：nftables 里一个链的 accept 不能阻止其他链的 drop，所以不在本表里放行：ufw 已开启时用 `ufw route allow proto tcp|udp to <落地机> port <landingPort>`（适配层 `fw_route_allow`，记录在 `/var/lib/vps-pilot/fw-route-allow`，reset 据此删除）；ufw 未开但 iptables FORWARD 默认 DROP（Docker）时，`vps-pilot-relay.service` 的 ExecStartPost 插入带 `vps-pilot-relay` 注释的 iptables 规则（落地机 tcp / udp 端口 + 已建立连接），ExecStop 删除，重启后保留。verify 检查规则真实存在（失败 `E_RELAY_FORWARD_BLOCKED`），并输出事实 `relay_egress_ip`（`ip route get <落地机>` 的 src）。
+- **FORWARD 放行**：nftables 里一个链的 accept 不能阻止其他链的 drop，所以不在本表里放行：ufw 已开启时用 `ufw route allow proto tcp|udp to <落地机> port <landingPort>`（适配层 `fw_route_allow`，记录在 `/var/lib/vps-pilot/fw-route-allow`，reset 据此删除）；ufw 未开但 iptables FORWARD 默认 DROP（Docker）时，`vps-pilot-relay.service` 的 ExecStartPost 插入带 `vps-pilot-relay` 注释的 iptables 规则（落地机 tcp / udp 端口 + 已建立连接），ExecStop 按注释标记清理 FORWARD 里所有本工具的规则，重启后保留；换 unit 前先停旧服务，防火墙方式变化后不会残留旧规则。verify 检查规则真实存在（失败 `E_RELAY_FORWARD_BLOCKED`），并输出事实 `relay_egress_ip`（`ip route get <落地机>` 的 src）。
 - 规则变化后（conntrack 命令存在时，包经适配层安装）执行 `conntrack -D -p udp --orig-port-dst <relayPort>` 清理旧 UDP 连接跟踪，失败忽略。
 - **check**：规则文件与 unit 一致、表已加载、ip_forward=1、服务已启用。
 - **apply 前置检查**：中转机本地没有程序占用该端口；中转机能连上落地机。
@@ -55,7 +55,7 @@
 
 ### landing-allow-relay（落地机）
 
-- 独立表 `inet vps_pilot_landing`：节点端口列表（`ports`，逗号分隔）的 TCP + UDP 只接受中转机来源地址集合（配置地址解析结果 ∪ 探测到的公网地址 ∪ 中转机访问落地机的出口地址，NAT 时不一致会警告），其余丢弃（CDN 回源端口将来另加 Cloudflare 规则，不在这个列表）；由 `vps-pilot-landing-allow.service` 开机加载。
+- 独立表 `inet vps_pilot_landing`：节点端口列表（`ports`，逗号分隔）的 TCP + UDP 只接受中转机来源地址集合（配置地址解析结果 ∪ 探测到的公网地址 ∪ 中转机访问落地机的出口地址，NAT 时不一致会警告；出口地址是内网地址而落地机在公网时不放行；`public_ipv4` / `relay_egress_ip` 事实缺失时取空，单独 `--only` 执行也可以），其余丢弃（CDN 回源端口将来另加 Cloudflare 规则，不在这个列表）；由 `vps-pilot-landing-allow.service` 开机加载。
 - **错误码**：`E_ALLOW_RESOLVE`、`E_ALLOW_PORTS`、`E_ALLOW_NFT`、`E_ALLOW_NOT_LOADED`
 
 ## 注意

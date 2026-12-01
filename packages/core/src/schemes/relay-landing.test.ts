@@ -314,6 +314,25 @@ describe('relay-landing 编排（假 SSH）：relayOwnNode 开', () => {
   });
 });
 
+describe('relay-landing：单独执行 lockdown（中转机的出口地址事实缺失）', () => {
+  it('relay_egress_ip / public_ipv4 缺失时取空串，不报 E_TEMPLATE', async () => {
+    const h = await setup();
+    // 先完整跑一遍，再清掉中转机的这两个事实，只执行落地机的 lockdown 步骤
+    const first = await h.orch.run(relayPlan(false));
+    expect(first.ok, first.message).toBe(true);
+    delete first.state.facts.relay?.relay_egress_ip;
+    delete first.state.facts.relay?.public_ipv4;
+    h.deployments.save(first.state);
+    h.net.scripts.length = 0;
+    const res = await h.orch.run(relayPlan(false), { only: 'landing:landing-allow-relay' });
+    expect(res.ok, res.message).toBe(true);
+    const allow = scriptOf(h, 'h-landing', 'relay-landing/landing-allow-relay');
+    expect(allow).toMatch(/export WITH_RELAY_PUBLIC_IP=''\n/);
+    expect(allow).toMatch(/export WITH_RELAY_EGRESS_IP=''\n/);
+    expect(allow).toMatch(/export WITH_LANDING_ADDRESS=10\.0\.0\.2\n/);
+  });
+});
+
 describe('密钥日志脱敏：同名密钥两个角色各一份', () => {
   it('两台机器的同名密钥都不会明文进日志', async () => {
     const h = await setup();

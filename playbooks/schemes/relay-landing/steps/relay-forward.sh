@@ -87,9 +87,8 @@ EOT
   fi
   printf 'ExecStop=-/usr/sbin/nft delete table ip vps_pilot_relay\n'
   if [[ "$mode" == "iptables" ]]; then
-    while IFS= read -r rule; do
-      printf "ExecStop=-/bin/sh -c 'iptables -D FORWARD %s'\n" "$rule"
-    done < <(relay__ipt_rules "$ip")
+    # 按注释标记清理 FORWARD 里所有本工具的规则（不管之前是哪个落地机 / 端口加的）；$$ 是 systemd 对 $ 的转义
+    printf '%s\n' "ExecStop=-/bin/sh -c 'iptables -S FORWARD | grep -F -- ${RELAY_IPT_TAG} | sed \"s/^-A /-D /\" | while IFS= read -r r; do iptables \$\$r; done'"
   fi
   cat <<EOT
 
@@ -186,6 +185,10 @@ step_apply() {
   mode="$(relay__fw_mode)"
   if [[ "$mode" == "ufw" ]]; then
     relay__ufw_route_apply "$ip"
+  fi
+  # 换 unit 之前先停旧服务：停止时执行的是旧 unit 的 ExecStop，能清掉防火墙方式变化前留下的 iptables 规则
+  if [[ -f "$RELAY_UNIT" ]]; then
+    systemctl stop vps-pilot-relay >/dev/null 2>&1 || true
   fi
   mkdir -p "$RELAY_DIR"
   relay__ruleset "$ip" >"$RELAY_NFT"

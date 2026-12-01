@@ -5,7 +5,8 @@
 # 端口是列表（逗号分隔）：以后 CDN 回源端口会另加一条只放行 Cloudflare 的规则，不放进这个列表。
 # 放行的来源是“中转机可能的出口地址”集合：中转机地址的解析结果 ∪ 中转机探测到的公网地址（WITH_RELAY_PUBLIC_IP）
 # ∪ 中转机访问落地机时的本机出口地址（WITH_RELAY_EGRESS_IP）。NAT / 多网卡时这几个地址可能不同，只认其一会把中转机自己拦在外面。
-# 输入：WITH_RELAY_ADDRESS、WITH_RELAY_PUBLIC_IP、WITH_RELAY_EGRESS_IP（后两个可为空）、WITH_PORTS（例如 "24680" 或 "24680,24681"）
+# 出口地址是内网地址（RFC1918 / CGNAT）而本机地址（WITH_LANDING_ADDRESS）不是内网地址时，该出口地址不会出现在落地机看到的来源里，不放行。
+# 输入：WITH_RELAY_ADDRESS、WITH_LANDING_ADDRESS、WITH_RELAY_PUBLIC_IP、WITH_RELAY_EGRESS_IP（后两个可为空）、WITH_PORTS（例如 "24680" 或 "24680,24681"）
 
 ALLOW_DIR=/etc/vps-pilot
 ALLOW_NFT="${ALLOW_DIR}/landing-allow.nft"
@@ -20,6 +21,18 @@ allow__relay_ip() {
   fi
 }
 
+# 是否私有 / CGNAT 地址：10/8、172.16/12、192.168/16、100.64/10
+allow__is_private() {
+  local a b
+  IFS=. read -r a b _ _ <<<"$1"
+  [[ "$a" =~ ^[0-9]+$ && "${b:-}" =~ ^[0-9]+$ ]] || return 1
+  ((a == 10)) && return 0
+  ((a == 172 && b >= 16 && b <= 31)) && return 0
+  ((a == 192 && b == 168)) && return 0
+  ((a == 100 && b >= 64 && b <= 127)) && return 0
+  return 1
+}
+
 # 来源地址集合 "a, b"（去重，只收 IPv4；解析失败输出空并返回 1）
 allow__relay_set() {
   local ip item out=""
@@ -27,6 +40,12 @@ allow__relay_set() {
   [[ -n "$ip" ]] || return 1
   for item in "$ip" "${WITH_RELAY_PUBLIC_IP:-}" "${WITH_RELAY_EGRESS_IP:-}"; do
     [[ "$item" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    # 中转机的内网出口地址：落地机在公网时看到的来源不会是它（NAT 之后是公网地址），不放行
+    if [[ "$item" == "${WITH_RELAY_EGRESS_IP:-}" && "$item" != "$ip" ]] &&
+      [[ -n "${WITH_LANDING_ADDRESS:-}" ]] &&
+      allow__is_private "$item" && ! allow__is_private "${WITH_LANDING_ADDRESS}"; then
+      continue
+    fi
     case ", ${out}, " in
       *", ${item}, "*) ;;
       *) out="${out:+${out}, }${item}" ;;

@@ -1,6 +1,7 @@
 /**
  * 参数模板：${inputs.x}、${facts.x}、${lock.a.b.c}、${host.x}、${hosts.<角色>.x}、${security.x}、${features.x}；
  * ${facts.<角色>.x} 在第一段是角色名时取该角色的事实，否则整个路径是当前主机的事实键。
+ * 事实路径末尾加 ? 表示可缺省：事实还不存在时取空串（例如 ${facts.relay.relay_egress_ip?}），不报错。
  * 解析结果统一是字符串：数组用逗号连接；对象（值为数组）用 "k:v1,v2;k2:..." 表示。
  */
 export interface TemplateContext {
@@ -42,47 +43,55 @@ function lookup(root: unknown, path: string[]): unknown {
 }
 
 export function resolveTemplate(template: string, ctx: TemplateContext): string {
-  return template.replace(/\$\{([a-zA-Z]+)\.([^}]+)\}/g, (whole, scope: string, path: string) => {
-    const parts = path.split('.');
-    let value: unknown;
-    switch (scope) {
-      case 'inputs':
-        value = ctx.inputs[path];
-        break;
-      case 'facts': {
-        const role = parts[0] as string;
-        const isRole = ctx.roles ? ctx.roles.includes(role) : Boolean(ctx.roleFacts?.[role]);
-        if (parts.length >= 2 && isRole) {
-          const name = parts.slice(1).join('.');
-          value = ctx.roleFacts?.[role]?.[name];
-          if (value === undefined && ctx.roles) throw new Error(`角色 ${role} 还没有事实 ${name}`);
-        } else value = ctx.facts[path];
-        break;
+  return template.replace(
+    /\$\{([a-zA-Z]+)\.([^}]+)\}/g,
+    (whole, scope: string, rawPath: string) => {
+      // facts 路径末尾的 ? = 可缺省
+      const optional = scope === 'facts' && rawPath.endsWith('?');
+      const path = optional ? rawPath.slice(0, -1) : rawPath;
+      const parts = path.split('.');
+      let value: unknown;
+      switch (scope) {
+        case 'inputs':
+          value = ctx.inputs[path];
+          break;
+        case 'facts': {
+          const role = parts[0] as string;
+          const isRole = ctx.roles ? ctx.roles.includes(role) : Boolean(ctx.roleFacts?.[role]);
+          if (parts.length >= 2 && isRole) {
+            const name = parts.slice(1).join('.');
+            value = ctx.roleFacts?.[role]?.[name];
+            if (value === undefined && optional) value = '';
+            if (value === undefined && ctx.roles)
+              throw new Error(`角色 ${role} 还没有事实 ${name}`);
+          } else value = ctx.facts[path] ?? (optional ? '' : undefined);
+          break;
+        }
+        case 'host':
+          value = ctx.host?.[path];
+          break;
+        case 'hosts':
+          value =
+            parts.length >= 2
+              ? ctx.hosts?.[parts[0] as string]?.[parts.slice(1).join('.')]
+              : undefined;
+          break;
+        case 'security':
+          value = ctx.security?.[path];
+          break;
+        case 'features':
+          value = ctx.features?.[path];
+          break;
+        case 'lock':
+          value = lookup(ctx.lock, parts);
+          break;
+        default:
+          throw new Error(`未知的模板作用域：${whole}`);
       }
-      case 'host':
-        value = ctx.host?.[path];
-        break;
-      case 'hosts':
-        value =
-          parts.length >= 2
-            ? ctx.hosts?.[parts[0] as string]?.[parts.slice(1).join('.')]
-            : undefined;
-        break;
-      case 'security':
-        value = ctx.security?.[path];
-        break;
-      case 'features':
-        value = ctx.features?.[path];
-        break;
-      case 'lock':
-        value = lookup(ctx.lock, parts);
-        break;
-      default:
-        throw new Error(`未知的模板作用域：${whole}`);
-    }
-    if (value === undefined) throw new Error(`模板变量没有值：${whole}`);
-    return stringify(value);
-  });
+      if (value === undefined) throw new Error(`模板变量没有值：${whole}`);
+      return stringify(value);
+    },
+  );
 }
 
 export function isTruthy(value: string): boolean {

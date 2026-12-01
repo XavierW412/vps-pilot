@@ -43,6 +43,8 @@ M1 完成标志（维护者，记录到 docs/test-reports/，格式见 docs/test
 - [ ] 部署中途中断（Ctrl+C / 断网）后 `plan run <名称> --resume` 能续跑
 - [ ] Ubuntu 24.04（ssh.socket）上改端口
 
+- relay-landing（P2）：Docker 使用 nftables 后端时，`iptables -S FORWARD` 检测不到 FORWARD DROP（脚本会判为不需要放行，转发可能被拦）；`ufw route allow` 之后 `ufw status` 里 `ALLOW FWD` 行的输出格式需要真机确认（`fw_route_allows` 按 `IP 端口/协议 ALLOW FWD` 匹配）。
+
 既有待验证项：
 
 - [x] lisa（Ubuntu 22.04）重装后用 `--no-agent` 从头跑通 23 步

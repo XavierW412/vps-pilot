@@ -71,6 +71,25 @@ export function migrateState(raw: DeploymentStateV1 | DeploymentState): Deployme
 /** 部署记录的位置：单机按“主机 + 方案”，多主机计划按计划名。 */
 export type DeploymentRef = { hostId: string; schemeId: string } | { planName: string };
 
+const stepDone = (st: StepRecord | undefined) => st?.status === 'ok' || st?.status === 'satisfied';
+
+/** 该角色的 3x-ui 是否装成功（有面板）。 */
+function installed(state: DeploymentState, role: string): boolean {
+  return Object.entries(state.steps).some(
+    ([k, v]) => k.startsWith(`${role}:`) && k.endsWith('/install-3xui') && stepDone(v),
+  );
+}
+
+/** 该角色是否已经“装上东西”：装了 3x-ui，或（中转机）转发已配好。 */
+function roleDeployed(state: DeploymentState, role: string): boolean {
+  return (
+    installed(state, role) ||
+    Object.entries(state.steps).some(
+      ([k, v]) => k.startsWith(`${role}:`) && k.endsWith('/relay-forward') && stepDone(v),
+    )
+  );
+}
+
 /** 多主机计划的目录名（主机 id 不允许使用，见 HostStore.upsert）。 */
 export const PLANS_DIR = '_plans';
 
@@ -157,23 +176,41 @@ export class DeploymentStore {
     return this.listPlanStates(schemeId).find((st) => same(st.hosts, hosts)) ?? null;
   }
 
-  /** reset 之后：清除包含这台主机的所有多主机计划的部署状态（密钥保留）。 */
-  clearPlansOn(hostId: string): void {
+  /**
+   * reset 某台主机之后：只删除多主机计划状态里该主机所在角色的步骤记录和事实，其他角色保留
+   * （落地机仍算已部署、面板凭据和端口仍可沿用）；所有角色都被 reset 后才删除整个计划状态。
+   */
+  resetHostInPlans(hostId: string): void {
     const plans = join(this.dir, 'deployments', PLANS_DIR);
     if (!existsSync(plans)) return;
     for (const entry of readdirSync(plans, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
+      let st: DeploymentState | null;
       try {
-        const st = this.load({ planName: entry.name });
-        if (st && Object.values(st.hosts).includes(hostId)) this.clear({ planName: entry.name });
+        st = this.load({ planName: entry.name });
       } catch {
-        // 损坏的状态文件：忽略
+        continue; // 损坏的状态文件：忽略
       }
+      if (!st) continue;
+      const roles = Object.entries(st.hosts)
+        .filter(([, id]) => id === hostId)
+        .map(([role]) => role);
+      if (!roles.length) continue;
+      for (const role of roles) {
+        for (const key of Object.keys(st.steps)) {
+          if (key.startsWith(`${role}:`)) delete st.steps[key];
+        }
+        st.facts[role] = {};
+      }
+      delete st.completedAt;
+      if (Object.keys(st.steps).length === 0) this.clear({ planName: entry.name });
+      else this.save(st);
     }
   }
 
   /**
    * 这台主机上除 schemeId 之外的其他方案的部署记录（单机状态 + 多主机计划状态；reset 方案不算）。
+   * 只统计“已经装上东西”的记录（install-3xui / relay-forward 成功）：probe 阶段就失败的旧部署不拦。
    * 用来阻止“在已部署过别的方案的主机上直接部署新方案”（会改掉原来的面板凭据 / 节点配置）。
    */
   otherSchemesOn(hostId: string, schemeId: string): string[] {
@@ -183,7 +220,10 @@ export class DeploymentStore {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
         try {
-          if (this.load(hostId, entry.name)) found.add(entry.name);
+          const st = this.load(hostId, entry.name);
+          if (st && Object.keys(st.hosts).some((role) => roleDeployed(st, role))) {
+            found.add(entry.name);
+          }
         } catch {
           // 损坏的状态文件：当作没有
         }
@@ -195,7 +235,11 @@ export class DeploymentStore {
         if (!entry.isDirectory()) continue;
         try {
           const st = this.load({ planName: entry.name });
-          if (st && Object.values(st.hosts).includes(hostId)) found.add(st.schemeId);
+          if (!st) continue;
+          const roles = Object.entries(st.hosts)
+            .filter(([, id]) => id === hostId)
+            .map(([role]) => role);
+          if (roles.some((role) => roleDeployed(st, role))) found.add(st.schemeId);
         } catch {
           // 同上
         }
@@ -211,18 +255,13 @@ export class DeploymentStore {
    * 没有则返回 undefined。
    */
   panelSchemeOf(hostId: string): string | undefined {
-    const done = (st: DeploymentState['steps'][string] | undefined) =>
-      st?.status === 'ok' || st?.status === 'satisfied';
     const single = this.load(hostId, 'single-3xui');
-    if (
-      single &&
-      Object.entries(single.steps).some(([k, v]) => k.endsWith('/install-3xui') && done(v))
-    ) {
+    if (single && Object.keys(single.hosts).some((role) => installed(single, role))) {
       return 'single-3xui';
     }
     for (const st of this.listPlanStates('relay-landing')) {
       for (const [role, id] of Object.entries(st.hosts)) {
-        if (id === hostId && done(st.steps[`${role}:single-3xui/install-3xui`])) return st.schemeId;
+        if (id === hostId && installed(st, role)) return st.schemeId;
       }
     }
     return single ? 'single-3xui' : undefined;

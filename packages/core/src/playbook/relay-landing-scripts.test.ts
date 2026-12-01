@@ -110,13 +110,16 @@ describe.skipIf(!hasBash)('relay-forward：规则文本', () => {
     const start = r.out.split('\n').filter((l) => l.startsWith('ExecStartPost='));
     const stop = r.out.split('\n').filter((l) => l.startsWith('ExecStop=-/bin/sh'));
     expect(start).toHaveLength(3);
-    expect(stop).toHaveLength(3);
+    expect(stop).toHaveLength(1);
     expect(start[0]).toContain('iptables -C FORWARD -d 10.0.0.2 -p tcp --dport 25001');
     expect(start[0]).toContain('|| iptables -I FORWARD 1 -d 10.0.0.2 -p tcp --dport 25001');
     expect(start[1]).toContain('-p udp --dport 25001');
     expect(start[2]).toContain('--ctstate ESTABLISHED,RELATED');
     expect(start.every((l) => l.includes('--comment vps-pilot-relay'))).toBe(true);
-    expect(stop[0]).toContain('iptables -D FORWARD -d 10.0.0.2 -p tcp --dport 25001');
+    // 停止时按注释标记清理所有本工具的 FORWARD 规则（$$ 是 systemd 对 $ 的转义）
+    expect(stop[0]).toContain('iptables -S FORWARD | grep -F -- vps-pilot-relay');
+    expect(stop[0]).toContain('sed "s/^-A /-D /"');
+    expect(stop[0]).toContain('iptables $$r');
   });
 });
 
@@ -156,6 +159,20 @@ pkg_install() { echo "pkg_install $*" >>"$CASE/log"; }`;
     expect(log).toContain('conntrack -D -p udp --orig-port-dst 24001');
     expect(readFileSync(join(r.dir, 'etc', 'relay.nft'), 'utf8')).toContain(
       'th dport 24001 dnat ip to 10.0.0.2:25001',
+    );
+  });
+
+  it('换 unit 之前先停旧服务（旧 unit 的 ExecStop 清掉旧规则）；没有旧 unit 时不停', () => {
+    commonStubs();
+    stub('ufw', 'echo "Status: inactive"');
+    stub('iptables', 'echo "-P FORWARD ACCEPT"');
+    const first = run([RELAY], `${setup()}\nstep_apply`, relayEnv);
+    expect(readFileSync(join(first.dir, 'log'), 'utf8')).not.toContain('systemctl stop');
+    const again = run([RELAY], `${setup()}\ntouch "$RELAY_UNIT"\nstep_apply`, relayEnv);
+    const log = readFileSync(join(again.dir, 'log'), 'utf8');
+    expect(log.indexOf('systemctl stop vps-pilot-relay')).toBeGreaterThan(-1);
+    expect(log.indexOf('systemctl stop vps-pilot-relay')).toBeLessThan(
+      log.indexOf('systemctl restart vps-pilot-relay'),
     );
   });
 
@@ -252,6 +269,29 @@ describe.skipIf(!hasBash)('landing-allow-relay：规则文本', () => {
     expect(set({ WITH_RELAY_PUBLIC_IP: '10.0.0.1', WITH_RELAY_EGRESS_IP: '' })).toBe('10.0.0.1');
     expect(set({ WITH_RELAY_PUBLIC_IP: '', WITH_RELAY_EGRESS_IP: '1.1.1.1' })).toBe(
       '10.0.0.1, 1.1.1.1',
+    );
+  });
+
+  it('出口地址是内网地址且落地机在公网：不放行出口地址；落地机也在内网则放行', () => {
+    const set = (extra: Record<string, string>) =>
+      run([ALLOW], 'allow__relay_set', { ...env, WITH_RELAY_EGRESS_IP: '10.0.0.77', ...extra }).out;
+    // 落地机在公网：内网出口地址不放行
+    expect(set({ WITH_LANDING_ADDRESS: '8.8.8.8' })).toBe('10.0.0.1');
+    for (const priv of ['172.16.0.5', '172.31.255.1', '192.168.1.2', '100.64.0.9', '100.127.1.1']) {
+      expect(set({ WITH_LANDING_ADDRESS: '8.8.8.8', WITH_RELAY_EGRESS_IP: priv })).toBe('10.0.0.1');
+    }
+    // 不是私有段：照常放行
+    expect(set({ WITH_LANDING_ADDRESS: '8.8.8.8', WITH_RELAY_EGRESS_IP: '172.32.0.1' })).toBe(
+      '10.0.0.1, 172.32.0.1',
+    );
+    expect(set({ WITH_LANDING_ADDRESS: '8.8.8.8', WITH_RELAY_EGRESS_IP: '100.128.0.1' })).toBe(
+      '10.0.0.1, 100.128.0.1',
+    );
+    // 落地机也在内网：内网出口地址有意义，放行
+    expect(set({ WITH_LANDING_ADDRESS: '10.0.0.2' })).toBe('10.0.0.1, 10.0.0.77');
+    // 出口地址与配置地址相同时不受影响
+    expect(set({ WITH_LANDING_ADDRESS: '8.8.8.8', WITH_RELAY_EGRESS_IP: '10.0.0.1' })).toBe(
+      '10.0.0.1',
     );
   });
 

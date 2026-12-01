@@ -298,3 +298,23 @@ describe('模板新作用域', () => {
     expect(() => resolveTemplate('${hosts.landing}', ctx)).toThrow(/没有值/);
   });
 });
+
+describe('模板：可缺省的事实（末尾 ?）', () => {
+  const base = {
+    inputs: {},
+    facts: { mine: 'x' },
+    lock: {},
+    roles: ['relay', 'landing'],
+    roleFacts: { relay: { a: '1' }, landing: {} },
+  };
+
+  it('事实存在时取值；缺失时取空串；不写 ? 时缺失仍然报错', () => {
+    expect(resolveTemplate('${facts.relay.a?}', base)).toBe('1');
+    expect(resolveTemplate('[${facts.relay.nope?}]', base)).toBe('[]');
+    expect(resolveTemplate('[${facts.landing.nope?}]', base)).toBe('[]');
+    expect(resolveTemplate('[${facts.nope?}]', base)).toBe('[]');
+    expect(resolveTemplate('${facts.mine?}', base)).toBe('x');
+    expect(() => resolveTemplate('${facts.relay.nope}', base)).toThrow(/还没有事实/);
+    expect(() => resolveTemplate('${facts.nope}', base)).toThrow(/没有值/);
+  });
+});

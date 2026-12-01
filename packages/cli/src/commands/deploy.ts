@@ -553,7 +553,7 @@ export function registerDeployCommands(program: Command, getEnv: () => Promise<E
       });
       if (!process.exitCode) {
         for (const s of listSchemes()) if (s.id !== 'reset') env.deployments.clear(host, s.id);
-        env.deployments.clearPlansOn(host);
+        env.deployments.resetHostInPlans(host);
         p.log.info('已清除这台主机的部署记录（凭据保留，重新部署时不变）');
       }
     });

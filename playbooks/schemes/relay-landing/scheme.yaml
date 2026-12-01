@@ -159,8 +159,10 @@ pipeline:
         estimateSec: 8
         with:
           relayAddress: ${hosts.relay.address}
-          relayPublicIp: ${facts.relay.public_ipv4}
-          relayEgressIp: ${facts.relay.relay_egress_ip}
+          # 末尾的 ? 表示事实缺失时取空（例如单独 --only 执行本步骤）
+          relayPublicIp: ${facts.relay.public_ipv4?}
+          relayEgressIp: ${facts.relay.relay_egress_ip?}
+          landingAddress: ${host.address}
           ports: ${inputs.landingPort}
 
   # 第 6 阶段：本机验证（经中转机）并导出。本地步骤的密钥取自 exitRole 对应的角色
