@@ -197,6 +197,10 @@ describe('deployedByUs', () => {
     const ours = deployedByUs(p, single, mk(partial));
     expect(detectConflicts(p, single, facts, { deployedByUs: ours })).toEqual([]);
     const none = deployedByUs(p, single, mk(null));
-    expect(detectConflicts(p, single, facts, { deployedByUs: none }).length).toBeGreaterThan(0);
+    // 没有本地记录时，远端安装标记（inv_3xui_ours）仍能识别出是自己的
+    expect(detectConflicts(p, single, facts, { deployedByUs: none })).toEqual([]);
+    // 两者都没有：报冲突
+    const foreign = { main: { ...facts.main, inv_3xui_ours: '0' } };
+    expect(detectConflicts(p, single, foreign, { deployedByUs: none }).length).toBeGreaterThan(0);
   });
 });
