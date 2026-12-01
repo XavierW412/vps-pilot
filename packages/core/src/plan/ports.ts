@@ -99,7 +99,7 @@ export function nodePortUses(
 export function inapplicablePortInputs(plan: PlanShape, scheme: LoadedScheme): string[] {
   const slots = portSlots(plan, scheme);
   return Object.entries(scheme.def.inputs)
-    .filter(([name, def]) => def.type === 'port' && (def.random || def.choices))
+    .filter(([, def]) => def.type === 'port' && (def.random || def.choices))
     .map(([name]) => name)
     .filter((name) => !slots.find((s) => s.input === name)?.applicable);
 }
