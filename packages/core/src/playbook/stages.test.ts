@@ -59,7 +59,7 @@ describe('relay-landing 正式方案', () => {
       ['finish', 'local'],
     ]);
     expect(s.stages[2]?.whenRaw).toBe('${features.relayOwnNode}');
-    expect(s.stages[4]?.whenRaw).toBe('${inputs.landingAllowRelayOnly}');
+    expect(s.stages[4]?.whenRaw).toBeUndefined();
     expect(s.steps).toEqual(s.stages.flatMap((x) => x.steps));
   });
 

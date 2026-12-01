@@ -78,9 +78,13 @@ export async function runStep(
       result = failed('E_LOCAL_ACTION', err instanceof Error ? err.message : String(err));
     }
   } else {
-    // 钩子按步骤来源方案查找（复用其他方案的步骤时用它自己的钩子）
+    // 钩子按步骤来源方案查找（复用其他方案的步骤时用它自己的钩子）。
+    // 传给钩子的上下文去掉 secretsByRole：远程脚本的密钥只可能来自本角色
     const hooks = schemeHooks.get(step.origin.id);
-    const secrets = { ...ctx.secrets, ...(hooks?.extraSecrets?.(ctx, withParams) ?? {}) };
+    const secrets = {
+      ...ctx.secrets,
+      ...(hooks?.extraSecrets?.({ ...ctx, secretsByRole: undefined }, withParams) ?? {}),
+    };
     const script = composeScript(
       step,
       {

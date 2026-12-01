@@ -175,3 +175,29 @@ export function detectConflicts(
   }
   return out;
 }
+
+/**
+ * 计划里的主机已经部署过其他方案（本地部署记录里有）：直接部署会改掉原来的面板凭据 / 节点配置，作为 error 阻止。
+ * 不依赖远端事实，由调用方根据本地部署记录传入：角色 → 其他方案 id 列表。
+ */
+export function otherSchemeConflicts(
+  plan: Pick<Plan, 'hosts'>,
+  scheme: Pick<LoadedScheme, 'def'>,
+  others: Record<string, string[]>,
+): Conflict[] {
+  const out: Conflict[] = [];
+  for (const role of scheme.def.hosts) {
+    const hostId = plan.hosts[role];
+    const list = others[role] ?? [];
+    if (!hostId || !list.length) continue;
+    out.push({
+      role,
+      hostId,
+      severity: 'error',
+      code: 'E_OTHER_SCHEME_DEPLOYED',
+      message: `主机 ${hostId} 已部署过其他方案（${list.join('、')}），直接部署 ${scheme.def.id} 会改掉原来的面板凭据和节点配置`,
+      suggestion: `先对该主机运行 vps-pilot reset ${hostId}，再部署`,
+    });
+  }
+  return out;
+}

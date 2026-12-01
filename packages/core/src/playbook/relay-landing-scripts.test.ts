@@ -69,55 +69,63 @@ const relayEnv = {
 };
 
 describe.skipIf(!hasBash)('relay-forward：规则文本', () => {
-  it('TCP + UDP 的 DNAT，masquerade 限定落地机与端口；不需要时没有 forward 链', () => {
-    const r = run([RELAY], 'relay__ruleset 10.0.0.2 0', relayEnv);
+  it('TCP + UDP 的 DNAT（只改写本机地址），masquerade 限定落地机与端口；表里没有 forward 链', () => {
+    const r = run([RELAY], 'relay__ruleset 10.0.0.2', relayEnv);
     expect(r.status, r.err).toBe(0);
-    expect(r.out).toContain('meta l4proto { tcp, udp } th dport 24001 dnat ip to 10.0.0.2:25001');
+    expect(r.out).toContain(
+      'fib daddr type local meta l4proto { tcp, udp } th dport 24001 dnat ip to 10.0.0.2:25001',
+    );
     expect(r.out).toContain(
       'ip daddr 10.0.0.2 meta l4proto { tcp, udp } th dport 25001 masquerade',
     );
     expect(r.out).not.toContain('chain forward');
   });
 
-  it('需要时带 forward 链放行', () => {
-    const r = run([RELAY], 'relay__ruleset 10.0.0.2 1', relayEnv);
-    expect(r.out).toContain('type filter hook forward priority filter - 1');
-    expect(r.out).toContain('ct status dnat accept');
-    expect(r.out).toContain('ct state established,related accept');
+  it.skipIf(!nftCheckable)('规则文本通过 nft -c 语法检查', () => {
+    const r = run([RELAY], 'relay__ruleset 10.0.0.2 > "$CASE/r.nft"', relayEnv);
+    expect(r.status, r.err).toBe(0);
+    const c = spawnSync('unshare', ['-rn', 'nft', '-c', '-f', join(r.dir, 'r.nft')], {
+      encoding: 'utf8',
+    });
+    expect(c.status, c.stderr).toBe(0);
   });
 
-  it.skipIf(!nftCheckable)('两种规则文本都通过 nft -c 语法检查', () => {
-    for (const fwd of ['0', '1']) {
-      const r = run([RELAY], `relay__ruleset 10.0.0.2 ${fwd} > "$CASE/r.nft"`, relayEnv);
-      expect(r.status, r.err).toBe(0);
-      const c = spawnSync('unshare', ['-rn', 'nft', '-c', '-f', join(r.dir, 'r.nft')], {
-        encoding: 'utf8',
-      });
-      expect(c.status, c.stderr).toBe(0);
-    }
-  });
-
-  it('ufw active 或 iptables FORWARD 默认 DROP 时需要 forward 链，否则不需要', () => {
+  it('fw_mode：ufw active → ufw；ufw 未开且 iptables FORWARD DROP → iptables；否则 none', () => {
     stub('ufw', 'echo "Status: active"');
     stub('iptables', 'echo "-P FORWARD ACCEPT"');
-    expect(run([RELAY], 'relay__wanted 10.0.0.2', relayEnv).out).toContain('chain forward');
+    expect(run([RELAY], 'relay__fw_mode', relayEnv).out).toBe('ufw');
     stub('ufw', 'echo "Status: inactive"');
-    expect(run([RELAY], 'relay__wanted 10.0.0.2', relayEnv).out).not.toContain('chain forward');
+    expect(run([RELAY], 'relay__fw_mode', relayEnv).out).toBe('none');
     stub('iptables', 'echo "-P FORWARD DROP"');
-    expect(run([RELAY], 'relay__wanted 10.0.0.2', relayEnv).out).toContain('chain forward');
+    expect(run([RELAY], 'relay__fw_mode', relayEnv).out).toBe('iptables');
+  });
+
+  it('unit：none / ufw 没有 iptables 行；iptables 方式带 ExecStartPost / ExecStop（含注释标记、tcp 与 udp）', () => {
+    for (const mode of ['none', 'ufw']) {
+      const r = run([RELAY], `relay__unit 10.0.0.2 ${mode}`, relayEnv);
+      expect(r.out).toContain('ExecStart=/usr/sbin/nft -f /etc/vps-pilot/relay.nft');
+      expect(r.out).not.toContain('iptables');
+    }
+    const r = run([RELAY], 'relay__unit 10.0.0.2 iptables', relayEnv);
+    const start = r.out.split('\n').filter((l) => l.startsWith('ExecStartPost='));
+    const stop = r.out.split('\n').filter((l) => l.startsWith('ExecStop=-/bin/sh'));
+    expect(start).toHaveLength(3);
+    expect(stop).toHaveLength(3);
+    expect(start[0]).toContain('iptables -C FORWARD -d 10.0.0.2 -p tcp --dport 25001');
+    expect(start[0]).toContain('|| iptables -I FORWARD 1 -d 10.0.0.2 -p tcp --dport 25001');
+    expect(start[1]).toContain('-p udp --dport 25001');
+    expect(start[2]).toContain('--ctstate ESTABLISHED,RELATED');
+    expect(start.every((l) => l.includes('--comment vps-pilot-relay'))).toBe(true);
+    expect(stop[0]).toContain('iptables -D FORWARD -d 10.0.0.2 -p tcp --dport 25001');
   });
 });
 
-describe.skipIf(!hasBash)('relay-forward：apply / check / conntrack', () => {
-  const setup = (extra = '') => `
+describe.skipIf(!hasBash)('relay-forward：apply / check / verify', () => {
+  const setup = () => `
 RELAY_DIR="$CASE/etc"; RELAY_NFT="$RELAY_DIR/relay.nft"; RELAY_UNIT="$CASE/relay.service"; RELAY_SYSCTL="$CASE/fwd.conf"
 relay__landing_reachable() { return 0; }
-pkg_install() { echo "pkg_install $*" >>"$CASE/log"; }
-${extra}`;
-
-  it('apply 写规则、重启服务、清 UDP conntrack；随后 check 为真（幂等）', () => {
-    stub('ufw', 'echo "Status: inactive"');
-    stub('iptables', 'echo "-P FORWARD ACCEPT"');
+pkg_install() { echo "pkg_install $*" >>"$CASE/log"; }`;
+  const commonStubs = () => {
     stub('ss', 'exit 0');
     stub(
       'nft',
@@ -126,9 +134,21 @@ ${extra}`;
     stub('systemctl', 'echo "systemctl $*" >>"$CASE/log"; exit 0');
     stub('sysctl', 'if [ "$1" = -n ]; then echo 1; else echo "sysctl $*" >>"$CASE/log"; fi');
     stub('conntrack', 'echo "conntrack $*" >>"$CASE/log"; exit 1');
-    const r = run([RELAY], `${setup()}\nstep_apply\nstep_check && echo CHECK_OK`, relayEnv);
+    stub('ip', 'echo "10.0.0.2 via 10.0.0.254 dev eth0 src 10.0.0.77 uid 0"');
+  };
+
+  it('无防火墙：写规则、重启服务、清 UDP conntrack；check 为真（幂等）；输出出口地址事实', () => {
+    commonStubs();
+    stub('ufw', 'echo "Status: inactive"');
+    stub('iptables', 'echo "-P FORWARD ACCEPT"');
+    const r = run(
+      [RELAY],
+      `${setup()}\nstep_apply\nstep_check && echo CHECK_OK\nstep_verify`,
+      relayEnv,
+    );
     expect(r.status, r.err).toBe(0);
     expect(r.out).toContain('CHECK_OK');
+    expect(r.out).toContain('::fact::relay_egress_ip=10.0.0.77');
     const log = readFileSync(join(r.dir, 'log'), 'utf8');
     expect(log).toContain('pkg_install nftables');
     expect(log).toContain('pkg_install conntrack');
@@ -139,46 +159,132 @@ ${extra}`;
     );
   });
 
-  it('没有 conntrack 时清理被跳过且不失败；UDP 端口被占用时报 E_PORT_IN_USE', () => {
+  it('ufw active：先记录再 ufw route allow tcp / udp；规则不存在时 verify 报 E_RELAY_FORWARD_BLOCKED', () => {
+    commonStubs();
+    stub('iptables', 'echo "-P FORWARD DROP"');
+    // 有状态的 ufw 桩：route allow 写入 rules 文件，status 输出里带 ALLOW FWD 行
+    stub(
+      'ufw',
+      `echo "ufw $*" >>"$CASE/log"
+case "$1" in
+  status) echo "Status: active"; [ -f "$CASE/rules" ] && cat "$CASE/rules" ;;
+  route) [ "$2" = allow ] && echo "$6 $8/$4          ALLOW FWD   Anywhere" >>"$CASE/rules" ;;
+esac
+exit 0`,
+    );
+    const ok = run(
+      [RELAY],
+      `${setup()}\nstep_apply\nstep_check && echo CHECK_OK\nstep_verify`,
+      relayEnv,
+    );
+    expect(ok.status, ok.err).toBe(0);
+    expect(ok.out).toContain('CHECK_OK');
+    const log = readFileSync(join(ok.dir, 'log'), 'utf8');
+    expect(log).toContain('ufw route allow proto tcp to 10.0.0.2 port 25001');
+    expect(log).toContain('ufw route allow proto udp to 10.0.0.2 port 25001');
+    const rec = readFileSync(join(ok.dir, 'state', 'fw-route-allow'), 'utf8')
+      .trim()
+      .split('\n');
+    expect(rec).toEqual(['10.0.0.2 25001 tcp', '10.0.0.2 25001 udp']);
+    // 没有 route 规则时：verify 失败
+    stub('ufw', 'case "$1" in status) echo "Status: active";; esac; exit 0');
+    const bad = run([RELAY], `${setup()}\nstep_verify`, relayEnv);
+    expect(bad.status).not.toBe(0);
+    expect(bad.out).toContain('E_RELAY_FORWARD_BLOCKED');
+  });
+
+  it('iptables FORWARD DROP（Docker）：unit 里有规则；iptables -C 不存在时 verify 失败', () => {
+    commonStubs();
+    stub('ufw', 'echo "Status: inactive"');
+    stub('iptables', 'if [ "$1" = -S ]; then echo "-P FORWARD DROP"; else exit 1; fi');
+    const apply = run([RELAY], `${setup()}\nstep_apply\ncat "$RELAY_UNIT"`, relayEnv);
+    expect(apply.status, apply.err).toBe(0);
+    expect(apply.out).toContain('ExecStartPost=/bin/sh -c');
+    const bad = run([RELAY], `${setup()}\nstep_verify`, relayEnv);
+    expect(bad.out).toContain('E_RELAY_FORWARD_BLOCKED');
+    stub('iptables', 'if [ "$1" = -S ]; then echo "-P FORWARD DROP"; else exit 0; fi');
+    const good = run([RELAY], `${setup()}\nstep_verify`, relayEnv);
+    expect(good.status, good.err).toBe(0);
+  });
+
+  it('没有 conntrack 时清理被跳过且不失败；UDP 端口被占用时报 E_PORT_IN_USE；解析失败报 E_RELAY_RESOLVE', () => {
     const r = run(
       [RELAY],
-      `${setup('vp_have() { return 1; }')}\nrelay__flush_udp_conntrack; echo DONE`,
+      `${setup()}\nvp_have() { return 1; }\nrelay__flush_udp_conntrack; echo DONE`,
       relayEnv,
     );
     expect(r.status, r.err).toBe(0);
     expect(r.out).toContain('DONE');
     stub('ss', 'case "$*" in *-Hlun*) echo "UNCONN 0 0 0.0.0.0:24001 0.0.0.0:*";; esac');
+    stub('ufw', 'echo "Status: inactive"');
+    stub('iptables', 'echo "-P FORWARD ACCEPT"');
     const busy = run([RELAY], `${setup()}\nstep_apply`, relayEnv);
     expect(busy.status).not.toBe(0);
     expect(busy.out).toContain('E_PORT_IN_USE');
     stub('ss', 'exit 0');
+    const resolve = run([RELAY], `${setup()}\ngetent() { return 2; }\nstep_apply`, {
+      ...relayEnv,
+      WITH_LANDING_ADDRESS: 'nope.invalid',
+    });
+    expect(resolve.out).toContain('E_RELAY_RESOLVE');
   });
 });
 
 describe.skipIf(!hasBash)('landing-allow-relay：规则文本', () => {
   const env = { WITH_RELAY_ADDRESS: '10.0.0.1', WITH_PORTS: '25001' };
 
-  it('TCP + UDP 只放行中转机，其余同端口 drop；端口是列表', () => {
-    const one = run([ALLOW], 'allow__ruleset 10.0.0.1 "$(allow__port_set)"', env);
+  it('TCP + UDP 只放行中转机来源集合，其余同端口 drop；端口是列表', () => {
+    const one = run([ALLOW], 'allow__ruleset "$(allow__relay_set)" "$(allow__port_set)"', env);
     expect(one.out).toContain(
-      'meta l4proto { tcp, udp } th dport { 25001 } ip saddr 10.0.0.1 accept',
+      'meta l4proto { tcp, udp } th dport { 25001 } ip saddr { 10.0.0.1 } accept',
     );
     expect(one.out).toContain('meta l4proto { tcp, udp } th dport { 25001 } drop');
     const two = run([ALLOW], 'allow__port_set', { ...env, WITH_PORTS: '25001, 25002' });
     expect(two.out).toBe('25001, 25002');
   });
 
-  it('端口列表不合法时 apply 报 E_ALLOW_PORTS', () => {
-    const r = run([ALLOW], 'getent() { echo "1.1.1.1 STREAM"; }\nstep_apply', {
-      ...env,
-      WITH_PORTS: '25001,abc',
-    });
+  it('来源集合 = 配置地址 ∪ 公网地址 ∪ 出口地址，去重；空值忽略', () => {
+    const set = (extra: Record<string, string>) =>
+      run([ALLOW], 'allow__relay_set', { ...env, ...extra }).out;
+    expect(set({ WITH_RELAY_PUBLIC_IP: '1.1.1.1', WITH_RELAY_EGRESS_IP: '10.0.0.77' })).toBe(
+      '10.0.0.1, 1.1.1.1, 10.0.0.77',
+    );
+    expect(set({ WITH_RELAY_PUBLIC_IP: '10.0.0.1', WITH_RELAY_EGRESS_IP: '' })).toBe('10.0.0.1');
+    expect(set({ WITH_RELAY_PUBLIC_IP: '', WITH_RELAY_EGRESS_IP: '1.1.1.1' })).toBe(
+      '10.0.0.1, 1.1.1.1',
+    );
+  });
+
+  it('公网地址与配置地址不一致时 apply 警告', () => {
+    stub('nft', 'exit 0');
+    stub('systemctl', 'exit 0');
+    const r = run(
+      [ALLOW],
+      'ALLOW_DIR="$CASE/etc"; ALLOW_NFT="$ALLOW_DIR/a.nft"; ALLOW_UNIT="$CASE/a.service"\npkg_install() { :; }\nstep_apply\ncat "$ALLOW_NFT"',
+      { ...env, WITH_RELAY_PUBLIC_IP: '1.1.1.1' },
+    );
+    expect(r.status, r.err).toBe(0);
+    expect(r.out).toContain('::warn::');
+    expect(r.out).toContain('ip saddr { 10.0.0.1, 1.1.1.1 } accept');
+  });
+
+  it('端口列表不合法时 apply 报 E_ALLOW_PORTS；无法解析中转机报 E_ALLOW_RESOLVE', () => {
+    const r = run([ALLOW], 'step_apply', { ...env, WITH_PORTS: '25001,abc' });
     expect(r.status).not.toBe(0);
     expect(r.out).toContain('E_ALLOW_PORTS');
+    const r2 = run([ALLOW], 'getent() { return 2; }\nstep_apply', {
+      ...env,
+      WITH_RELAY_ADDRESS: 'nope.invalid',
+    });
+    expect(r2.out).toContain('E_ALLOW_RESOLVE');
   });
 
   it.skipIf(!nftCheckable)('规则文本通过 nft -c', () => {
-    const r = run([ALLOW], 'allow__ruleset 10.0.0.1 "25001, 25002" > "$CASE/a.nft"', env);
+    const r = run(
+      [ALLOW],
+      'allow__ruleset "10.0.0.1, 1.1.1.1" "25001, 25002" > "$CASE/a.nft"',
+      env,
+    );
     const c = spawnSync('unshare', ['-rn', 'nft', '-c', '-f', join(r.dir, 'a.nft')], {
       encoding: 'utf8',
     });
@@ -210,6 +316,23 @@ reset__relay_landing`;
     expect(log).toContain('nft delete table ip vps_pilot_relay');
     expect(log).toContain('nft delete table inet vps_pilot_landing');
     expect(log).toContain('sysctl -w net.ipv4.ip_forward=0');
+  });
+
+  it('删除 relay-forward 记录的 ufw route 规则（只删记录里的）', () => {
+    stubs();
+    stub('ufw', 'echo "ufw $*" >>"$CASE/log"');
+    const r = run(
+      [RESET],
+      `RESET_UNIT_DIR="$CASE/none"; RESET_FORWARD_SYSCTL="$CASE/none.conf"
+mkdir -p "$VP_STATE_DIR"
+printf '10.0.0.2 25001 tcp\\n10.0.0.2 25001 udp\\nbad line\\n' >"$VP_STATE_DIR/fw-route-allow"
+reset__relay_landing`,
+    );
+    expect(r.status, r.err).toBe(0);
+    const log = readFileSync(join(r.dir, 'log'), 'utf8');
+    expect(log).toContain('ufw --force route delete allow proto tcp to 10.0.0.2 port 25001');
+    expect(log).toContain('ufw --force route delete allow proto udp to 10.0.0.2 port 25001');
+    expect(log.match(/route delete/g)).toHaveLength(2);
   });
 
   it('基线是 1 则恢复为 1；基线没有记录则不改并警告', () => {

@@ -47,10 +47,6 @@ inputs:
     type: string
     title: 节点名称
     default: vps-pilot-relay
-  landingAllowRelayOnly:
-    type: boolean
-    title: 落地机节点端口只接受中转机连接
-    default: "true"
   timezone:
     type: string
     title: 时区（auto = 按各自位置）
@@ -150,11 +146,10 @@ pipeline:
           landingAddress: ${hosts.landing.address}
           landingPort: ${inputs.landingPort}
 
-  # 第 5 阶段：落地机节点端口只接受中转机（可选），放在转发配好之后，避免中转机连通性检查被拦
+  # 第 5 阶段：落地机节点端口只接受中转机，放在转发配好之后，避免中转机连通性检查被拦
   # ports 是端口列表（逗号分隔）；P4 的 CDN 端口会另加一条只放行 Cloudflare 的规则
   - stage: lockdown
     on: landing
-    when: ${inputs.landingAllowRelayOnly}
     steps:
       - step: landing-allow-relay
         title: 节点端口只接受中转机连接（TCP + UDP）
@@ -164,6 +159,8 @@ pipeline:
         estimateSec: 8
         with:
           relayAddress: ${hosts.relay.address}
+          relayPublicIp: ${facts.relay.public_ipv4}
+          relayEgressIp: ${facts.relay.relay_egress_ip}
           ports: ${inputs.landingPort}
 
   # 第 6 阶段：本机验证（经中转机）并导出。本地步骤的密钥取自 exitRole 对应的角色

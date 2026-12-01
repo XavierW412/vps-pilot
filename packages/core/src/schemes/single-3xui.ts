@@ -17,11 +17,14 @@ import { deploySecretKey } from '../store/deployments.js';
 
 export const SCHEME_ID = 'single-3xui';
 
-/** 面板访问信息（通过 SSH 隧道访问，面板只监听 VPS 的 127.0.0.1）。 */
-export async function panelAccess(vault: Vault, hostId: string) {
+/**
+ * 面板访问信息（通过 SSH 隧道访问，面板只监听 VPS 的 127.0.0.1）。
+ * schemeId：密钥所属的方案（默认 single-3xui；relay-landing 的落地机 / 中转自有节点用 relay-landing）。
+ */
+export async function panelAccess(vault: Vault, hostId: string, schemeId: string = SCHEME_ID) {
   const get = async (name: string) => {
-    const v = await vault.get(deploySecretKey(hostId, SCHEME_ID, name));
-    if (!v) throw new Error(`主机 ${hostId} 还没有部署 ${SCHEME_ID}（缺少 ${name}）`);
+    const v = await vault.get(deploySecretKey(hostId, schemeId, name));
+    if (!v) throw new Error(`主机 ${hostId} 还没有部署 ${schemeId}（缺少 ${name}）`);
     return v;
   };
   return {

@@ -652,7 +652,13 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
     kind: 'confirm',
     id: 'security:firewall',
     question: '启用防火墙？（测试记录问题 3：根因查明前默认关闭）',
-    when: isCustom,
+    // 方案没有防火墙模块（relay-landing）时不问：问了也不会生效
+    when: (draft, c) =>
+      isCustom(draft) &&
+      (c.schemes
+        .find((x) => x.def.id === draft.scheme)
+        ?.steps.some((st) => st.origin.id === 'common/firewall') ??
+        true),
     initial: () => false,
     apply: (draft, v) => {
       draft.security.firewall = v;

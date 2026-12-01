@@ -5,7 +5,7 @@
 #
 # 规则放在独立的表 ip vps_pilot_relay 里，由 systemd 服务 vps-pilot-relay 在开机时加载，
 # 不改动系统的 /etc/nftables.conf，也不影响 ufw / 其他防火墙的规则。
-# ufw 已开启或 iptables FORWARD 默认 DROP 时，表里再加一条 forward 链放行经过 DNAT 的转发流量。
+# ufw 已开启或 iptables FORWARD 默认 DROP（Docker）时，在对方的防火墙里放行转发（ufw route / iptables 规则）。
 # 输入：WITH_LISTEN_PORT、WITH_LANDING_ADDRESS、WITH_LANDING_PORT
 
 RELAY_DIR=/etc/vps-pilot
@@ -22,43 +22,52 @@ relay__landing_ip() {
   fi
 }
 
-# FORWARD 链是否会拦截转发流量：ufw 已开启（适配层）或 iptables 的 FORWARD 默认策略是 DROP（例如 Docker）
-relay__forward_blocked() {
+# FORWARD 放行方式：ufw 已开启（适配层）→ ufw；否则 iptables 的 FORWARD 默认 DROP（例如 Docker）→ iptables；否则 none。
+# nftables 里一个 base chain 的 accept 不能阻止其他链（ufw / Docker 的 iptables 规则）的 drop，
+# 所以不在本表里放行，而是在对方的防火墙里加规则。
+relay__fw_mode() {
   if fw_is_active; then
-    return 0
+    printf 'ufw'
+  elif iptables -S FORWARD 2>/dev/null </dev/null | grep -Fx -- '-P FORWARD DROP' >/dev/null; then
+    printf 'iptables'
+  else
+    printf 'none'
   fi
-  iptables -S FORWARD 2>/dev/null </dev/null | grep -Fx -- '-P FORWARD DROP' >/dev/null
 }
 
-# relay__ruleset <落地机 IP> <是否需要 forward 链：1 / 0>
+# relay__ruleset <落地机 IP>
+# fib daddr type local：只改写目的地址是本机的包，避免本机上的容器访问外部同端口时被改写
 relay__ruleset() {
-  local ip="$1" fwd="$2"
+  local ip="$1"
   cat <<EOT
 # 由 vps-pilot 生成（relay-landing/relay-forward）
 table ip vps_pilot_relay {
   chain prerouting {
     type nat hook prerouting priority dstnat; policy accept;
-    meta l4proto { tcp, udp } th dport ${WITH_LISTEN_PORT} dnat ip to ${ip}:${WITH_LANDING_PORT}
+    fib daddr type local meta l4proto { tcp, udp } th dport ${WITH_LISTEN_PORT} dnat ip to ${ip}:${WITH_LANDING_PORT}
   }
   chain postrouting {
     type nat hook postrouting priority srcnat; policy accept;
     ip daddr ${ip} meta l4proto { tcp, udp } th dport ${WITH_LANDING_PORT} masquerade
   }
+}
 EOT
-  if [[ "$fwd" == "1" ]]; then
-    cat <<EOT
-  chain forward {
-    type filter hook forward priority filter - 1; policy accept;
-    ct status dnat accept
-    ct state established,related accept
-  }
-EOT
-  fi
-  printf '}\n'
 }
 
+# iptables 方式的三条规则参数（带注释标记，便于检查和删除）：落地机 tcp / udp 端口，以及已建立连接
+RELAY_IPT_TAG=vps-pilot-relay
+relay__ipt_rules() {
+  local ip="$1"
+  printf '%s\n' \
+    "-d ${ip} -p tcp --dport ${WITH_LANDING_PORT} -m comment --comment ${RELAY_IPT_TAG} -j ACCEPT" \
+    "-d ${ip} -p udp --dport ${WITH_LANDING_PORT} -m comment --comment ${RELAY_IPT_TAG} -j ACCEPT" \
+    "-m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment ${RELAY_IPT_TAG} -j ACCEPT"
+}
+
+# relay__unit <落地机 IP> <fw 方式>
 relay__unit() {
-  cat <<EOF
+  local ip="$1" mode="$2" rule
+  cat <<EOT
 [Unit]
 Description=vps-pilot relay forwarding (nftables)
 After=network-online.target
@@ -69,20 +78,64 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=-/usr/sbin/nft delete table ip vps_pilot_relay
 ExecStart=/usr/sbin/nft -f ${RELAY_NFT}
-ExecStop=-/usr/sbin/nft delete table ip vps_pilot_relay
+EOT
+  if [[ "$mode" == "iptables" ]]; then
+    # iptables FORWARD 默认 DROP（Docker 等）：开机时插入放行规则，停止时删除
+    while IFS= read -r rule; do
+      printf "ExecStartPost=/bin/sh -c 'iptables -C FORWARD %s || iptables -I FORWARD 1 %s'\n" "$rule" "$rule"
+    done < <(relay__ipt_rules "$ip")
+  fi
+  printf 'ExecStop=-/usr/sbin/nft delete table ip vps_pilot_relay\n'
+  if [[ "$mode" == "iptables" ]]; then
+    while IFS= read -r rule; do
+      printf "ExecStop=-/bin/sh -c 'iptables -D FORWARD %s'\n" "$rule"
+    done < <(relay__ipt_rules "$ip")
+  fi
+  cat <<EOT
 
 [Install]
 WantedBy=multi-user.target
-EOF
+EOT
 }
 
-# 当前环境应有的规则文本（需不需要 forward 链取决于 ufw / iptables 状态）
-relay__wanted() {
-  local fwd=0
-  if relay__forward_blocked; then
-    fwd=1
-  fi
-  relay__ruleset "$1" "$fwd"
+# 转发放行规则是否真实存在（ufw route 行 / iptables -C）
+relay__forward_ok() {
+  local ip="$1" mode="$2" rule proto
+  case "$mode" in
+    ufw)
+      for proto in tcp udp; do
+        fw_route_allows "$ip" "$WITH_LANDING_PORT" "$proto" || return 1
+      done
+      ;;
+    iptables)
+      while IFS= read -r rule; do
+        # shellcheck disable=SC2086  # 规则参数需要按空格拆开
+        iptables -C FORWARD $rule </dev/null >/dev/null 2>&1 || return 1
+      done < <(relay__ipt_rules "$ip")
+      ;;
+  esac
+  return 0
+}
+
+# ufw：先记录再放行（中途中断时 reset 也能撤销），记录到状态目录
+relay__ufw_route_apply() {
+  local ip="$1" proto rec="${VP_STATE_DIR}/fw-route-allow" line
+  mkdir -p "$VP_STATE_DIR"
+  for proto in tcp udp; do
+    line="${ip} ${WITH_LANDING_PORT} ${proto}"
+    if ! fw_route_allows "$ip" "$WITH_LANDING_PORT" "$proto"; then
+      if ! { [[ -f "$rec" ]] && grep -Fx -- "$line" "$rec" >/dev/null; }; then
+        printf '%s\n' "$line" >>"$rec"
+      fi
+      fw_route_allow "$ip" "$WITH_LANDING_PORT" "$proto"
+    fi
+  done
+}
+
+# 中转机访问落地机时使用的本机出口地址（落地机看到的来源；NAT 环境下可能与公网地址不同）
+relay__egress_ip() {
+  ip -4 route get "$1" </dev/null 2>/dev/null |
+    awk '{for (i = 1; i < NF; i++) if ($i == "src" && !f) {print $(i + 1); f = 1}}'
 }
 
 relay__landing_reachable() {
@@ -97,17 +150,21 @@ relay__flush_udp_conntrack() {
 }
 
 step_check() {
-  local ip
-  ip="$(relay__landing_ip)" || return 1
-  [[ -n "$ip" && -f "$RELAY_NFT" && "$(cat "$RELAY_NFT")" == "$(relay__wanted "$ip")" ]] &&
+  local ip mode
+  ip="$(relay__landing_ip || true)"
+  [[ -n "$ip" ]] || return 1
+  mode="$(relay__fw_mode)"
+  [[ -f "$RELAY_NFT" && "$(cat "$RELAY_NFT")" == "$(relay__ruleset "$ip")" ]] &&
+    [[ -f "$RELAY_UNIT" && "$(cat "$RELAY_UNIT")" == "$(relay__unit "$ip" "$mode")" ]] &&
     nft list table ip vps_pilot_relay >/dev/null 2>&1 &&
     [[ "$(sysctl -n net.ipv4.ip_forward)" == "1" ]] &&
-    systemctl is-enabled --quiet vps-pilot-relay
+    systemctl is-enabled --quiet vps-pilot-relay &&
+    relay__forward_ok "$ip" "$mode"
 }
 
 step_apply() {
-  local ip
-  ip="$(relay__landing_ip)"
+  local ip mode
+  ip="$(relay__landing_ip || true)"
   [[ -n "$ip" ]] || vp_fail E_RELAY_RESOLVE "无法解析落地机地址：${WITH_LANDING_ADDRESS}"
   # 本机程序占用对外端口（TCP 或 UDP）时，转发规则会被它抢走；转发规则本身不占用套接字，不受影响
   if ss -Hltn "sport = :${WITH_LISTEN_PORT}" | grep . >/dev/null ||
@@ -126,10 +183,14 @@ step_apply() {
   printf '# 由 vps-pilot 生成\nnet.ipv4.ip_forward = 1\n' >"$RELAY_SYSCTL"
   sysctl -q -p "$RELAY_SYSCTL"
 
+  mode="$(relay__fw_mode)"
+  if [[ "$mode" == "ufw" ]]; then
+    relay__ufw_route_apply "$ip"
+  fi
   mkdir -p "$RELAY_DIR"
-  relay__wanted "$ip" >"$RELAY_NFT"
+  relay__ruleset "$ip" >"$RELAY_NFT"
   nft -c -f "$RELAY_NFT" || vp_fail E_RELAY_NFT "nftables 规则校验失败"
-  relay__unit >"$RELAY_UNIT"
+  relay__unit "$ip" "$mode" >"$RELAY_UNIT"
   systemctl daemon-reload
   systemctl enable vps-pilot-relay >/dev/null 2>&1
   systemctl restart vps-pilot-relay
@@ -137,18 +198,23 @@ step_apply() {
 }
 
 step_verify() {
-  local ip table
-  ip="$(relay__landing_ip)"
+  local ip mode table egress
+  ip="$(relay__landing_ip || true)"
+  [[ -n "$ip" ]] || vp_fail E_RELAY_RESOLVE "无法解析落地机地址：${WITH_LANDING_ADDRESS}"
   nft list table ip vps_pilot_relay >/dev/null 2>&1 || vp_fail E_RELAY_NOT_LOADED "转发规则没有加载"
   [[ "$(sysctl -n net.ipv4.ip_forward)" == "1" ]] || vp_fail E_RELAY_FORWARD_OFF "ip_forward 没有开启"
   table="$(nft list table ip vps_pilot_relay 2>/dev/null </dev/null)"
   if ! grep -E 'l4proto \{ ?tcp, udp ?\}' <<<"$table" >/dev/null; then
     vp_fail E_RELAY_NOT_LOADED "已加载的转发规则里没有同时覆盖 TCP 和 UDP 的 DNAT 规则"
   fi
-  if relay__forward_blocked && ! grep 'ct status dnat accept' <<<"$table" >/dev/null; then
-    vp_fail E_RELAY_NOT_LOADED "FORWARD 链会拦截转发流量，但转发表里没有放行规则"
+  mode="$(relay__fw_mode)"
+  if ! relay__forward_ok "$ip" "$mode"; then
+    vp_fail E_RELAY_FORWARD_BLOCKED "防火墙（${mode}）会拦截转发流量，但转发放行规则不存在"
   fi
   relay__landing_reachable "$ip" || vp_fail E_RELAY_LANDING_UNREACHABLE "中转机连不上落地机 ${ip}:${WITH_LANDING_PORT}"
+  egress="$(relay__egress_ip "$ip" || true)"
   vp_fact relay_landing_ip "$ip"
   vp_fact relay_listen_port "$WITH_LISTEN_PORT"
+  # 落地机看到的来源地址：放行名单要包含它（NAT / 多网卡时与中转机地址可能不同）
+  vp_fact relay_egress_ip "$egress"
 }

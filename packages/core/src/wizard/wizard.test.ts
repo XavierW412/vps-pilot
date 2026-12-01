@@ -569,9 +569,20 @@ describe('向导：中转 + 落地', () => {
     return { plan, asked };
   }
 
+  it('自定义安全模式：relay 方案没有防火墙模块，不问“启用防火墙”；单机方案照常问', async () => {
+    const { asked } = await runRelay({ securityMode: 'custom' });
+    expect(asked).toContain('security:sshKeyLogin');
+    expect(asked).not.toContain('security:firewall');
+    const ctx = ctxOf();
+    const node = buildTree(ctx).find((n) => n.id === 'security:firewall');
+    const draft = { ...newDraft(), securityMode: 'custom' as const, scheme: 'single-3xui' };
+    expect(node?.when?.(draft, ctx)).toBe(true);
+  });
+
   it('previousPlanInputs：重建中转计划时沿用已部署端口（按角色→主机组合匹配）；组合不同则不沿用', async () => {
     const calls: Array<Record<string, string>> = [];
-    const prev = { relayPort: '24001', landingPort: '25001' };
+    // 443 / 8443 不在随机范围（20000–29999）内：用它们区分“沿用”和“新随机”，断言是确定的
+    const prev = { relayPort: '443', landingPort: '8443' };
     const ctx = ctxRelay({
       previousPlanInputs: (schemeId, hosts) => {
         calls.push(hosts);
@@ -581,11 +592,17 @@ describe('向导：中转 + 落地', () => {
       },
     });
     const { plan } = await runRelay({}, ctx);
-    expect(plan.inputs.relayPort).toBe('24001');
-    expect(plan.inputs.landingPort).toBe('25001');
+    expect(plan.inputs.relayPort).toBe('443');
+    expect(plan.inputs.landingPort).toBe('8443');
     expect(calls.every((h) => h.relay && h.landing)).toBe(true);
-    const other = await runRelay({}, ctxRelay({ previousPlanInputs: () => undefined }));
-    expect(other.plan.inputs.relayPort).not.toBe('24001');
+    // 状态属于另一组主机组合（h2 / h1）：不沿用
+    const swapped = ctxRelay({
+      previousPlanInputs: (_id, hosts) =>
+        hosts.relay === 'h2' && hosts.landing === 'h1' ? prev : undefined,
+    });
+    const other = await runRelay({}, swapped);
+    expect(Number(other.plan.inputs.relayPort)).toBeGreaterThanOrEqual(20000);
+    expect(Number(other.plan.inputs.landingPort)).toBeGreaterThanOrEqual(20000);
   });
 
   it('依次选中转机、落地机；问可选配置；cdn 开启后问域名', async () => {

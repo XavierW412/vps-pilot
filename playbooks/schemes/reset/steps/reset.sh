@@ -115,10 +115,24 @@ reset__baseline_sysctl() {
   done <"${BASELINE_DIR}/sysctl.txt"
 }
 
+# 删除 relay-forward 为转发加的 ufw route 规则（记录在 fw-route-allow：每行 "IP 端口 协议"）。
+# iptables（Docker）方式的规则由 vps-pilot-relay 服务的 ExecStop 删除。必须在删除 /var/lib/vps-pilot 之前完成。
+reset__fw_route() {
+  local f="${VP_STATE_DIR}/fw-route-allow" ip port proto
+  [[ -f "$f" ]] || return 0
+  vp_have ufw || return 0
+  while read -r ip port proto || [[ -n "${ip:-}" ]]; do
+    if [[ "$ip" =~ ^[0-9.]+$ && "$port" =~ ^[0-9]+$ && "$proto" =~ ^(tcp|udp)$ ]]; then
+      fw_delete_route_allow "$ip" "$port" "$proto"
+    fi
+  done <"$f"
+}
+
 # 撤销 relay-landing 的转发 / 放行：停止并禁用两个服务、删除两张 nft 表，ip_forward 恢复为基线值。
 # 文件由 OUR_FILES 统一删除；只处理本工具创建的服务、表和 sysctl 文件。
 reset__relay_landing() {
   local unit had=0
+  reset__fw_route
   for unit in vps-pilot-relay vps-pilot-landing-allow; do
     if [[ -e "${RESET_UNIT_DIR}/${unit}.service" ]]; then
       had=1

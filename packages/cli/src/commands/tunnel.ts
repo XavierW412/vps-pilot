@@ -6,7 +6,8 @@ import type { Env } from '../env.js';
 
 export async function openTunnel(env: Env, hostId: string, localPort: number): Promise<void> {
   const host = env.hosts.require(hostId);
-  const panel = await panelAccess(env.vault, host.id);
+  // 单机部署，或 relay-landing 里装了面板的角色（落地机 / 中转自有节点）
+  const panel = await panelAccess(env.vault, host.id, env.deployments.panelSchemeOf(host.id));
   const ssh = await SshSession.connect(await sshTargetFor(host, env.vault));
   const server = await ssh.forwardLocal(localPort, '127.0.0.1', panel.port);
   const url = `http://127.0.0.1:${localPort}/${panel.basePath}/`;

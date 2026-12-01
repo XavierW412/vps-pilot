@@ -54,6 +54,13 @@ async function setup() {
       delayMs: 40,
     };
   }
+  // 中转机的公网地址（探测）与出口地址（relay-forward 输出）会并入落地机的放行名单
+  h.net.rules['h-relay/common/probe/network'] = {
+    out: ['::fact::public_ipv4=10.0.0.1', '::result::ok'],
+  };
+  h.net.rules['h-relay/relay-landing/relay-forward'] = {
+    out: ['::fact::relay_egress_ip=10.0.0.77', '::result::ok'],
+  };
   probes.length = 0;
   return h;
 }
@@ -104,6 +111,16 @@ describe('relay-landing 方案：计划与总览', () => {
     // 入口：经中转的连中转机 relayPort，自有节点连 relayOwnPort
     expect(ov.entries[0]).toMatchObject({ connectAddress: '10.0.0.1', port: '24001' });
     expect(ov.entries[1]).toMatchObject({ connectAddress: '10.0.0.1', port: '26001' });
+    // 防火墙选项对本方案无效：总览提示
+    const fw = buildOverview(
+      relayPlan(false, {
+        security: { sshKeyLogin: false, disablePassword: false, sshPort: 22, firewall: true },
+      }),
+      scheme,
+      hostRecords,
+    );
+    expect(fw.userActions.join('\n')).toContain('不支持“启用防火墙”');
+    expect(ov.userActions.join('\n')).not.toContain('不支持“启用防火墙”');
     // 并行：总时间小于两台各自时间之和
     expect(ov.estimateSec).toBeLessThan(ov.hosts.reduce((a, x) => a + x.estimateSec, 0));
     // relayOwnNode 关：中转机没有 add-inbound / 出口指纹
@@ -155,6 +172,8 @@ describe('relay-landing 编排（假 SSH）：relayOwnNode 关', () => {
     const allow = scriptOf(h, 'h-landing', 'relay-landing/landing-allow-relay');
     expect(allow).toMatch(/export WITH_RELAY_ADDRESS=10\.0\.0\.1\n/);
     expect(allow).toMatch(/export WITH_PORTS=25001\n/);
+    expect(allow).toMatch(/export WITH_RELAY_PUBLIC_IP=10\.0\.0\.1\n/);
+    expect(allow).toMatch(/export WITH_RELAY_EGRESS_IP=10\.0\.0\.77\n/);
 
     // 密钥隔离：中转机的每个脚本里都没有落地机的任何密钥值
     const landSecrets = await Promise.all(

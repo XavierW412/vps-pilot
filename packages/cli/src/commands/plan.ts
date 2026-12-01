@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import * as p from '@clack/prompts';
 import {
   allocatePorts,
@@ -13,6 +14,8 @@ import {
   loadScheme,
   Orchestrator,
   type Overview,
+  otherSchemeConflicts,
+  otherSchemesDeployed,
   type Plan,
   type PlanStore,
   type PreflightFailure,
@@ -32,7 +35,7 @@ import { renderOverview } from '../overview-render.js';
 import { askConfirm } from '../prompts.js';
 import { CliUi } from '../ui.js';
 import { createWizardIO } from '../wizard.js';
-import { abortOnSigint, printRunResult } from './deploy.js';
+import { abortOnSigint, printOutputs, printRunResult } from './deploy.js';
 
 export interface PlanRunCliOptions {
   yes?: boolean;
@@ -180,6 +183,11 @@ export async function executePlan(
       });
     }
 
+    // 主机上已有别的方案的部署记录：不依赖预检，本地记录就能判断（先 reset 再部署）
+    conflicts = [
+      ...otherSchemeConflicts(plan, scheme, otherSchemesDeployed(plan, scheme, env.deployments)),
+      ...conflicts,
+    ];
     const overview: Overview = buildOverview(
       plan,
       scheme,
@@ -288,6 +296,9 @@ export function registerPlanCommands(program: Command, getEnv: () => Promise<Env
       console.log(readFileSync(env.plans.path(name), 'utf8'));
       const scheme = loadPlanScheme(env, pl);
       p.note(renderOverview(buildOverview(pl, scheme, hostsById(env, pl))), `部署总览：${pl.name}`);
+      // 已部署过：显示客户端配置（多节点逐条列出）
+      const outputs = env.deployments.outputsDir(refFor(pl, scheme));
+      if (existsSync(join(outputs, 'share-link.txt'))) await printOutputs(outputs);
     });
 
   plan

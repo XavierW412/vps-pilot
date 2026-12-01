@@ -559,7 +559,11 @@ export class Orchestrator {
         const hostId = plan.hosts[role] as string;
         // 还原器只含本角色的密钥（不含 SSH 密码）：agent 不能用别的角色或主机的凭据
         const revealer = new Redactor();
-        for (const [k, v] of Object.entries(roleSecrets[role] ?? {})) revealer.add(k, v);
+        for (const [k, v] of Object.entries(roleSecrets[role] ?? {})) {
+          revealer.add(k, v);
+          // 同名密钥时日志里的占位符带角色前缀（relay.panelPassword）：只登记本角色的别名，让 agent 从日志复制的占位符能还原
+          if ((nameCount.get(k) ?? 0) > 1) revealer.add(`${role}.${k}`, v);
+        }
         const roleSecretMap = roleSecrets[role] ?? {};
         // 库里已有本机生成的公钥：预先放进密钥表（resume 跳过 generate 时 install 仍能拿到）
         const knownPub = await vault.get(hostSecretKeys.sshPublicKey(hostId));

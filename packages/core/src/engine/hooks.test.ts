@@ -12,8 +12,10 @@ import { addScheme, baseTestRoot, makeHarness } from './test-helpers.js';
 
 // 方案钩子：按步骤来源方案查找，并拿到步骤的 with 参数
 const seen: Array<{ role: string; withParams: Record<string, string> }> = [];
+const sawByRole: unknown[] = [];
 registerSchemeHooks('hk-lib', {
   extraSecrets(ctx, withParams) {
+    sawByRole.push(ctx.secretsByRole);
     seen.push({ role: ctx.role, withParams });
     return { fromLib: `port-${withParams.inboundPort ?? 'none'}` };
   },
@@ -87,6 +89,8 @@ describe('方案钩子', () => {
     expect(res.ok, res.message).toBe(true);
     // 钩子拿到的是 use 覆盖后的 with 参数（2222），而不是库方案自己的默认（1111）
     expect(seen.map((s) => s.withParams.inboundPort)).toEqual(['2222', '2222']);
+    // 传给钩子的上下文拿不到其他角色的密钥（secretsByRole 被去掉）
+    expect(sawByRole.every((x) => x === undefined)).toBe(true);
     for (const host of ['ha', 'hb']) {
       const lib = h.net.scripts.find((s) => s.hostId === host && s.stepId === 'hk-lib/node');
       expect(lib?.stdin).toContain('export SECRET_FROM_LIB=port-2222');

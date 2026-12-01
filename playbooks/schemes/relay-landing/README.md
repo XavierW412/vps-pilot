@@ -12,7 +12,7 @@
 
 - **为什么中转机不装 3x-ui**：两台都装 3x-ui 做链式代理，要加解密两次、维护两份配置，中转机还会握有节点密钥。
   四层转发由内核完成，延迟最低，中转机被攻破也拿不到节点密钥。
-- **落地机只接受中转机**（默认开启）：落地机的节点端口只放行中转机 IP，直接扫描落地机看不到节点。
+- **落地机只接受中转机**（固定执行）：落地机的节点端口只放行中转机 IP，直接扫描落地机看不到节点。
   只影响节点端口，不影响 SSH。
 
 ## 使用逻辑
@@ -28,7 +28,7 @@
 | landing   | 落地机 | 出口指纹、安装 3x-ui、面板锁定、检测伪装目标、创建入站（landingPort）、xray 出站加固                    |                 |
 | relay-own | 中转机 | 仅 `relayOwnNode`：同上（出口指纹 + 3x-ui + 入站 relayOwnPort + 加固），用中转机自己的密钥              |                 |
 | relay     | 中转机 | nftables 转发 relayPort（TCP + UDP）到落地机（先检查中转机能连上落地机）                                |                 |
-| lockdown  | 落地机 | 节点端口（TCP + UDP）只接受中转机（`landingAllowRelayOnly`，默认开）                                    |                 |
+| lockdown  | 落地机 | 节点端口（TCP + UDP）只接受中转机（固定执行，不可关闭）                                                 |                 |
 | finish    | 本机   | 经中转机做 TLS 握手验证（relayOwnNode 时再测自有节点）；导出客户端配置                                  |                 |
 
 - **密钥**：面板与 Reality 密钥 `on: [relay, landing]`，每台机器各一份（名字相同、值不同，各存各的主机键，只注入该机的脚本）。中转机上永远没有落地机的密钥；本地的 finish 阶段通过 `secretsOfRole` 读取落地机的公钥等生成客户端配置。
@@ -45,16 +45,17 @@
   不改 `/etc/nftables.conf`，不影响其他防火墙。
 - 开启 `net.ipv4.ip_forward`（`/etc/sysctl.d/90-vps-pilot-forward.conf`）。
 - 规则：`meta l4proto { tcp, udp } th dport <relayPort> dnat ip to <落地机>:<landingPort>`；postrouting `masquerade` 限定落地机地址与端口（落地机看到的来源是中转机）。
-- ufw 已开启或 iptables FORWARD 默认 DROP 时，表里加 `forward` 链（`ct status dnat accept`、`ct state established,related accept`，优先级 `filter - 1`）。注意：nftables 里一个链的 accept 不会阻止其他链（ufw / Docker）的 drop，ufw 的 FORWARD 默认拒绝仍可能拦截，需要真机验证，必要时再补 `ufw route allow`。
+- DNAT 规则带 `fib daddr type local`（只改写目的地址是本机的包，容器访问外部同端口不受影响）。
+- **FORWARD 放行**：nftables 里一个链的 accept 不能阻止其他链的 drop，所以不在本表里放行：ufw 已开启时用 `ufw route allow proto tcp|udp to <落地机> port <landingPort>`（适配层 `fw_route_allow`，记录在 `/var/lib/vps-pilot/fw-route-allow`，reset 据此删除）；ufw 未开但 iptables FORWARD 默认 DROP（Docker）时，`vps-pilot-relay.service` 的 ExecStartPost 插入带 `vps-pilot-relay` 注释的 iptables 规则（落地机 tcp / udp 端口 + 已建立连接），ExecStop 删除，重启后保留。verify 检查规则真实存在（失败 `E_RELAY_FORWARD_BLOCKED`），并输出事实 `relay_egress_ip`（`ip route get <落地机>` 的 src）。
 - 规则变化后（conntrack 命令存在时，包经适配层安装）执行 `conntrack -D -p udp --orig-port-dst <relayPort>` 清理旧 UDP 连接跟踪，失败忽略。
-- **check**：规则文件一致、表已加载、ip_forward=1、服务已启用。
+- **check**：规则文件与 unit 一致、表已加载、ip_forward=1、服务已启用。
 - **apply 前置检查**：中转机本地没有程序占用该端口；中转机能连上落地机。
-- **verify**：表已加载、ip_forward=1、中转机能连上落地机；FORWARD 链默认 DROP 时警告。
-- **错误码**：`E_RELAY_RESOLVE`、`E_PORT_IN_USE`、`E_RELAY_LANDING_UNREACHABLE`、`E_RELAY_NFT`、`E_RELAY_NOT_LOADED`、`E_RELAY_FORWARD_OFF`
+- **verify**：表已加载、ip_forward=1、中转机能连上落地机；FORWARD 放行规则真实存在。
+- **错误码**：`E_RELAY_RESOLVE`、`E_PORT_IN_USE`、`E_RELAY_LANDING_UNREACHABLE`、`E_RELAY_NFT`、`E_RELAY_NOT_LOADED`、`E_RELAY_FORWARD_OFF`、`E_RELAY_FORWARD_BLOCKED`
 
-### landing-allow-relay（落地机，可选）
+### landing-allow-relay（落地机）
 
-- 独立表 `inet vps_pilot_landing`：节点端口列表（`ports`，逗号分隔）的 TCP + UDP 只接受中转机 IP，其余丢弃（CDN 回源端口将来另加 Cloudflare 规则，不在这个列表）；由 `vps-pilot-landing-allow.service` 开机加载。
+- 独立表 `inet vps_pilot_landing`：节点端口列表（`ports`，逗号分隔）的 TCP + UDP 只接受中转机来源地址集合（配置地址解析结果 ∪ 探测到的公网地址 ∪ 中转机访问落地机的出口地址，NAT 时不一致会警告），其余丢弃（CDN 回源端口将来另加 Cloudflare 规则，不在这个列表）；由 `vps-pilot-landing-allow.service` 开机加载。
 - **错误码**：`E_ALLOW_RESOLVE`、`E_ALLOW_PORTS`、`E_ALLOW_NFT`、`E_ALLOW_NOT_LOADED`
 
 ## 注意

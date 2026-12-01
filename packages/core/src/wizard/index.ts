@@ -1,4 +1,4 @@
-export { deployedByUs } from './deployed.js';
+export { deployedByUs, otherSchemesDeployed } from './deployed.js';
 export {
   buildOverview,
   DEFAULT_STEP_SEC,

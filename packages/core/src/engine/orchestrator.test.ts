@@ -111,6 +111,22 @@ pipeline:
     ['prep', 'prep2', 'expose', 'connect', 'gated-a', 'gated-b'],
   );
   scheme(
+    'dup',
+    `id: dup
+version: 0.0.1
+title: 同名密钥
+hosts: [relay, landing]
+secrets:
+  shared: { generate: token, length: 12, on: [relay, landing] }
+pipeline:
+  - stage: prepare
+    on: [relay, landing]
+    modules:
+      - module: tmod/probe
+`,
+    [],
+  );
+  scheme(
     'whn',
     `id: whn
 version: 0.0.1
@@ -634,6 +650,28 @@ function commandAgent(command: string, prompts: string[] = []): AgentRuntime {
     },
   };
 }
+
+describe('agent 与同名密钥（on: [relay, landing]）', () => {
+  it('占位符带角色前缀：本角色的能还原，别的角色的保持原样', async () => {
+    const prompts: string[] = [];
+    const h = await harness(async () =>
+      commandAgent('echo {{secret:relay.shared}} {{secret:landing.shared}}', prompts),
+    );
+    h.net.rules['h-relay/tmod/probe/probe'] = FAIL;
+    h.net.rules['h-landing/tmod/probe/probe'] = FAIL;
+    await h.orch.run(duoPlan({ scheme: 'dup' }), { noAgent: false });
+    const relayVal = (await h.vault.get('deploy/h-relay/dup/shared')) as string;
+    const landVal = (await h.vault.get('deploy/h-landing/dup/shared')) as string;
+    expect(relayVal).not.toBe(landVal);
+    const adhoc = h.net.scripts.filter((x) => x.stepId === '?');
+    const relay = adhoc.find((x) => x.hostId === 'h-relay')?.stdin ?? '';
+    const landing = adhoc.find((x) => x.hostId === 'h-landing')?.stdin ?? '';
+    expect(relay).toContain(`echo ${relayVal} {{secret:landing.shared}}`);
+    expect(landing).toContain(`echo {{secret:relay.shared}} ${landVal}`);
+    expect(relay).not.toContain(landVal);
+    expect(landing).not.toContain(relayVal);
+  });
+});
 
 describe('agent 只能使用本角色的密钥', () => {
   it('占位符列表不含其他角色的密钥和 SSH 密码，其他角色的占位符不会被还原', async () => {
