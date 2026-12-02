@@ -45,14 +45,28 @@ relay__exits_read() {
 }
 
 # 记录本出口（同端口的旧记录会被替换；其它出口的记录保留）
+# WITH_EXITS 是本次计划的全部出口（"对外端口 落地机IP 落地机端口" 分号分隔）：
+# 文件里不在清单中的行会被丢弃，计划里删掉的出口不会留下残留转发规则。
 relay__exits_write() {
-  local ip="$1" tmp
+  local ip="$1" tmp port lip lport
   mkdir -p "$RELAY_DIR"
   tmp="$(mktemp)"
-  {
-    relay__exits_read | awk -v p="$WITH_LISTEN_PORT" '$1 != p'
-    printf '%s %s %s\n' "$WITH_LISTEN_PORT" "$ip" "$WITH_LANDING_PORT"
-  } | sort -n >"$tmp"
+  if [[ -n "${WITH_EXITS:-}" ]]; then
+    # 本次计划的清单是权威：计划里删掉的出口不会留下残留规则
+    while read -r port lip lport; do
+      [[ -n "$port" ]] || continue
+      if [[ "$port" == "$WITH_LISTEN_PORT" ]]; then
+        printf '%s %s %s\n' "$port" "$ip" "$WITH_LANDING_PORT"
+      else
+        printf '%s %s %s\n' "$port" "$lip" "$lport"
+      fi
+    done < <(printf '%s\n' "${WITH_EXITS//;/$'\n'}") | sort -n >"$tmp"
+  else
+    {
+      relay__exits_read | awk -v p="$WITH_LISTEN_PORT" '$1 != p'
+      printf '%s %s %s\n' "$WITH_LISTEN_PORT" "$ip" "$WITH_LANDING_PORT"
+    } | sort -n >"$tmp"
+  fi
   mv "$tmp" "$(relay__exits_file)"
   chmod 600 "$(relay__exits_file)"
 }

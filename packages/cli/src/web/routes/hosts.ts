@@ -4,6 +4,7 @@ import {
   HostKeyMismatchError,
   type HostRecord,
   hostSecretKeys,
+  planHostIds,
   Redactor,
   type SshTarget,
 } from '@vps-pilot/core';
@@ -120,7 +121,7 @@ export function registerHostRoutes(router: Router, deps: UiDeps): void {
     const active = deps.runs.activeRun();
     if (active) {
       const plan = env.plans.list().find((p) => p.name === active.plan);
-      if (plan && Object.values(plan.hosts).includes(id)) {
+      if (plan && planHostIds(plan).includes(id)) {
         throw new HttpError(409, 'E_RUN_ACTIVE', '这台主机正在被运行中的部署使用，请先中止运行');
       }
     }

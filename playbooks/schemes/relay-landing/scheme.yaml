@@ -176,6 +176,8 @@ pipeline:
           listenPort: ${exit.relayPort}
           landingAddress: ${exit.address}
           landingPort: ${inputs.landingPort}
+          # 本次计划的全部出口（"对外端口 落地机IP 落地机端口" 分号分隔）：用来裁剪历史残留的转发规则
+          exits: ${plan.exits}
 
   # 第 5 阶段：落地机节点端口只接受中转机，放在转发配好之后，避免中转机连通性检查被拦
   # ports 是端口列表（逗号分隔）；CDN 回源端口不放进来（由 landing 阶段的 common/cdn-allow 只放行 Cloudflare 网段）

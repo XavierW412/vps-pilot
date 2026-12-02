@@ -17,7 +17,14 @@ export function validatePlan(
   }
 
   // 角色展开：单机 = main；中转 = relay + 每个出口（多出口时落地机各有角色）
-  const layout = layoutFor(plan);
+  let layout: ReturnType<typeof layoutFor>;
+  try {
+    layout = layoutFor(plan);
+  } catch (err) {
+    // 展开不了（例如计划里没有中转机）：给出可读的错误，而不是抛异常
+    errors.push(err instanceof Error ? err.message : String(err));
+    layout = { roles: [], groups: {}, hosts: {}, exits: [] };
+  }
   const roles = Object.keys(layout.hosts);
   for (const r of scheme.def.hosts) {
     // 角色组（landing）在多出口时展开成多个具体角色，只要有一个出口就有主机
@@ -59,6 +66,7 @@ export function validatePlan(
   // 出口（中转方案的落地机）：id 不重复、主机不与中转机重复、转发端口不重复
   if (plan.exits?.length) {
     if (plan.topology !== 'relay') errors.push('只有中转方案才能有多个出口');
+    if (!plan.hosts.relay) errors.push('多出口的计划里缺少中转机（hosts.relay）');
     const seenId = new Set<string>();
     const seenPort = new Map<string, string>();
     for (const e of plan.exits) {
@@ -76,6 +84,14 @@ export function validatePlan(
       }
       if (!plan.systemState[e.host]) {
         errors.push(`缺少主机的系统状态（fresh / existing）：${e.host}`);
+      }
+      if (e.cdn === 'true') {
+        if (!plan.features.cdn) {
+          errors.push(`出口 ${e.id} 开了 CDN 备用入口，但计划里 features.cdn 没有打开`);
+        }
+        if (!plan.cdn?.domain) {
+          errors.push(`出口 ${e.id} 开了 CDN 备用入口，需要填写域名（cdn.domain）`);
+        }
       }
     }
     if (plan.hosts.landing) errors.push('计划里同时写了 hosts.landing 和 exits，请只写一种');

@@ -213,7 +213,10 @@ async function executeReset(
     connect: deps.connect,
     playbooksRoot: deps.playbooksRoot,
   });
-  const hostIds = [...new Set(Object.values(plan.hosts))];
+  // 多出口方案的落地机在 exits 里，也要还原
+  const hostIds = [
+    ...new Set([...Object.values(plan.hosts), ...(plan.exits ?? []).map((e) => e.host)]),
+  ];
   for (const [i, hostId] of hostIds.entries()) {
     if (session.controller.signal.aborted) {
       session.end({

@@ -247,6 +247,74 @@ exit 0`,
   });
 });
 
+describe.skipIf(!hasBash)('relay-forward：多个落地机（出口）', () => {
+  const setup = () => `
+RELAY_DIR="$CASE/etc"; RELAY_NFT="$RELAY_DIR/relay.nft"; RELAY_UNIT="$CASE/relay.service"; RELAY_SYSCTL="$CASE/fwd.conf"
+relay__landing_reachable() { return 0; }
+pkg_install() { echo "pkg_install $*" >>"$CASE/log"; }`;
+  const commonStubs = () => {
+    stub('ss', 'exit 0');
+    stub(
+      'nft',
+      'echo "nft $*" >>"$CASE/log"; if [ "$1" = list ]; then echo "meta l4proto { tcp, udp } th dport 24001 dnat"; fi',
+    );
+    stub('systemctl', 'echo "systemctl $*" >>"$CASE/log"; exit 0');
+    stub('sysctl', 'if [ "$1" = -n ]; then echo 1; else echo "sysctl $*" >>"$CASE/log"; fi');
+    stub('conntrack', 'echo "conntrack $*" >>"$CASE/log"; exit 1');
+    stub('ip', 'echo "10.0.0.2 via 10.0.0.254 dev eth0 src 10.0.0.77 uid 0"');
+  };
+  const exitsFile = (dir: string) => readFileSync(join(dir, 'etc', 'relay-exits'), 'utf8');
+  const nftFile = (dir: string) => readFileSync(join(dir, 'etc', 'relay.nft'), 'utf8');
+
+  it('两个出口各写一条规则；再写一个出口不会把前一个冲掉', () => {
+    commonStubs();
+    const r = run(
+      [RELAY],
+      `${setup()}
+step_apply
+echo "--- exits ---"; cat "$RELAY_DIR/relay-exits"`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001;24002 10.0.0.3 25001' },
+    );
+    expect(r.status, r.err).toBe(0);
+    expect(exitsFile(r.dir)).toContain('24001 10.0.0.2 25001');
+    expect(exitsFile(r.dir)).toContain('24002 10.0.0.3 25001');
+
+    // 再跑一次第二个出口（只写它自己），第一个的规则仍在
+    const r2 = run(
+      [RELAY],
+      `${setup()}
+step_apply`,
+      {
+        ...relayEnv,
+        WITH_LISTEN_PORT: '24002',
+        WITH_LANDING_ADDRESS: '10.0.0.3',
+        WITH_EXITS: '24001 10.0.0.2 25001;24002 10.0.0.3 25001',
+      },
+    );
+    expect(r2.status, r2.err).toBe(0);
+    expect(exitsFile(r2.dir)).toContain('24001 10.0.0.2 25001');
+    expect(exitsFile(r2.dir)).toContain('24002 10.0.0.3 25001');
+    expect(nftFile(r2.dir)).toContain('th dport 24001 dnat ip to 10.0.0.2:25001');
+    expect(nftFile(r2.dir)).toContain('th dport 24002 dnat ip to 10.0.0.3:25001');
+  });
+
+  it('计划里删掉的出口：残留的转发规则会被裁掉', () => {
+    commonStubs();
+    // 机器上有历史残留（两个出口），新计划只剩一个
+    const r = run(
+      [RELAY],
+      `${setup()}
+mkdir -p "$RELAY_DIR"; printf '24001 10.0.0.2 25001\n24002 10.0.0.3 25001\n' > "$RELAY_DIR/relay-exits"
+step_apply`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001' },
+    );
+    expect(r.status, r.err).toBe(0);
+    expect(exitsFile(r.dir)).toContain('24001 10.0.0.2 25001');
+    expect(exitsFile(r.dir)).not.toContain('24002');
+    expect(nftFile(r.dir)).not.toContain('24002');
+  });
+});
+
 describe.skipIf(!hasBash)('landing-allow-relay：规则文本', () => {
   const env = { WITH_RELAY_ADDRESS: '10.0.0.1', WITH_PORTS: '25001' };
 

@@ -6,6 +6,7 @@ import {
   buildOverview,
   type DeploymentState,
   type HostRecord,
+  layoutFor,
   type Plan,
   previewBundle,
   readEntriesFile,
@@ -60,7 +61,10 @@ function planView(deps: UiDeps, plan: Plan, activePlan: string | undefined) {
     topology: plan.topology,
     scheme: plan.scheme,
     features: { cdn: plan.features.cdn, relayOwnNode: plan.features.relayOwnNode },
-    hosts: plan.hosts,
+    // 角色 → 主机 id（多出口方案的落地机各有角色：landing:<id>）
+    hosts: Object.fromEntries(
+      layoutFor(plan).roles.map((r) => [r, layoutFor(plan).hosts[r] as string]),
+    ),
     status: planStatus(state, activePlan === plan.name),
     updatedAt,
   };

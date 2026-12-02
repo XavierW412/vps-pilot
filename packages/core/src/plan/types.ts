@@ -151,6 +151,13 @@ export const LEGACY_SECURITY: Security = {
   firewall: false,
 };
 
+/**
+ * 计划里用到的全部主机 id：hosts 的值 + 多出口方案里 exits[].host 指向的落地机。
+ */
+export function planHostIds(plan: Pick<Plan, 'hosts' | 'exits'>): string[] {
+  return [...new Set([...Object.values(plan.hosts), ...(plan.exits ?? []).map((e) => e.host)])];
+}
+
 /** 某台主机的实际 SSH 端口（计划里的“目标端口”）。旧状态文件没有 sshPorts，按空处理。 */
 export function sshPortFor(s: Pick<Security, 'sshPort' | 'sshPorts'>, hostId: string): number {
   return s.sshPorts?.[hostId] ?? s.sshPort;

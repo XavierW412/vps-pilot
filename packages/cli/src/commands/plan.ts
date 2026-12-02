@@ -9,6 +9,7 @@ import {
   loadScheme,
   type Plan,
   type PlanStore,
+  planHostIds,
   type RunResult,
   refFor,
   runWizard,
@@ -194,7 +195,7 @@ export function registerPlanCommands(program: Command, getEnv: () => Promise<Env
           // 方案不存在等：显示未知
         }
         console.log(
-          `${pc.bold(pl.name)}  ${pl.scheme}  ${Object.values(pl.hosts).join(', ')}  ${pc.dim(status)}`,
+          `${pc.bold(pl.name)}  ${pl.scheme}  ${planHostIds(pl).join(', ')}  ${pc.dim(status)}`,
         );
       }
     });

@@ -1,4 +1,4 @@
-import { exitRoleName, layoutFor } from '../engine/roles.js';
+import { layoutFor } from '../engine/roles.js';
 import type { Conflict } from '../plan/conflicts.js';
 import { type Entry, entriesFor, openPorts } from '../plan/entries.js';
 import { resolvePlanInputs } from '../plan/ports.js';

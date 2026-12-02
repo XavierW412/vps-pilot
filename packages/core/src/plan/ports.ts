@@ -26,6 +26,8 @@ export interface PortSlot {
   applicable: boolean;
   /** 只需要对 Cloudflare 开放（CDN 回源） */
   cloudflareOnly?: boolean;
+  /** 写死的端口（不是方案输入，例如每个出口在中转机上的转发端口） */
+  port?: number;
 }
 
 /** 单机拓扑的角色：计划里的第一个角色（single-3xui 为 main）。 */
@@ -44,12 +46,14 @@ export function portSlots(plan: PlanShape, scheme?: Pick<LoadedScheme, 'def'>): 
     applicable: boolean,
     cloudflareOnly = false,
     hostId?: string,
+    port?: number,
   ): PortSlot => ({
     input,
     role,
     hostId: hostId ?? plan.hosts[role],
     applicable,
     ...(cloudflareOnly ? { cloudflareOnly } : {}),
+    ...(port === undefined ? {} : { port }),
   });
   let slots: PortSlot[];
   const exits = plan.exits ?? [];
@@ -57,12 +61,28 @@ export function portSlots(plan: PlanShape, scheme?: Pick<LoadedScheme, 'def'>): 
     // 多出口：每个落地机有自己的节点端口与（可选）CDN 回源端口；中转机上有各出口的转发端口
     slots = [
       slot('relayOwnPort', 'relay', plan.features.relayOwnNode),
+      // 各出口在中转机上的转发端口：也要登记，才能查出"和 SSH 端口撞了""两个出口撞了"
+      ...exits.map((e) =>
+        slot(
+          `exits.${e.id}.relayPort`,
+          'relay',
+          true,
+          false,
+          plan.hosts.relay,
+          Number(e.relayPort),
+        ),
+      ),
       ...exits.map((e) =>
         slot('landingPort', exitRoleName(e.id, exits.length), true, false, e.host),
       ),
-      ...exits
-        .filter((e) => e.cdn === 'true')
-        .map((e) => slot('cdnPort', exitRoleName(e.id, exits.length), true, true, e.host)),
+      // CDN 回源端口：所有落地机用同一个端口号（在不同的机器上），有没有出口用 CDN 决定是否必填
+      slot(
+        'cdnPort',
+        exitRoleName(exits[0]?.id ?? 'landing', exits.length),
+        exits.some((e) => e.cdn === 'true'),
+        true,
+        exits.find((e) => e.cdn === 'true')?.host ?? exits[0]?.host,
+      ),
     ];
   } else if (plan.topology === 'relay') {
     slots = [
@@ -104,7 +124,14 @@ export function nodePortUses(
 ) {
   const out: NodePortUse[] = [];
   for (const s of portSlots(plan, scheme)) {
-    if (!s.applicable || !s.hostId || !(s.input in scheme.def.inputs)) continue;
+    if (!s.applicable || !s.hostId) continue;
+    // 写死的端口（例如每个出口在中转机上的转发端口）不在方案输入里
+    if (s.port !== undefined) {
+      if (Number.isInteger(s.port) && s.port > 0)
+        out.push({ role: s.role, hostId: s.hostId, input: s.input, port: s.port });
+      continue;
+    }
+    if (!(s.input in scheme.def.inputs)) continue;
     const n = Number((inputs[s.input] ?? '').trim());
     if (Number.isInteger(n) && n > 0)
       out.push({ role: s.role, hostId: s.hostId, input: s.input, port: n });

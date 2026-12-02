@@ -55,6 +55,7 @@ function templateCtx(ctx: RunContext, step?: ResolvedStep): TemplateContext {
     security: ctx.security,
     features: ctx.features,
     exit: exitFields(ctx, step?.exitRole),
+    plan: { exits: ctx.exitList ?? '' },
   };
 }
 

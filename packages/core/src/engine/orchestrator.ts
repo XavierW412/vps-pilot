@@ -38,7 +38,7 @@ import {
 import { type HostRecord, type HostStore, hostSecretKeys, sshTargetFor } from '../store/hosts.js';
 import { randomHex, randomPort, randomToken, uuid, x25519KeyPair } from '../util/random.js';
 import { type RunContext, roleTag, sleep } from './context.js';
-import { exitsOf, layoutFor, ROLE_GROUP_LANDING, type RoleLayout } from './roles.js';
+import { layoutFor, type RoleLayout } from './roles.js';
 import { evalWhen, runStep, shouldRun } from './runner.js';
 import type { Ui } from './ui.js';
 import './local-actions.js';
@@ -605,12 +605,15 @@ export class Orchestrator {
       }
     }
     const findEntry = (sel: string): number => {
-      const colon = sel.indexOf(':');
-      const roleSel = colon >= 0 ? sel.slice(0, colon) : undefined;
-      const stepSel = colon >= 0 ? sel.slice(colon + 1) : sel;
+      // 支持 角色:出口:步骤（多出口方案里同一个步骤对每个出口各跑一次）
+      const parts = sel.split(':');
+      const stepSel = parts[parts.length - 1] as string;
+      const roleSel = parts.length > 1 ? parts[0] : undefined;
+      const exitSel = parts.length > 2 ? parts[1] : undefined;
       const matches = entries.filter(
         (e) =>
           (roleSel === undefined || e.role === roleSel) &&
+          (exitSel === undefined || e.exitRole === exitSel || e.role === exitSel) &&
           (e.step.key === stepSel || e.step.key.endsWith(`/${stepSel}`)),
       );
       if (!matches.length) {
@@ -620,6 +623,14 @@ export class Orchestrator {
       if (matchedRoles.length > 1) {
         throw new Error(
           `步骤 ${sel} 在多个角色上都有（${matchedRoles.join('、')}），请写成 角色:步骤，例如 ${matchedRoles[0]}:${stepSel}`,
+        );
+      }
+      if (matches.length > 1 && exitSel === undefined) {
+        // 同一个角色下有多个同名步骤（多出口）：让用户用 角色:出口:步骤 指定
+        const exits = [...new Set(matches.map((e) => e.exitRole).filter(Boolean))];
+        throw new Error(
+          `步骤 ${sel} 在 ${exits.length} 个出口上都有（${exits.join('、')}），` +
+            `请写成 角色:出口:步骤，例如 ${matches[0]?.role}:${exits[0]}:${stepSel}`,
         );
       }
       return (matches[0] as Entry).gi;
@@ -1025,6 +1036,14 @@ export class Orchestrator {
       cdn: plan.cdn,
       exits: layout.exits,
       relayRole: layout.relayRole,
+      // 全部出口的清单（转发步骤按它裁剪历史残留规则）
+      exitList: layout.exits
+        .map((e) => {
+          const host = p.roleHosts[e.role];
+          const landingPort = p.state.inputs.landingPort ?? '';
+          return `${e.spec.relayPort} ${host?.address ?? ''} ${landingPort}`;
+        })
+        .join(';'),
       ssh: p.session,
       isRoot: who.stdout.trim() === '0',
       secrets: p.secrets,

@@ -34,6 +34,8 @@ export interface RunContext {
   exits?: ExitRole[];
   /** 中转机角色（多出口方案用；单机方案没有） */
   relayRole?: string;
+  /** 全部出口的清单："对外端口 落地机IP 落地机端口"（分号分隔），用于按计划裁剪转发规则 */
+  exitList?: string;
   scheme: LoadedScheme;
   state: DeploymentState;
   /** 当前 SSH 连接。断线重连后会被替换，所以每次使用都要从 ctx 上取 */

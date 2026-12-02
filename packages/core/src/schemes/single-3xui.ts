@@ -260,7 +260,6 @@ export function multiExitSpecs(
 
   for (const ex of exits) {
     const sec = secretsOfRole(ctx, ex.role);
-    const facts = ctx.state.facts[ex.role] ?? {};
     const host = ctx.roleHosts[ex.role];
     const entries: ClientExitSpec['entries'] = [];
 
@@ -347,11 +346,12 @@ async function exportMulti(ctx: RunContext, withParams: Record<string, string>) 
     [ENTRIES_FILE]: json(entriesFileOf(exits)),
     'mihomo.yaml': mihomoConfigV2(exits, { rules }),
     'sing-box-outbounds.json': json(singBoxOutboundsV2(exits)),
+    // 单个出站片段（兼容旧版）：取第一个有 Reality 的入口（第一个出口可能只有 CDN）
     'sing-box-outbound.json': json(
-      singBoxOutbound({
-        ...(specs[0]?.entries[0]?.reality as RealityNode),
-        name: entries[0]?.name ?? '',
-      }),
+      (() => {
+        const first = specs.flatMap((sp) => sp.entries).find((e) => e.reality);
+        return first?.reality ? singBoxOutbound({ ...first.reality }) : null;
+      })(),
     ),
   };
   for (const [name, content] of Object.entries(files)) {
