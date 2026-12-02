@@ -50,10 +50,38 @@ describe('鉴权', () => {
     expect(c.srv.server.address()).toMatchObject({ address: '127.0.0.1' });
   });
 
-  it('启动 Token 换会话 cookie（HttpOnly + SameSite=Strict），302 到 /，之后可访问 API', async () => {
+  const postAuth = (c: TestClient, token: string, headers: Record<string, string> = {}) =>
+    fetch(`${c.base}/auth`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers },
+      body: new URLSearchParams({ token }),
+    });
+
+  it('GET /auth 只显示进入页、不消耗 Token（浏览器预加载不会把链接用掉）', async () => {
     const c = await start({}, false);
-    const r = await fetch(`${c.base}/auth?token=${c.srv.startToken}`, { redirect: 'manual' });
-    expect(r.status).toBe(302);
+    for (let i = 0; i < 3; i++) {
+      const r = await fetch(`${c.base}/auth?token=${c.srv.startToken}`, { redirect: 'manual' });
+      expect(r.status).toBe(200);
+      expect(r.headers.get('set-cookie')).toBeNull();
+      expect(r.headers.get('cache-control')).toBe('no-store');
+      const html = await r.text();
+      expect(html).toContain('method="post" action="/auth"');
+      expect(html).toContain(`value="${c.srv.startToken}"`);
+      expect(html).toContain('<script src="/auth-enter.js"></script>');
+    }
+    const js = await fetch(`${c.base}/auth-enter.js`);
+    expect(js.status).toBe(200);
+    expect(js.headers.get('content-type')).toContain('javascript');
+    expect(await js.text()).toContain('prerenderingchange');
+    // 预加载过几次之后仍然能正常兑换
+    expect((await postAuth(c, c.srv.startToken)).status).toBe(303);
+  });
+
+  it('POST /auth 换会话 cookie（HttpOnly + SameSite=Strict），303 到 /，之后可访问 API', async () => {
+    const c = await start({}, false);
+    const r = await postAuth(c, c.srv.startToken, { origin: c.base });
+    expect(r.status).toBe(303);
     expect(r.headers.get('location')).toBe('/');
     const cookie = r.headers.get('set-cookie') ?? '';
     expect(cookie).toMatch(new RegExp(`^${sessionCookieName(c.srv.port)}=[A-Za-z0-9_-]{40,};`));
@@ -66,17 +94,34 @@ describe('鉴权', () => {
     expect(ok.status).toBe(200);
   });
 
-  it('启动 Token 只能用一次；错误 Token 403 并给出中文提示', async () => {
+  it('启动 Token 只能兑换一次；错误 Token / 来源不符 403 并给出中文提示', async () => {
     const c = await start({}, false);
     const bad = await fetch(`${c.base}/auth?token=nope`, { redirect: 'manual' });
     expect(bad.status).toBe(403);
     expect(await bad.text()).toContain('链接已失效');
-    const first = await fetch(`${c.base}/auth?token=${c.srv.startToken}`, { redirect: 'manual' });
-    expect(first.status).toBe(302);
-    const second = await fetch(`${c.base}/auth?token=${c.srv.startToken}`, { redirect: 'manual' });
-    expect(second.status).toBe(403);
+    expect((await postAuth(c, 'nope')).status).toBe(403);
+    expect(
+      (await postAuth(c, c.srv.startToken, { origin: 'http://evil.example.com' })).status,
+    ).toBe(403);
+    const first = await postAuth(c, c.srv.startToken);
+    expect(first.status).toBe(303);
+    expect((await postAuth(c, c.srv.startToken)).status).toBe(403);
+    const again = await fetch(`${c.base}/auth?token=${c.srv.startToken}`, { redirect: 'manual' });
+    expect(again.status).toBe(403);
+    expect(await again.text()).toContain('重新运行 vps-pilot ui');
     const none = await fetch(`${c.base}/auth`, { redirect: 'manual' });
     expect(none.status).toBe(403);
+  });
+
+  it('已登录的浏览器再打开旧链接 → 直接回首页，不报“已失效”', async () => {
+    const c = await start();
+    const r = await fetch(`${c.base}/auth?token=${c.srv.startToken}`, {
+      redirect: 'manual',
+      headers: { cookie: c.cookie },
+    });
+    expect(r.status).toBe(303);
+    expect(r.headers.get('location')).toBe('/');
+    expect(r.headers.get('set-cookie')).toBeNull();
   });
 
   it('/api 无 cookie 或 cookie 错误 → 401', async () => {
@@ -206,7 +251,7 @@ describe('静态文件', () => {
       const r = await c.api(path);
       expect(r.headers.get('content-security-policy')).toBe(CSP);
       expect(r.headers.get('x-content-type-options')).toBe('nosniff');
-      expect(r.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(r.headers.get('referrer-policy')).toBe('same-origin');
     }
     expect(CSP).toContain("default-src 'self'");
     expect(CSP).toContain("frame-ancestors 'none'");
