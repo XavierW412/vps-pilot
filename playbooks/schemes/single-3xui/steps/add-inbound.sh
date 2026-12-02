@@ -46,10 +46,10 @@ inb__ours() {
 # 可以和 TCP 入站共用端口号，例如同端口的 Hysteria2 入站（add-hysteria2 创建）。
 inb__port_taken_by_other() {
   inb__api GET /inbounds/list |
-    jq -e --argjson port "$INB_PORT" --arg tag "$INB_TAG" '
+    jq -e --argjson port "$INB_PORT" --arg tag "$INB_TAG" "$VP_JQ_ASOBJ"'
       def udp_only:
         (.protocol | IN("hysteria", "wireguard", "amneziawg", "tuic")) or
-        (((.streamSettings // "{}") | (try fromjson catch {}) | .network // "") | IN("kcp", "quic"));
+        (((.streamSettings | asobj) | .network // "") | IN("kcp", "quic"));
       [.obj[]? | select(.port == $port and .tag != $tag and (udp_only | not))] | length > 0' >/dev/null
 }
 

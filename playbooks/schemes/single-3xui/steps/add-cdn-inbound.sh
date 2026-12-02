@@ -54,10 +54,10 @@ cdni__ours() {
 # 端口被其他入站占用（只有占用 TCP 的入站才算冲突，规则同 add-inbound.sh）
 cdni__port_taken_by_other() {
   cdni__api GET /inbounds/list |
-    jq -e --argjson port "$CDNI_PORT" --arg tag "$CDNI_TAG" '
+    jq -e --argjson port "$CDNI_PORT" --arg tag "$CDNI_TAG" "$VP_JQ_ASOBJ"'
       def udp_only:
         (.protocol | IN("hysteria", "wireguard", "amneziawg", "tuic")) or
-        (((.streamSettings // "{}") | (try fromjson catch {}) | .network // "") | IN("kcp", "quic"));
+        (((.streamSettings | asobj) | .network // "") | IN("kcp", "quic"));
       [.obj[]? | select(.port == $port and .tag != $tag and (udp_only | not))] | length > 0' >/dev/null
 }
 
@@ -66,17 +66,27 @@ cdni__xray_listening() {
 }
 
 cdni__key_fields() {
-  jq -c '[.port, .protocol, .enable,
-    (.settings | fromjson | .clients[0].id),
-    (.streamSettings | fromjson | [.network, .security, .tlsSettings.alpn,
+  jq -c "$VP_JQ_ASOBJ"'
+    [.port, .protocol, .enable,
+    (.settings | asobj | .clients[0].id),
+    (.streamSettings | asobj | [.network, .security, .tlsSettings.alpn,
       .tlsSettings.certificates[0].certificateFile, .tlsSettings.certificates[0].keyFile,
       .xhttpSettings.path, .xhttpSettings.host, .xhttpSettings.mode])]'
 }
 
+# jq 解析失败（输出为空）一律当作“不一致”，不能因为两边都读不出来就判成一致。
 cdni__inbound_matches() {
-  local want
+  local want ours_fields want_fields
   want="$(base64 -d <<<"$SECRET_CDN_INBOUND_JSON_B64")" || return 1
-  [[ "$(cdni__key_fields <<<"$1")" == "$(cdni__key_fields <<<"$want")" ]]
+  want_fields="$(cdni__key_fields <<<"$want")" || return 1
+  ours_fields="$(cdni__key_fields <<<"$1")" || return 1
+  [[ -n "$want_fields" && -n "$ours_fields" && "$ours_fields" == "$want_fields" ]]
+}
+
+# 面板返回的入站里 settings / streamSettings 的形态（排查不一致时用）
+cdni__ours_shape() {
+  jq -r '"settings=\(.settings | type) streamSettings=\(.streamSettings | type)"' <<<"$1" 2>/dev/null ||
+    echo "无法解析"
 }
 
 # 路径的权限恰好是给定的八进制模式
@@ -221,6 +231,8 @@ step_verify() {
   ours="$(cdni__ours)" || vp_fail E_XUI_API "面板 API 无法访问"
   [[ -n "$ours" ]] || vp_fail E_XUI_INBOUND_MISSING "面板里找不到入站 ${CDNI_TAG}"
   [[ "$(jq -r '.enable' <<<"$ours")" == "true" ]] || vp_fail E_XUI_INBOUND_DISABLED "入站未启用"
+  # 错误文案保持稳定（错题本按文案归一化匹配），形态信息写进日志
+  vp_log "面板返回的入站形态：$(cdni__ours_shape "$ours")"
   cdni__inbound_matches "$ours" || vp_fail E_XUI_INBOUND_MISMATCH "面板里的 CDN 入站配置与预期不一致"
   # 面板会在后台任务里重启 xray，最多等 90 秒
   if ! vp_wait_until 90 3 cdni__xray_listening; then

@@ -18,6 +18,12 @@
 VP_STATE_DIR="${VP_STATE_DIR:-/var/lib/vps-pilot}"
 VP_UNIT_PREFIX="${VP_UNIT_PREFIX:-vps-pilot}"
 
+# jq 过滤器片段：把 3x-ui 面板的 settings / streamSettings 归一化成对象。
+# 面板列表接口（3x-ui 3.12.0）返回的是对象，老版本返回的是字符串（提交入站时也必须是字符串），
+# 所以比较前统一用 asobj 处理；解析失败或不是对象时按空对象处理，绝不因此判定“一致”。
+# shellcheck disable=SC2034 # 步骤脚本（add-inbound / add-hysteria2 / add-cdn-inbound）里使用
+VP_JQ_ASOBJ='def asobj: (if type == "string" then (try fromjson catch {}) else . end) | if type == "object" then . else {} end;'
+
 vp_log() {
   printf '[%s] %s\n' "${VP_STEP_ID:-step}" "$*"
 }

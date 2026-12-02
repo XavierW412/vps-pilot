@@ -136,6 +136,36 @@ describe.skipIf(!hasTools)('add-inbound：端口冲突只看占用 TCP 的入站
     ).toBe(false);
   });
 
+  it('面板返回对象形态的 streamSettings（3x-ui 3.12.0）时，kcp / quic 不算冲突、tcp / ws 算冲突', () => {
+    // 真面板的列表接口给的是对象（老版本给字符串），两条路径都要判对，
+    // 否则会把同端口的 UDP 入站当成 TCP 占用（部署直接失败），或漏报占用。
+    for (const network of ['kcp', 'quic']) {
+      const c = makeCase([
+        {
+          id: 1,
+          tag: 'vps-pilot-hy2-24680',
+          port: PORT,
+          protocol: 'vless',
+          streamSettings: { network },
+        },
+      ]);
+      expect(taken(c), network).toBe(false);
+    }
+    for (const network of ['tcp', 'ws', 'http']) {
+      const c = makeCase([
+        { id: 1, tag: 'someone', port: PORT, protocol: 'vless', streamSettings: { network } },
+      ]);
+      expect(taken(c), network).toBe(true);
+    }
+    // 不是对象的形态（数组 / null）按“无法判断”处理：算冲突（宁可停下也不要静默占用）
+    for (const bad of [[1, 2], null]) {
+      const c = makeCase([
+        { id: 1, tag: 'someone', port: PORT, protocol: 'vless', streamSettings: bad },
+      ]);
+      expect(taken(c), JSON.stringify(bad)).toBe(true);
+    }
+  });
+
   it('面板已有同端口 hy2 入站、Reality 入站缺失时 apply 能重建 Reality', () => {
     const c = makeCase([
       {

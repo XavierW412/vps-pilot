@@ -1,5 +1,5 @@
 id: relay-landing
-version: 0.5.0
+version: 0.5.1
 title: 中转 + 落地（nftables 转发 + VLESS Reality）
 description: |
   落地机部署 3x-ui + VLESS Reality + Hysteria2（UDP）；中转机用 nftables 把端口（TCP + UDP）四层转发到落地机。

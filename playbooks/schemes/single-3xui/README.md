@@ -159,6 +159,7 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 - **为什么不开 salamander 混淆**：混淆会让流量不再像 QUIC，反而更显眼，且需要额外的共享密码；默认只靠 QUIC 本身 + masquerade。也不做端口跳跃、不声明带宽（服务端用系统默认的 BBR，不启用 Brutal）。
 - **sniffing** 开启（http / tls / quic），让 xray 的 BT 屏蔽规则对该入站也生效。
 - **check**：证书满足要求且权限正确；已存在 tag 为 `vps-pilot-hy2-<端口>` 的入站，已启用，关键字段（端口、密码、证书路径、masquerade、ALPN）与本地期望一致；xray 在该 UDP 端口监听；ufw 已开启时 UDP 端口已放行。
+- **面板返回的 JSON 形态**：3x-ui 的 `GET /inbounds/list` 在 3.12.0 上返回的 `settings` / `streamSettings` 已经是**对象**，而提交入站（`POST /inbounds/add`）要求**字符串**，老版本列表接口也返回字符串。剧本统一用 `playbooks/lib/common.sh` 里的 `VP_JQ_ASOBJ` 归一化成对象再比较，两种形态都能比对；解析失败一律当作“不一致”（不会因为“两边都读不出来”就判成一致）。真实事故见 `knowledge/incidents/2026-12-02-8ba20dbb.yaml`。
 - **apply**：端口被面板里的其他入站（同端口的 Reality 入站除外）或其他程序占用 UDP → `E_PORT_IN_USE`；经适配层安装 openssl；复用或生成证书；已有入站且配置一致、证书没变则保留，否则删除重建；`POST /inbounds/add`；ufw 已开启时先把端口记到 `/var/lib/vps-pilot/fw-inbound-udp-port`，再通过适配层放行 UDP（reset 据此撤销）。
 - **verify**：证书与私钥成对、CN 正确、权限正确；入站存在、启用、配置一致；最多等 90 秒直到 xray 在 UDP 端口监听（`ss -Hlunp "sport = :<端口>"`）；ufw 规则存在。
 - **错误码**：`E_PORT_IN_USE`、`E_HY2_CERT`、`E_HY2_CERT_PERM`、`E_HY2_TARGET_MISSING`、`E_HY2_INBOUND_JSON`、`E_XUI_API_TOKEN`、`E_XUI_API`、`E_XUI_ADD_INBOUND`、`E_XUI_INBOUND_MISSING`、`E_XUI_INBOUND_DISABLED`、`E_XUI_INBOUND_MISMATCH`、`E_XRAY_NOT_LISTENING`、`E_FW_RULE_MISSING`

@@ -1,0 +1,72 @@
+schemaVersion: 1
+id: 2026-12-02-8ba20dbb
+status: absorbed
+createdAt: 2026-12-02T15:29:05.922Z
+updatedAt: 2026-12-02T15:30:27.016Z
+scheme:
+  id: single-3xui
+  version: 0.9.0
+step:
+  key: single-3xui/add-hysteria2
+  originVersion: 0.9.0
+env:
+  osId: ubuntu
+  osVersion: "22.04"
+  arch: amd64
+  virt: kvm
+errorCode: E_XUI_INBOUND_MISMATCH
+category: playbook_bug
+signature: E_XUI_INBOUND_MISMATCH|面板里的 hysteriaN 入站配置与预期不一致
+symptom: |-
+  [single-3xui/add-hysteria2] 生成自签证书（ECDSA P-256，10 年，CN=www.microsoft.com）
+  jq: error (at <stdin>:1): object ({"clients":...) only strings can be parsed
+resolved: true
+rootCause: 剧本缺陷，位于 schemes/single-3xui/steps/add-hysteria2.sh 的
+  hy2__key_fields()：用 `.settings | fromjson` 和 `.streamSettings | fromjson`
+  解析面板返回的入站。但 3x-ui 面板 API `GET /inbounds/list` 返回的这两个字段已经是 JSON 对象（实测
+  settings/streamSettings 的 type 均为 object，3x-ui 3.12.0），jq 1.6 的 fromjson
+  只接受字符串，遇到对象报 "object ({"clients":...) only strings can be
+  parsed"（exit=5）。只有本地生成的 SECRET_HY2_INBOUND_JSON_B64（POST /inbounds/add
+  需要字符串）才是字符串形式，所以 hy2__key_fields 对面板侧恒为空输出 → hy2__inbound_matches 恒 false →
+  step_verify 报 E_XUI_INBOUND_MISMATCH；step_check 同样恒失败，会导致每次重跑都删除并重建 hy2
+  入站。该问题与服务器无关，任何正常 3x-ui 实例都会复现。服务器侧已核查无异常（未做任何改动）：hy2 入站 id=2 已创建且
+  enable=true，port=21733/protocol=hysteria/network=hysteria/security=tls/alpn=[h3]/证书路径
+  /etc/x-ui/vps-pilot-hy2/server.{crt,key}/masquerade=https://www.microsoft.com
+  均正确；xray 已在 UDP 21733 监听；证书 CN=www.microsoft.com、有效期 10 年，目录 0700、私钥 0600。
+fix:
+  commands:
+    - "把 hy2__key_fields / cdni__key_fields 的 .settings | fromjson 换成 asobj（字符串则解析、对象直接用、其它形态按空对象）"
+    - "比较时同时看 jq 的退出码：任一侧解析失败即判为不一致，不允许把“两边都读不出来”当成一致"
+  notes: >-
+    请修改剧本文件 schemes/single-3xui/steps/add-hysteria2.sh 的
+    hy2__key_fields()，让比较函数同时兼容「对象」与「字符串」两种形态（已在 VPS 上实测该表达式两侧均可解析且比较结果 EQUAL）：
+
+
+    hy2__key_fields() {
+      jq -c 'def asobj: if type == "string" then fromjson else . end;
+        [.port, .protocol, .enable,
+          (.settings | asobj | .clients[0].auth),
+          (.streamSettings | asobj | [.network, .security, .tlsSettings.alpn,
+            .tlsSettings.certificates[0].certificateFile, .tlsSettings.certificates[0].keyFile,
+            .hysteriaSettings.masquerade.url])]'
+    }
+
+
+    同时建议：
+
+    1) hy2__key_fields 内加 `|| return 1`，并让 hy2__inbound_matches 捕获 jq 失败（现在 jq
+    报错被吞掉、只表现为“配置不一致”，难以区分真正的配置漂移与解析失败）；
+
+    2) 在适配层统一封装一个“取 settings/streamSettings 对象”的辅助函数，避免 GET(对象) 与 POST(字符串)
+    两种形态各写各的；
+
+    3) 一并检查同目录 add-inbound.sh 的 inb__port_taken_by_other()：`(.streamSettings //
+    "{}") | (try fromjson catch {})` 同样只适配字符串形态，建议改用 asobj（本方案 Reality
+    入站判定结果恰好不变，但属同类隐患）。
+
+    改完重新部署剧本后重跑 add-hysteria2 即可通过；服务器当前状态无需任何人工修复（面板内 hy2 入站已存在且正确，证书与指纹不变）。
+
+    已修：single-3xui 0.9.1（PR playbook/fix-panel-json-form）。归一化过滤器放在 playbooks/lib/common.sh 的
+    VP_JQ_ASOBJ，add-hysteria2.sh / add-cdn-inbound.sh / add-inbound.sh 三处统一引用。
+occurrences: 1
+absorbedIn: single-3xui@0.9.1, relay-landing@0.5.1
