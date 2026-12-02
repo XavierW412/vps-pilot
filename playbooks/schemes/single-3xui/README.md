@@ -189,7 +189,7 @@ IP 被墙时的最后一条退路：客户端 → Cloudflare → 出口机，出
      端口或域名变了（重跑时）：旧的 `vps-pilot-cdn-<旧端口>` 入站、旧端口的 ufw 规则（按记录）和旧证书文件会被清理。
   4. `cdn-probe`（本机）：访问 `https://<域名>:<端口>/<路径>`，只要不是 52x 就说明回源成功；521 源站拒绝 / 522 超时 / 523 DNS 记录不对 / 525、526 SSL 握手或证书问题（检查 Full (strict) 与证书）分别给出原因。
 - **为什么 packet-up**：`stream-up` 需要 Cloudflare 开启 gRPC 且只能用 443；`packet-up` 在 Cloudflare 的任意 HTTPS 回源端口（443 / 2053 / 2083 / 2087 / 2096 / 8443）都能工作，保留默认的保活（Cloudflare 约 100 秒断开空闲连接）。
-- **速度**：经过 Cloudflare 的免费线路，通常比直连慢、延迟高，只作为备用入口（节点名后缀 `-cdn`，备注“备用 / 慢速”）。
+- **速度**：经过 Cloudflare 的免费线路，通常比直连慢、延迟高，只作为备用入口（客户端节点名 `<节点名称> · CDN 备用`）。
 - **客户端**：导出分享链接（`share-links.txt`，带 `alpn=h2,http/1.1`）和 Mihomo 节点（`mihomo.yaml`，`network: xhttp` + `xhttp-opts`，**需要 Mihomo ≥ v1.19.22**，
   文件开头有注释；节点在出口组的最后，手动选择）。sing-box（v1.14.7 / v1.15 alpha）不支持 XHTTP，**不导出**；NekoBox 基于 sing-box，同样不支持。
   分享链接可用于 v2rayN、v2rayNG、Clash Verge Rev（Shadowrocket 内核支持，链接导入待实机确认）。（查证 2026-12-01：Mihomo adapter/outbound/vless.go、transport/xhttp/config.go。）
@@ -268,6 +268,8 @@ IP 被墙时的最后一条退路：客户端 → Cloudflare → 出口机，出
 找不到出口的 Hysteria2 事实（例如旧部署没有跑过 add-hysteria2）时只导出 Reality 入口并给出警告。
 
 部署完成后 CLI 按出口分组显示每个入口的分享链接和终端二维码，之后可以随时用 `vps-pilot show <计划或主机>` 再看（`--no-qr` 只看链接，`--json` 输出 entries.json）。
+
+> 从 0.8.x 升级：节点名改成了 `<节点名称> · Reality` / `· Hysteria2` / `· CDN 备用`（`sing-box-outbound.json` 的 tag 也随之改变），客户端重新导入时会新增节点而不是更新原有节点，请删掉旧节点；引用旧 tag 的自定义配置需要同步修改。
 
 ## 部署之后
 

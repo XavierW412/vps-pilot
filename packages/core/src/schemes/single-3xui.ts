@@ -277,7 +277,7 @@ export function hysteria2NodeFor(ctx: RunContext, reality: RealityNode, exitRole
 
 /**
  * CDN 备用入口节点（ cdnEnabled 为真时）：域名取自出口角色的事实 cdn_hostname，端口是方案输入 cdnPort，
- * UUID / 路径取自出口角色的密钥；缺任何一项返回 undefined。名字加 -cdn 后缀。
+ * UUID / 路径取自出口角色的密钥；缺任何一项返回 undefined。客户端里的名字由 buildClientExits 统一决定。
  */
 export function cdnNodeFor(
   ctx: RunContext,

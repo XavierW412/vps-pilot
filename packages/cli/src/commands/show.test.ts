@@ -90,6 +90,25 @@ describe('resolveShowTarget', () => {
     expect(target.dir).toBe(t.deployments.outputsDir('h1', 'single-3xui'));
   });
 
+  it('名字不符合计划名格式（my--vps、tokyo-）时不报错，回退到按主机名', () => {
+    const t = setup();
+    for (const id of ['my--vps', 'tokyo-']) {
+      t.hosts.upsert({
+        id,
+        address: '203.0.113.3',
+        sshPort: 22,
+        username: 'root',
+        auth: 'password',
+        createdAt: '2026-01-01T00:00:00Z',
+      });
+      expect(resolveShowTarget(t.env, id, 'single-3xui')).toEqual({
+        dir: t.deployments.outputsDir(id, 'single-3xui'),
+        via: 'host',
+      });
+    }
+    expect('hint' in resolveShowTarget(t.env, 'Tokyo', 'single-3xui')).toBe(true);
+  });
+
   it('没有同名计划：按主机名（旧行为，--scheme 生效）', () => {
     const t = setup();
     expect(resolveShowTarget(t.env, 'h1', 'single-3xui')).toEqual({

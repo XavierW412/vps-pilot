@@ -69,7 +69,24 @@ function withFragment(link: string, name: string): string {
   return `${i < 0 ? link : link.slice(0, i)}#${encodeURIComponent(name)}`;
 }
 
-export function buildClientExits(specs: ExitSpec[]): ClientExit[] {
+/** Mihomo 内置策略名、本工具的 PROXY 组和 sing-box 的 proxy selector：出口组不能与它们重名 */
+const RESERVED_GROUP_NAMES = new Set([
+  'proxy',
+  'direct',
+  'reject',
+  'reject-drop',
+  'pass',
+  'global',
+  'compatible',
+]);
+
+/** 出口组名与保留名冲突（不区分大小写）时加后缀“-节点”。 */
+export function safeExitName(name: string): string {
+  return RESERVED_GROUP_NAMES.has(name.trim().toLowerCase()) ? `${name}-节点` : name;
+}
+
+export function buildClientExits(input: ExitSpec[]): ClientExit[] {
+  const specs = input.map((s) => ({ ...s, name: safeExitName(s.name) }));
   return specs.map((spec) => {
     const entries: ClientEntry[] = [];
     const rName = entryName(spec.name, 'reality');

@@ -112,7 +112,12 @@ export async function printOutputs(
   const entries = readEntriesFile(outputsDir);
   if (opts.json) {
     if (!entries) {
-      p.log.warn('这个输出目录是旧版格式，没有 entries.json；请重新运行部署计划的导出步骤');
+      // 写到 stderr，按 JSON 解析 stdout 的脚本不会读到提示文字
+      process.stderr.write(
+        existsSync(join(outputsDir, 'share-link.txt'))
+          ? '这个输出目录是旧版格式，没有 entries.json；请重新运行部署计划的导出步骤\n'
+          : '还没有导出的客户端配置\n',
+      );
       process.exitCode = 1;
       return;
     }
@@ -186,9 +191,17 @@ export function resolveShowTarget(
   name: string,
   schemeId: string,
 ): ShowTarget {
-  const plan = env.plans.load(name);
-  if (plan) {
-    return { dir: env.deployments.outputsDir(refFor(plan, loadScheme(plan.scheme))), via: 'plan' };
+  // 名字不符合计划名格式、计划文件损坏、方案已不存在：都回退到按主机名查找
+  try {
+    const plan = env.plans.load(name);
+    if (plan) {
+      return {
+        dir: env.deployments.outputsDir(refFor(plan, loadScheme(plan.scheme))),
+        via: 'plan',
+      };
+    }
+  } catch {
+    // 继续按主机名查找
   }
   if (!env.hosts.get(name)) {
     return { hint: `找不到名为 ${name} 的计划或主机（用 vps-pilot plan list / host list 查看）` };

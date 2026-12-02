@@ -14,6 +14,7 @@ import {
   mihomoConfigV2,
   readEntriesFile,
   relayExitName,
+  safeExitName,
   singBoxOutboundsV2,
 } from './client.js';
 import type { Hysteria2Node } from './hysteria2.js';
@@ -245,5 +246,13 @@ describe('clientRulesFromLock', () => {
         components: { 'client-rules': { repo: 'a/b', commit: 'main', urlTemplate: 'x' } },
       }),
     ).toThrow('40 位');
+  });
+});
+
+describe('safeExitName', () => {
+  it('与 PROXY / DIRECT 等保留名重名时加后缀，其他名字不变', () => {
+    expect(safeExitName('PROXY')).toBe('PROXY-节点');
+    expect(safeExitName('direct')).toBe('direct-节点');
+    expect(safeExitName('home')).toBe('home');
   });
 });
