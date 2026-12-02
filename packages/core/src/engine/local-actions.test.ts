@@ -133,15 +133,21 @@ describe('generateValidKeyPair', () => {
     // 每次都现生成一把新钥匙：ssh2 生成的私钥有约 0.5% 的概率无法 parseKey，
     // 用同一把钥匙反复重试会让这个用例偶发失败（generateValidKeyPair 内部本来就会重试）。
     let calls = 0;
+    let last: { private: string; public: string } | undefined;
     const pair = generateValidKeyPair('c', () => {
       calls++;
-      return calls === 1
-        ? { private: 'not a key', public: 'x' }
-        : utils.generateKeyPairSync('ed25519', { comment: 'c' });
+      last =
+        calls === 1
+          ? { private: 'not a key', public: 'x' }
+          : utils.generateKeyPairSync('ed25519', { comment: 'c' });
+      return last;
     });
     expect(calls).toBeGreaterThanOrEqual(2);
+    expect(pair).toBe(last); // 返回的就是最后生成的那把
     const parsed = utils.parseKey(pair.private);
     expect(parsed).not.toBeInstanceOf(Error);
+    // 生产逻辑的成功条件是“能解析”且“能推出公钥”，两条都要断言
+    expect(() => (parsed as { getPublicSSH(): unknown }).getPublicSSH()).not.toThrow();
   });
   it('一直是坏密钥：报错而不是死循环', () => {
     let calls = 0;

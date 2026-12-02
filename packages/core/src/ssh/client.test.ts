@@ -22,6 +22,9 @@ async function sshServer() {
   for (let i = 0; i < 10 && utils.parseKey(kp.private) instanceof Error; i++) {
     kp = utils.generateKeyPairSync('ed25519');
   }
+  if (utils.parseKey(kp.private) instanceof Error) {
+    throw new Error('连续生成 10 把 ed25519 私钥都无法解析');
+  }
   const state = { auth: 0 };
   const srv = new Server({ hostKeys: [kp.private] }, (c) => {
     c.on('authentication', (ctx) => {
