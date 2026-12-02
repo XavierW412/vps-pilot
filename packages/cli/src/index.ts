@@ -15,6 +15,7 @@ import {
 import { newInteractive, registerPlanCommands } from './commands/plan.js';
 import { addProviderInteractive, registerProviderCommands } from './commands/provider.js';
 import { openTunnel, registerTunnelCommand } from './commands/tunnel.js';
+import { registerUiCommand, runUi } from './commands/ui.js';
 import { type Env, openEnv } from './env.js';
 import { askSelect, askText, CancelledError, validators } from './prompts.js';
 
@@ -51,6 +52,7 @@ async function mainMenu(): Promise<void> {
   const notice = cachedNoticeLine(env.dir);
   if (notice) p.log.warn(notice);
   const action = await askSelect('要做什么？', [
+    { value: 'ui', label: '打开图形界面' },
     { value: 'new', label: '新建部署（向导）' },
     { value: 'deploy', label: '部署节点（快捷方式）' },
     { value: 'show', label: '查看节点配置' },
@@ -61,6 +63,9 @@ async function mainMenu(): Promise<void> {
     { value: 'quit', label: '退出' },
   ]);
   switch (action) {
+    case 'ui':
+      await runUi(env);
+      break;
     case 'new':
       await newInteractive(env);
       break;
@@ -112,6 +117,7 @@ registerTelemetryCommands(program, getEnv);
 registerVersionCommand(program, getEnv);
 registerExecCommand(program, getEnv);
 registerDaemonCommands(program);
+registerUiCommand(program, getEnv);
 
 program.parseAsync(process.argv).catch((err: unknown) => {
   if (err instanceof CancelledError) {

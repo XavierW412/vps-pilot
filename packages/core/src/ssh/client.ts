@@ -62,6 +62,42 @@ export interface SshLike {
   forwardLocal(localPort: number, remoteHost: string, remotePort: number): Promise<Server>;
 }
 
+/**
+ * 只握手取服务器的主机指纹（sha256 hex），不发送任何凭据：
+ * hostVerifier 记下指纹后返回 false 中止连接，认证阶段不会开始。
+ * 用于首次信任前让用户核对指纹，避免把密码发给未确认的服务器。
+ */
+export function fetchHostKey(
+  target: Pick<SshTarget, 'host' | 'port'>,
+  readyTimeoutMs = 20_000,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const client = new Client();
+    let seen = '';
+    client.on('error', (err) => {
+      client.end();
+      if (seen) resolve(seen);
+      else reject(err);
+    });
+    client.on('close', () => {
+      if (seen) resolve(seen);
+      else reject(new Error('连接在取得主机指纹前关闭'));
+    });
+    client.connect({
+      host: target.host,
+      port: target.port,
+      // 不带密码 / 私钥；用户名只是占位，不会走到认证
+      username: 'vps-pilot-hostkey-probe',
+      readyTimeout: readyTimeoutMs,
+      hostHash: 'sha256',
+      hostVerifier: (hash: string) => {
+        seen = hash;
+        return false;
+      },
+    });
+  });
+}
+
 /** 对 ssh2 的轻量封装：一个连接上执行多条命令。 */
 export class SshSession implements SshLike {
   private _closed = false;

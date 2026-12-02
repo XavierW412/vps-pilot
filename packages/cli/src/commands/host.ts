@@ -7,12 +7,12 @@ import {
   exportHostKey,
   type HostRecord,
   hostSecretKeys,
-  SshSession,
   sshTargetFor,
 } from '@vps-pilot/core';
 import type { Command } from 'commander';
 import pc from 'picocolors';
 import type { Env } from '../env.js';
+import { probeTarget, removeHostRecords } from '../host-flow.js';
 import { askConfirm, askPassword, askSelect, askText, validators } from '../prompts.js';
 
 function expandHome(path: string): string {
@@ -52,17 +52,9 @@ export async function testHost(
   env: Env,
   host: HostRecord,
 ): Promise<{ isRoot: boolean; os: string }> {
-  const ssh = await SshSession.connect(await sshTargetFor(host, env.vault));
-  try {
-    if (!host.hostKey) env.hosts.upsert({ ...host, hostKey: ssh.hostKey });
-    const id = await ssh.exec('id -u', { timeoutMs: 15_000 });
-    const os = await ssh.exec('. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME"', {
-      timeoutMs: 15_000,
-    });
-    return { isRoot: id.stdout.trim() === '0', os: os.stdout.trim() || '未知系统' };
-  } finally {
-    ssh.close();
-  }
+  const r = await probeTarget(await sshTargetFor(host, env.vault));
+  if (!host.hostKey) env.hosts.upsert({ ...host, hostKey: r.hostKey });
+  return { isRoot: r.isRoot, os: r.os };
 }
 
 export async function addHostInteractive(env: Env): Promise<HostRecord> {
@@ -242,9 +234,7 @@ export function registerHostCommands(program: Command, getEnv: () => Promise<Env
           return;
         }
       }
-      env.hosts.remove(id);
-      await env.vault.deletePrefix(`host/${id}/`);
-      await env.vault.deletePrefix(`deploy/${id}/`);
+      await removeHostRecords(env, id);
       p.log.success(`已删除主机 ${id}（本地部署记录目录保留，可手动删除）`);
     });
 }

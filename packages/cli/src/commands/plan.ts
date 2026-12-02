@@ -1,40 +1,42 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import * as p from '@clack/prompts';
 import {
   allocatePorts,
   buildOverview,
   buildTree,
-  type Conflict,
   type DeploymentState,
-  deployedByUs,
-  detectConflicts,
   type LoadedScheme,
-  listSchemes,
   loadScheme,
-  Orchestrator,
-  type Overview,
-  otherSchemeConflicts,
-  otherSchemesDeployed,
   type Plan,
   type PlanStore,
-  type PreflightFailure,
   type RunResult,
   refFor,
   runWizard,
   selectableSchemes,
-  sshPortFor,
-  validatePlan,
-  type WizardContext,
 } from '@vps-pilot/core';
 import type { Command } from 'commander';
 import pc from 'picocolors';
 import { ensureCloudflareToken } from '../cloudflare.js';
 import type { Env } from '../env.js';
 import { renderOverview } from '../overview-render.js';
+import {
+  assertPlanNameFree,
+  hostsById,
+  isBlocked,
+  loadPlanScheme,
+  makeOrchestrator,
+  needsPreflight,
+  preparePlanRun,
+  resolveNoAgent,
+  saveWizardPlan,
+  wizardContextFor,
+} from '../plan-flow.js';
 import { askConfirm } from '../prompts.js';
 import { CliUi } from '../ui.js';
 import { createWizardIO } from '../wizard.js';
 import { abortOnSigint, hasOutputs, printOutputs, printRunResult } from './deploy.js';
+
+export { assertPlanNameFree, isBlocked, needsPreflight, resolveNoAgent };
 
 export interface PlanRunCliOptions {
   yes?: boolean;
@@ -59,32 +61,6 @@ export function planStatusLabel(state: DeploymentState | null): string {
   return `${where}${failed ? '失败，可续跑' : '未完成，可续跑'}`;
 }
 
-/** 是否需要先做只读预检：只要有不重装的机器（含 resume / from / only）。 */
-export function needsPreflight(plan: Pick<Plan, 'systemState'>): boolean {
-  return Object.values(plan.systemState).includes('existing');
-}
-
-/** 是否阻塞执行：有 error 级冲突或预检失败。 */
-export function isBlocked(
-  conflicts: Pick<Conflict, 'severity'>[],
-  failures: readonly unknown[],
-): boolean {
-  return failures.length > 0 || conflicts.some((c) => c.severity === 'error');
-}
-
-/** 是否不调用排错 agent：--no-agent 或计划里 options.agent === false。 */
-export function resolveNoAgent(
-  opts: Pick<PlanRunCliOptions, 'agent'>,
-  plan: Pick<Plan, 'options'>,
-): boolean {
-  return opts.agent === false || plan.options.agent === false;
-}
-
-/** 新计划名是否已被占用（按文件是否存在，而不只看能解析的计划）。 */
-export function assertPlanNameFree(exists: boolean, name: string): void {
-  if (exists) throw new Error(`已存在同名计划文件：${name}（不会覆盖，请换一个名字）`);
-}
-
 /**
  * 计划里缺失的随机端口：自动分配并写回计划文件（打印一行提示），返回补齐后的计划。
  * 用户已填的端口保留；没有缺失时不写文件。
@@ -106,32 +82,6 @@ export function completePlanPorts(
     `计划里缺少端口，已补齐并写回计划文件（沿用上次部署的端口，没有则随机）：${names.map((n) => `${n}=${allocated[n]}`).join('、')}`,
   );
   return completed;
-}
-
-function loadPlanScheme(env: Env, plan: Plan) {
-  const scheme = loadScheme(plan.scheme);
-  const errors = validatePlan(plan, scheme, env.hosts);
-  if (errors.length) {
-    throw new Error(`部署计划不合法：\n${errors.map((e) => `- ${e}`).join('\n')}`);
-  }
-  return scheme;
-}
-
-function hostsById(env: Env, plan: Plan) {
-  return Object.fromEntries(
-    Object.values(plan.hosts).map((id) => [id, env.hosts.require(id)] as const),
-  );
-}
-
-function makeOrchestrator(env: Env, ui: CliUi, noAgent: boolean): Orchestrator {
-  return new Orchestrator({
-    vault: env.vault,
-    hosts: env.hosts,
-    deployments: env.deployments,
-    incidents: env.incidents,
-    ui,
-    agent: noAgent ? async () => null : () => env.agent(),
-  });
 }
 
 /** 总览 → 确认 → 无人值守执行（new 与 plan run 共用）。 */
@@ -165,35 +115,15 @@ export async function executePlan(
   const orchestrator = makeOrchestrator(env, ui, noAgent);
   const abort = abortOnSigint();
   try {
-    // 有不重装的机器：执行前先只读预检并检测冲突（续跑时本工具自己的部署不算冲突，见 deployedByUs）
-    let conflicts: Conflict[] = [];
-    let failures: PreflightFailure[] = [];
-    if (needsPreflight(plan)) {
-      p.log.info('这台机器不是刚重装的：先做只读的现状预检（不会改动机器）…');
-      const pre = await orchestrator.preflight(plan, { signal: abort.signal });
-      if (abort.signal.aborted) {
-        p.log.warn('已中断');
-        process.exitCode = 130;
-        return;
-      }
-      failures = pre.failures;
-      conflicts = detectConflicts(plan, scheme, pre.facts, {
-        deployedByUs: deployedByUs(plan, scheme, env.deployments),
-      });
+    const prep = await preparePlanRun(env, orchestrator, plan, scheme, abort.signal, {
+      onPreflight: () => p.log.info('这台机器不是刚重装的：先做只读的现状预检（不会改动机器）…'),
+    });
+    if (prep.aborted) {
+      p.log.warn('已中断');
+      process.exitCode = 130;
+      return;
     }
-
-    // 主机上已有别的方案的部署记录：不依赖预检，本地记录就能判断（先 reset 再部署）
-    conflicts = [
-      ...otherSchemeConflicts(plan, scheme, otherSchemesDeployed(plan, scheme, env.deployments)),
-      ...conflicts,
-    ];
-    const overview: Overview = buildOverview(
-      plan,
-      scheme,
-      hostsById(env, plan),
-      conflicts,
-      failures,
-    );
+    const { overview } = prep;
     const range = opts.only
       ? `只执行 ${opts.only}`
       : opts.from
@@ -202,7 +132,7 @@ export async function executePlan(
           ? '从中断处继续'
           : '完整执行';
     p.note(renderOverview(overview), `部署总览：${plan.name}（${scheme.def.title}）· ${range}`);
-    if (overview.blocking || isBlocked(conflicts, failures)) {
+    if (prep.blocked) {
       process.exitCode = 1;
       return;
     }
@@ -223,27 +153,10 @@ export async function executePlan(
 
 /** 向导 → 保存计划 → 总览 → 执行。 */
 export async function newInteractive(env: Env, opts: PlanRunCliOptions = {}): Promise<void> {
-  const ctx: WizardContext = {
-    schemes: listSchemes().map((s) => loadScheme(s.id)),
-    hosts: env.hosts.list(),
-    hasProvider: Boolean(env.providers.active()),
-    existingPlanNames: env.plans.names(),
-    previousInputs: (hostId, schemeId) => env.deployments.load(hostId, schemeId)?.inputs,
-    previousPlanInputs: (schemeId, hosts) => env.deployments.findPlanState(schemeId, hosts)?.inputs,
-    previousSshPort: (hostId, schemeId) => {
-      // 单机状态按“主机 + 方案”存放；多主机计划（中转 + 落地）的状态在 _plans/ 下，按包含该主机的计划查
-      const state =
-        env.deployments.load(hostId, schemeId) ??
-        env.deployments
-          .listPlanStates(schemeId)
-          .find((st) => Object.values(st.hosts).includes(hostId));
-      return state ? sshPortFor(state.security, hostId) : undefined;
-    },
-  };
+  const ctx = wizardContextFor(env);
   if (!selectableSchemes(ctx).length) throw new Error('没有可用的方案');
   const plan = await runWizard(buildTree(ctx), createWizardIO(env), ctx);
-  assertPlanNameFree(existsSync(env.plans.path(plan.name)), plan.name);
-  env.plans.save(plan);
+  saveWizardPlan(env, plan);
   p.log.success(`已保存部署计划：${pc.cyan(env.plans.path(plan.name))}`);
   await executePlan(env, plan, opts, `vps-pilot plan run ${plan.name}`);
 }

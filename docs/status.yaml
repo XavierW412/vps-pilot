@@ -17,7 +17,7 @@ done: # 当前里程碑里已完成的
   - P6 客户端导出 v2（feat/export-v2）：出口 → 入口手动选择组、去掉 AUTO、固定 commit 的规则集、每入口链接 + 二维码、show 按计划名
 
 next: # 接下来按顺序做的
-  - P8 本地 Web 界面 `vps-pilot ui`：前端（packages/ui）开发中；后端（packages/cli/src/ui）待派；契约见 docs/specs/ui-api.md
+  - P8 本地 Web 界面 `vps-pilot ui`：前端（packages/ui）开发中；后端（packages/cli/src/web）已实现、复审修复中；契约见 docs/specs/ui-api.md
   - P9 常驻服务 `vps-pilot daemon`：入口定时检查、被墙判断、到期提醒、桌面通知、用户级服务
   - P10 服务端后台 packages/server（Cloudflare Worker + D1）：脱敏错题 / 遥测上报、剧本版本清单
   - 全部开发完后统一真机测试：新 VPS 单机（向导 + CDN + Hysteria2 + 安全出站）；新 VPS 作中转 + lisa 作落地（先 reset lisa）

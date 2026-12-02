@@ -63,6 +63,8 @@ export interface DeployOptions {
   security?: Security;
   /** 用户中断（Ctrl+C） */
   signal?: AbortSignal;
+  /** 指定运行 id（见 RunOptions.runId） */
+  runId?: string;
 }
 
 export interface RunOptions {
@@ -72,6 +74,8 @@ export interface RunOptions {
   only?: string;
   noAgent?: boolean;
   signal?: AbortSignal;
+  /** 指定运行 id（界面用它把事件缓冲与日志文件对应起来）；默认自动生成 */
+  runId?: string;
 }
 
 export interface RunResult {
@@ -173,6 +177,29 @@ export interface OrchestratorDeps {
  * 把界面事件同时写进运行日志和事件流（问题 5：日志要能还原现场）。
  * confirm / ask 用互斥锁串行化：多角色并行时同一时刻只有一个提问。
  */
+/** 复制 AgentEvent 并把其中的文本脱敏（不改原对象）。 */
+function redactAgentEvent(e: AgentEvent, r: (s: string) => string): AgentEvent {
+  switch (e.type) {
+    case 'text':
+      return { ...e, text: r(e.text) };
+    case 'tool_start':
+      return { ...e, args: redactDeep(e.args, r) };
+    case 'tool_end':
+      return { ...e, text: r(e.text) };
+    default:
+      return { ...e, message: r(e.message) };
+  }
+}
+
+function redactDeep(v: unknown, r: (s: string) => string): unknown {
+  if (typeof v === 'string') return r(v);
+  if (Array.isArray(v)) return v.map((x) => redactDeep(x, r));
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactDeep(x, r)]));
+  }
+  return v;
+}
+
 function recordingUi(ui: Ui, rec: RunRecorder, redactor: Redactor, multi: boolean): Ui {
   const r = (s: string) => redactor.redact(s);
   const tag = (role?: string) => (multi && role ? `[${role}] ` : '');
@@ -182,6 +209,7 @@ function recordingUi(ui: Ui, rec: RunRecorder, redactor: Redactor, multi: boolea
     lock = run.catch(() => undefined);
     return run;
   };
+  ui.bindRedactor?.(redactor);
   return {
     beginRun(info) {
       ui.beginRun?.(info);
@@ -192,7 +220,7 @@ function recordingUi(ui: Ui, rec: RunRecorder, redactor: Redactor, multi: boolea
       ui.stepStart(step, index, total, role);
     },
     stepLog(step, line, role) {
-      ui.stepLog(step, line, role);
+      ui.stepLog(step, r(line), role);
     },
     stepEnd(step, o, role) {
       const err = o.error ? ` ${o.error.code}: ${r(o.error.message)}` : '';
@@ -207,28 +235,37 @@ function recordingUi(ui: Ui, rec: RunRecorder, redactor: Redactor, multi: boolea
         message: o.error ? r(o.error.message) : undefined,
         warnings: o.warnings.length ? o.warnings.map(r) : undefined,
       });
-      ui.stepEnd(step, o, role);
+      // 转发给界面的是脱敏后的副本，不改原对象
+      ui.stepEnd(
+        step,
+        {
+          ...o,
+          ...(o.error ? { error: { ...o.error, message: r(o.error.message) } } : {}),
+          warnings: o.warnings.map(r),
+        },
+        role,
+      );
     },
     info(message) {
       rec.text(`[info] ${r(message)}`);
       rec.event({ type: 'info', message: r(message) });
-      ui.info(message);
+      ui.info(r(message));
     },
     warn(message) {
       rec.text(`[warn] ${r(message)}`);
       rec.event({ type: 'warn', message: r(message) });
-      ui.warn(message);
+      ui.warn(r(message));
     },
     confirm(message) {
       return exclusive(async () => {
-        const ok = await ui.confirm(message);
+        const ok = await ui.confirm(r(message));
         rec.text(`[confirm] ${r(message)} => ${ok ? 'yes' : 'no'}`);
         return ok;
       });
     },
     ask(question) {
       return exclusive(async () => {
-        const answer = await ui.ask(question);
+        const answer = await ui.ask(r(question));
         rec.text(`[ask] ${r(question)} => ${r(answer)}`);
         return answer;
       });
@@ -244,7 +281,7 @@ function recordingUi(ui: Ui, rec: RunRecorder, redactor: Redactor, multi: boolea
               : e.message;
       rec.text(`${tag(role)}[agent:${e.type}] ${r(detail)}`);
       rec.event({ type: 'agent', role, kind: e.type, detail: r(detail).slice(0, 4000) });
-      ui.agentEvent(e, role);
+      ui.agentEvent(redactAgentEvent(e, r), role);
     },
   };
 }
@@ -426,6 +463,7 @@ export class Orchestrator {
       only: opts.only,
       noAgent: opts.noAgent,
       signal: opts.signal,
+      runId: opts.runId,
     });
   }
 
@@ -437,7 +475,9 @@ export class Orchestrator {
     if (errors.length)
       throw new Error(`部署计划不合法：\n${errors.map((e) => `- ${e}`).join('\n')}`);
 
-    const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(2).toString('hex')}`;
+    const runId =
+      opts.runId ??
+      `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(2).toString('hex')}`;
     const roles = scheme.def.hosts;
     const multi = roles.length > 1;
     const ref: DeploymentRef = refFor(plan, scheme);
@@ -1011,6 +1051,24 @@ export class Orchestrator {
     }
 
     const redactor = new Redactor();
+    // 该计划已有的方案密钥（续跑 / 重新预检时密钥库里已经有）：只读取，没有就跳过，绝不在预检里生成
+    try {
+      const found: Array<{ role: string; name: string; value: string }> = [];
+      for (const [name, def] of Object.entries(scheme.def.secrets) as Array<[string, SecretDef]>) {
+        for (const role of secretRoles(def.on) ?? [scheme.def.hosts[0] as string]) {
+          const hostId = plan.hosts[role];
+          if (!hostId) continue;
+          const v = await vault.get(deploySecretKey(hostId, scheme.def.id, name));
+          if (v) found.push({ role, name, value: v });
+        }
+      }
+      for (const f of found) {
+        const dup = found.filter((x) => x.name === f.name).length > 1;
+        addSecretValue(redactor, dup ? `${f.role}.${f.name}` : f.name, f.value);
+      }
+    } catch {
+      // 密钥库读取失败不能让预检失败
+    }
     redactor.add('cloudflareApiToken', await vault.get(cloudflareSecretKeys.apiToken));
     for (const role of roles) {
       const hostId = plan.hosts[role] as string;

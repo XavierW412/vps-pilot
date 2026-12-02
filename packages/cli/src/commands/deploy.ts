@@ -28,6 +28,7 @@ import { type Command, InvalidArgumentError } from 'commander';
 import pc from 'picocolors';
 import QRCode from 'qrcode';
 import type { Env } from '../env.js';
+import { clearHostDeployments } from '../plan-flow.js';
 import { askConfirm, askSelect, askText, validators } from '../prompts.js';
 import { CliUi } from '../ui.js';
 import { uploadInBackground } from '../upload.js';
@@ -698,8 +699,7 @@ export function registerDeployCommands(program: Command, getEnv: () => Promise<E
         agent: false,
       });
       if (!process.exitCode) {
-        for (const s of listSchemes()) if (s.id !== 'reset') env.deployments.clear(host, s.id);
-        env.deployments.resetHostInPlans(host);
+        clearHostDeployments(env, host);
         p.log.info('已清除这台主机的部署记录（凭据保留，重新部署时不变）');
       }
     });
