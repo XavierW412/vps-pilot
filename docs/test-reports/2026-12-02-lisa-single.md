@@ -70,8 +70,9 @@
 
 - 现象：mihomo 用工具导出的配置连 Reality 报 `REALITY authentication failed`；同一个节点用 sing-box（v1.14.7）
   却正常。mihomo debug 日志：`REALITY Authentication: false` / `is using X25519MLKEM768 ...: false`。
-- 根因：3x-ui 3.12.0 自带 **xray 26.11.9**，它的 REALITY 服务端只接受 **X25519MLKEM768 混合握手**；
-  mihomo 默认不启用这个（要显式开 `support-x25519mlkem768: true`），sing-box 新版默认就开。
+- 根因：3x-ui 3.12.0 自带 **xray 26.11.9**，新的 REALITY 服务端要求客户端用 **X25519MLKEM768 混合密钥交换**
+  （客户端 ClientHello 要和最新 Chrome 指纹一致）；mihomo 默认不启用这个（要显式开 `support-x25519mlkem768: true`），
+  sing-box 1.12+ 默认就开。结论来自客户端日志与对照实验，xray 侧未逐行确认。
 - 排查过程中确认过的（都不是原因）：密钥对本身正确（服务端私钥推导出的公钥与客户端配置一致）、xray 要的是
   base64url 无填充（用标准 base64 会直接报 `invalid "privateKey"`）、shortId / uuid / serverNames / target 都对得上、
   3x-ui 生成给 xray 的配置里少了 `realitySettings.settings`（手动补上也不影响）。
@@ -84,6 +85,8 @@
 ## 待维护者验证
 
 - [ ] 客户端（mihomo / 小火箭 / v2rayN）导入 `outputs/mihomo.yaml` 或分享链接，实际上网是否正常（Windows / macOS / 手机端）
+  - 已在本机 Linux 验证内核：**mihomo v1.19.34**（用导出的 mihomo.yaml）与 **sing-box v1.14.7**（用导出的出站片段）都通；
+  - **分享链接（vless://）只在 Xray 内核上测过 mihomo 之外的情况还没测**（Xray 内核客户端如 v2rayN 是否需要额外开关，待验证）
 - [x] Hysteria2 入口在客户端可用（证书钉扎）
 - [x] CDN 备用入口在客户端可用（XHTTP，需 mihomo ≥ v1.19.22）
 - [ ] `vps-pilot reset lisa`（还原）后再部署能否跑通

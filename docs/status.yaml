@@ -20,7 +20,7 @@ done: # 当前里程碑里已完成的
   - P8 本地 Web 界面（#22）：vps-pilot ui（127.0.0.1 + 一次性 Token + cookie、SSE 进度、向导 / 运行 / 客户端配置 / 主机 / 错题本）
   -  #24 界面登录链接修复（已合并）：浏览器预加载不再作废一次性链接、重复提交进首页、失效页给指引
   - 真机测试第 1 轮（单机）：Ubuntu 22.04 重装机上 41 步跑通（Reality + Hysteria2 + CDN）；发现并修复 add-hysteria2 / add-cdn-inbound 的面板 JSON 形态缺陷（single-3xui 0.9.1 / relay-landing 0.5.1）
-  - 客户端实测：mihomo v1.19.34 / sing-box v1.14.7 三个入口全部通（出口 IP 67.214.178.60）；修复导出的 mihomo 配置缺 support-x25519mlkem768 导致 Reality 连不上（xray 26.x 只接受 X25519MLKEM768 混合握手）；记录见 docs/test-reports/2026-12-02-lisa-single.md
+  - 客户端实测：mihomo v1.19.34 / sing-box v1.14.7 三个入口全部通（出口 IP 67.214.178.60）；修复导出的 mihomo 配置缺 support-x25519mlkem768 导致 Reality 连不上（新服务端 xray 26.x 要求客户端用 X25519MLKEM768 混合密钥交换）；记录见 docs/test-reports/2026-12-02-lisa-single.md
 
 next: # 接下来按顺序做的
   - 合并剧本修复 PR（single-3xui 0.9.1：面板 JSON 形态）与客户端导出修复 PR（Reality ML-KEM）

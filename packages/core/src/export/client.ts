@@ -18,7 +18,13 @@ import {
   mihomoHysteria2Proxy,
   singBoxHysteria2Outbound,
 } from './hysteria2.js';
-import { mihomoProxy, type RealityNode, singBoxOutbound, vlessShareLink } from './reality.js';
+import {
+  MIHOMO_MLKEM_MIN_VERSION,
+  mihomoProxy,
+  type RealityNode,
+  singBoxOutbound,
+  vlessShareLink,
+} from './reality.js';
 
 export type EntryKind = 'reality' | 'hysteria2' | 'cdn';
 
@@ -223,7 +229,7 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
     ...(hasCdn
       ? [`CDN 备用入口使用 XHTTP，需要 Mihomo ${MIHOMO_XHTTP_MIN_VERSION} 或更新；不影响其他入口`]
       : []),
-    `Reality 入口需要客户端支持 X25519MLKEM768 混合握手（Mihomo 需支持 support-x25519mlkem768 选项，本文件已开启；sing-box 需 1.12 或更新），否则报“REALITY authentication failed”`,
+    `Reality 入口需要客户端支持 X25519MLKEM768 混合密钥交换，否则报“REALITY authentication failed”：Mihomo 需 ${MIHOMO_MLKEM_MIN_VERSION} 或更新（本文件已开启 support-x25519mlkem768；更早的 Mihomo 会忽略这个键）；sing-box 需 1.12 或更新（默认已开启）`,
     ...(opts.notes ?? []),
   ]
     .map((l) => `# ${l}\n`)
