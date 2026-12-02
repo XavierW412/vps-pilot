@@ -47,9 +47,10 @@ inb__ours() {
 inb__port_taken_by_other() {
   inb__api GET /inbounds/list |
     jq -e --argjson port "$INB_PORT" --arg tag "$INB_TAG" '
+      def asobj: if type == "string" then (try fromjson catch {}) else (. // {}) end;
       def udp_only:
         (.protocol | IN("hysteria", "wireguard", "amneziawg", "tuic")) or
-        (((.streamSettings // "{}") | (try fromjson catch {}) | .network // "") | IN("kcp", "quic"));
+        (((.streamSettings | asobj) | .network // "") | IN("kcp", "quic"));
       [.obj[]? | select(.port == $port and .tag != $tag and (udp_only | not))] | length > 0' >/dev/null
 }
 

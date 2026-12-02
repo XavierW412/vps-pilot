@@ -64,10 +64,13 @@ hy2__xray_listening() {
 }
 
 # 入站里决定行为的字段（面板可能补充其他字段，所以不整体比较）
+# settings / streamSettings 在不同 3x-ui 版本里形态不同：提交时要字符串，取回的列表接口给的是对象，
+# 所以统一用 asobj 归一化（字符串则解析，对象直接用）。
 hy2__key_fields() {
-  jq -c '[.port, .protocol, .enable,
-    (.settings | fromjson | .clients[0].auth),
-    (.streamSettings | fromjson | [.network, .security, .tlsSettings.alpn,
+  jq -c 'def asobj: if type == "string" then (try fromjson catch {}) else (. // {}) end;
+    [.port, .protocol, .enable,
+    (.settings | asobj | .clients[0].auth),
+    (.streamSettings | asobj | [.network, .security, .tlsSettings.alpn,
       .tlsSettings.certificates[0].certificateFile, .tlsSettings.certificates[0].keyFile,
       .hysteriaSettings.masquerade.url])]'
 }

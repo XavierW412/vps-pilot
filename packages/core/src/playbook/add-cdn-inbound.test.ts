@@ -50,7 +50,13 @@ path="\${url#*/panel/api}"
 f="$STUB_DIR/inbounds.json"
 [ -f "$f" ] || echo '[]' >"$f"
 case "$method $path" in
-  "GET /inbounds/list") jq -c '{success: true, obj: .}' "$f" ;;
+  "GET /inbounds/list")
+    # 真面板（3x-ui 3.12.0）返回的 settings / streamSettings 已经是对象；老版本返回字符串。
+    if [ -n "$STUB_PANEL_STRING_FORM" ]; then
+      jq -c '{success: true, obj: .}' "$f"
+    else
+      jq -c '{success: true, obj: [ .[] | .settings = (if (.settings|type) == "string" then (.settings|fromjson) else .settings end) | .streamSettings = (if (.streamSettings|type) == "string" then (.streamSettings|fromjson) else .streamSettings end) ]}' "$f"
+    fi ;;
   "POST /inbounds/add")
     if [ -n "$STUB_ADD_FAIL" ]; then echo '{"success":false,"msg":"boom"}'; exit 0; fi
     echo "add" >>"$STUB_DIR/api.log"
@@ -199,6 +205,21 @@ describe.skipIf(!hasTools)('add-cdn-inbound：check 与续跑', () => {
     const r = c.run(APPLY_VERIFY);
     expect(r.status, `${r.out}\n${r.err}`).toBe(0);
     expect(c.lines('api.log')).toEqual(['add']);
+  });
+
+  it('面板返回对象形式（3x-ui 3.12.0）/ 字符串形式（老版本）都能比对通过', () => {
+    // 面板列表接口返回的 settings / streamSettings 在新版本里是对象，老版本是字符串，两种都要能校验
+    const obj = makeCase({ listening: true });
+    expect(obj.run(APPLY_VERIFY).status).toBe(0);
+    expect(obj.run('step_check').status).toBe(0);
+    expect(obj.run(APPLY_VERIFY).status).toBe(0);
+    expect(obj.lines('api.log')).toEqual(['add']);
+
+    const str = makeCase({ listening: true });
+    expect(str.run(APPLY_VERIFY, { STUB_PANEL_STRING_FORM: '1' }).status).toBe(0);
+    expect(str.run('step_check', { STUB_PANEL_STRING_FORM: '1' }).status).toBe(0);
+    expect(str.run(APPLY_VERIFY, { STUB_PANEL_STRING_FORM: '1' }).status).toBe(0);
+    expect(str.lines('api.log')).toEqual(['add']);
   });
 
   it('关键字段变了（路径 / UUID）-> 删除后重建', () => {

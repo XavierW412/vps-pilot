@@ -55,9 +55,10 @@ cdni__ours() {
 cdni__port_taken_by_other() {
   cdni__api GET /inbounds/list |
     jq -e --argjson port "$CDNI_PORT" --arg tag "$CDNI_TAG" '
+      def asobj: if type == "string" then (try fromjson catch {}) else (. // {}) end;
       def udp_only:
         (.protocol | IN("hysteria", "wireguard", "amneziawg", "tuic")) or
-        (((.streamSettings // "{}") | (try fromjson catch {}) | .network // "") | IN("kcp", "quic"));
+        (((.streamSettings | asobj) | .network // "") | IN("kcp", "quic"));
       [.obj[]? | select(.port == $port and .tag != $tag and (udp_only | not))] | length > 0' >/dev/null
 }
 
@@ -66,9 +67,10 @@ cdni__xray_listening() {
 }
 
 cdni__key_fields() {
-  jq -c '[.port, .protocol, .enable,
-    (.settings | fromjson | .clients[0].id),
-    (.streamSettings | fromjson | [.network, .security, .tlsSettings.alpn,
+  jq -c 'def asobj: if type == "string" then (try fromjson catch {}) else (. // {}) end;
+    [.port, .protocol, .enable,
+    (.settings | asobj | .clients[0].id),
+    (.streamSettings | asobj | [.network, .security, .tlsSettings.alpn,
       .tlsSettings.certificates[0].certificateFile, .tlsSettings.certificates[0].keyFile,
       .xhttpSettings.path, .xhttpSettings.host, .xhttpSettings.mode])]'
 }
