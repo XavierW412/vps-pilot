@@ -17,7 +17,11 @@ function listen(server: { listen: (...a: never[]) => unknown; address(): unknown
 }
 
 async function sshServer() {
-  const kp = utils.generateKeyPairSync('ed25519');
+  // ssh2 生成的私钥有约 0.5% 的概率无法 parseKey，用一把现成的钥匙会让用例偶发失败：多生成几把挑一把能解析的
+  let kp = utils.generateKeyPairSync('ed25519');
+  for (let i = 0; i < 10 && utils.parseKey(kp.private) instanceof Error; i++) {
+    kp = utils.generateKeyPairSync('ed25519');
+  }
   const state = { auth: 0 };
   const srv = new Server({ hostKeys: [kp.private] }, (c) => {
     c.on('authentication', (ctx) => {
