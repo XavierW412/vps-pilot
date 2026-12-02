@@ -1,60 +1,51 @@
 # 统帅指令：接手 agent 当前要做的事
 
-写于 2026-12-02，由完成 M2 / M3 核心开发的 Claude Code 会话留下。规则见根目录 `AGENTS.md`；本文件只写**当前阶段的任务**。
-每完成一项就更新本文件、`docs/status.yaml` 和 `docs/roadmap.md`，阶段结束时在 `docs/handoffs/` 另写一份交接记录。
+写于 2026-12-02（真机测试第 1 轮后更新），由完成 M2 / M3 核心开发 + 第 1 轮真机测试的会话留下。
+规则见根目录 `AGENTS.md`；本文件只写**当前阶段的任务**。
+每完成一项就更新本文件、`docs/status.yaml` 和 `docs/roadmap.md`，阶段结束时在 `docs/handoffs/` 另写交接记录。
 
 ## 0. 现在的状态（一句话）
 
-**核心功能已全部开发完并合并到 main**（M2：P1–P7，PR #13–#19；M3：P10 #20、P9 #21、P8 #22），一次真机都还没跑过。
-下一阶段 = **统一真机测试 → 根据结果修复**。不要再开新功能。
+**核心功能已全部开发完并合并到 main**（M2：P1–P7，PR #13–#19；M3：P10 #20、P9 #21、P8 #22、#24 UI 登录修复）。
+**真机测试第 1 轮（单机）已跑通**，发现并修掉 2 个真 bug（面板 JSON 形态、Reality ML-KEM 导出），都已合并。
+下一阶段 = **继续真机测试**（reset 重装 → 中转 + 落地 → 其他系统 / 客户端）。
 
-## 1. 第一件事：清理（必须先列清单、等维护者确认后再删）
+## 1. 第 1 轮已经做完的（不用重做）
 
-本地有大量已经没用的分支和 worktree（内容都已合并或被取代）。向维护者列出清单并问一次“可以删吗”，得到“可以”后再执行：
+- 清理：19 个本地分支 + 9 个 worktree + 远端已合并分支都清掉了（只剩 `backup/feat-*-pre-squash` 两个备份分支）。
+- 单机部署：67.214.178.60（重装后的 Ubuntu 22.04）上 41 步跑通，Reality + Hysteria2 + CDN 三个入口都建好。
+- 客户端实测：本机 mihomo v1.19.34 / sing-box v1.14.7 跑真实流量，三个入口全部通（出口 IP 67.214.178.60）。
+- 修掉的两个 bug：
+  1. `add-hysteria2` / `add-cdn-inbound` 必定失败（3x-ui 3.12.0 面板返回对象，剧本用 fromjson 解析）→ single-3xui 0.9.1 / relay-landing 0.5.1（PR #26）。
+  2. 导出的 mihomo 配置缺 `support-x25519mlkem768`，Reality 连不上（xray 26.x 要求 X25519MLKEM768 混合握手）→ PR #30。
+- Cloudflare：`xavierwang2618.de5.net` 的 SSL 模式已改为 Full (strict)；工具建了 `cdn-f12d.xavierwang2618.de5.net` 橙云记录。
+- 常驻服务：Linux 上 `daemon install` 验证通过（systemd 用户服务），巡检在跑。
+- 记录：`docs/test-reports/2026-12-02-lisa-single.md`（第 1 轮全过程 + 两个 bug 的排查过程）。
 
-- 已合并或被取代的本地分支：`feat/daemon`、`feat/server`、`feat/ui`、`feat/ui-frontend`、`feat/ui-server`、
-  `feat/web-ui`、`feat/daemon-service`、`feat/telemetry-server`、`subagent-*`（4 个）、`worktree-agent-*`（5 个）、
-  `chore/antigravity-workflow`（已被 `chore/agent-rules` 吸收）。
-- 压缩前的历史备份：`backup/feat-daemon-pre-squash`、`backup/feat-ui-pre-squash`（建议真机测试做完后再删）。
-- 远端已合并分支：`origin/feat/daemon`、`origin/feat/server`、`origin/feat/ui`、`origin/feat/export-v2`、`origin/feat/incidents-export`。
-- worktree：`.claude/worktrees/agent-*` 和 `~/.gemini/antigravity/worktrees/40ac75ad-…/subagent-*`（先 `git worktree list` 确认，用 `git worktree remove`，有未提交改动的先问）。
-- **不要删** `~/.config/vps-pilot-m1test`（lisa 测试数据，SSH 私钥的唯一副本）。
+## 2. 下一步（按顺序）
 
-## 2. 主线：统一真机测试（维护者执行，agent 指导和修复）
+1. **`vps-pilot reset lisa` → 再部署一次**（验证还原 + 幂等；客户端已经测过，可以放心重装）。
+2. **中转 + 落地**：需要第二台 VPS（维护者准备）。落地机先用 lisa（先 reset）；中转机用新机器。
+3. **其他系统**：Ubuntu 24.04 / Debian 12（另找 VPS）；Windows / macOS 上装 daemon；Windows / macOS / 手机端客户端导入配置实际上网。
+4. **维护者待办**：换掉聊天里出现过的 Cloudflare Token / DNSHE Key / VPS root 密码；准备第二台 VPS。
 
-维护者需要准备（还没准备好就先提醒他）：
+## 3. 已知的小尾巴（有空再做，别抢在测试前）
 
-- 一台能直连的新 VPS（Ubuntu 22.04 / 24.04 或 Debian 12 / 13），之后用作中转机。
-- Cloudflare：二次验证、测试域名 SSL 设为 Full (strict)、关闭 Bot Fight Mode；一个只授权测试域名的 API Token（Zone:Read、DNS:Edit、SSL and Certificates:Edit、Zone Settings:Read）。**Token 不要发到聊天里**，等工具提示时在本机输入。
-- 曾在聊天里出现过的 root 密码要换掉。
-
-运行方式（从源码）：`pnpm install && pnpm build`，然后 `node packages/cli/dist/index.js <命令>`（或 `pnpm link --global` 后直接用 `vps-pilot`）。
-测试用独立数据目录：`VPS_PILOT_HOME=<某个目录>`，测完别删（里面有密钥）。
-
-按顺序做，每轮结束让维护者按 `docs/test-feedback.md` 的格式贴回结果：
-
-1. **单机**：新 VPS，`vps-pilot new` → 单机直连 → 开 CDN → 总览确认一次 → 无人值守跑完；客户端导入 Reality / Hysteria2 / CDN 三个入口都能上网。
-2. **中转 + 落地**：新 VPS 作中转，lisa 作落地（先 `vps-pilot reset lisa`）；开“中转机自有节点”和落地机 CDN；客户端经中转能上网。
-3. **界面**：`vps-pilot ui` 走一遍：添加主机（确认指纹后才发密码）→ 向导 → 部署（看实时进度）→ 客户端配置（二维码）→ 还原。
-4. **常驻服务**：Linux / Windows / macOS 各装一次 `vps-pilot daemon install`，按 `docs/roadmap.md` “待验证”里 daemon 的三条逐条确认。
-5. **服务端**（可选，最后做）：`pnpm dlx wrangler dev` 本地验证，维护者决定是否真的部署 Worker。
-
-agent 在测试中的职责：
-
-- 读维护者贴回的日志 / 错题（数据目录下 `deployments/<主机>/<方案>/logs/`、`vps-pilot incidents show <id>`），定位根因。
-- 剧本问题：在 `playbook/…` 分支上修剧本（按 `docs/playbook-spec.md`，幂等、verify 真检查、版本号递增），加脚本级测试。
-- 代码问题：在 `fix/…` 分支修，补测试。
-- 每个修复都走 `AGENTS.md` 第 5 节的流程（独立审查 + 三平台 CI），PR 写明“修复了真机测试第 N 轮的什么问题”。
-- 把通过的项在 `docs/roadmap.md` 待验证清单里打勾，并在 `docs/test-reports/` 写测试记录。
-
-## 3. 已知的小尾巴（真机测试之后、有空再做，不要抢在测试前）
-
+- **巡检对 Reality 是假阳性**：`daemon check` / `client-probe` 只做普通 TLS 握手，未认证的连接会被伪装目标接管 → 探测说“成功”但客户端其实连不上。要改成真实 Reality 客户端握手。
 - daemon 的参照点 `referenceHosts` 只能手改 `daemon/config.json`，没有 CLI 入口。
 - 界面：`state.json` 损坏的计划显示为 draft，界面里没有“还原”入口（只能用 CLI `reset`）。
 - 服务端还没部署，`APP_TELEMETRY_ENDPOINT` 为空，上报默认关闭——是否部署由维护者决定。
 - `update-check` 的帮助文字写着“等同 version --check”，可以改得更准确。
 
-## 4. 不要做
+## 4. 环境备忘（接手时先看这里）
+
+- 真机测试数据目录：`~/vps-pilot-test1`（`VPS_PILOT_HOME`），里面有 SSH 私钥，**别删**。
+- 凭据与域名信息：`~/.config/vps-pilot-secrets/`（CF Token、DNSHE Key/Secret、VPS 密码、域名现状说明），仅本机 700/600。
+- 排错 agent 的模型供应商：MiniMax（`https://api.minimaxi.com/v1` / MiniMax-M3.1-Flash），Key 从 `~/.pi/agent/models.json` 复制进密钥库。
+- 本机已装 mihomo v1.19.34 与 sing-box v1.14.7（`~/mihomo-test/`），可用于真实流量测试。
+- ⚠️ GitHub Actions 从 2026-12-02 16:50 起不再为新 PR 创建运行（GitHub 侧问题）；合并前留意 CI 是否恢复。
+
+## 5. 不要做
 
 - 不要开新功能、不要改设计决策（D1…D57），除非维护者明确要求。
 - 不要真的部署 Cloudflare Worker、不要动维护者的 Cloudflare 账号设置。
