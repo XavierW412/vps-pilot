@@ -14,6 +14,8 @@
 
 不把 wrangler 加成依赖，用 `pnpm dlx` 临时运行（在 `packages/server` 目录下）：
 
+首次部署前，建议先用 `pnpm dlx wrangler dev` 在本地验证一次（Worker 入口是 `src/index.ts`，只有 default 导出；逻辑在 `src/handler.ts`）。
+
 ```bash
 # 1. 创建 D1 数据库，把输出的 database_id 填进 wrangler.toml
 pnpm dlx wrangler d1 create vps-pilot

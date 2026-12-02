@@ -83,42 +83,57 @@ export interface FetchManifestOptions {
   timeoutMs?: number;
 }
 
+export interface ManifestResult {
+  manifest: UpdateManifest;
+  /** fresh：刚从服务端取到；cache：24 小时内的缓存；stale：联网失败，退回已过期的旧缓存 */
+  source: 'fresh' | 'cache' | 'stale';
+  /** 这份 manifest 的取得时间（ISO） */
+  fetchedAt: string;
+}
+
 /**
- * 取 manifest：缓存 24 小时内直接用；超时 5 秒；网络失败时退回旧缓存。
- * 没有 endpoint 时返回 undefined（不发请求）。
+ * 取 manifest 并说明来源：缓存 24 小时内直接用；超时 5 秒；网络失败时退回旧缓存（source 为 stale）。
+ * 没有 endpoint 或没有任何可用内容时返回 undefined。
  */
-export async function loadManifest(
+export async function loadManifestResult(
   opts: FetchManifestOptions = {},
-): Promise<UpdateManifest | undefined> {
+): Promise<ManifestResult | undefined> {
   const endpoint = tryNormalizeEndpoint(opts.endpoint ?? APP_TELEMETRY_ENDPOINT);
   if (!endpoint) return undefined;
   const dir = opts.dir ?? dataDir();
   const now = (opts.now ?? (() => new Date()))();
   const cached = readCachedManifest(dir, endpoint);
+  const stale: ManifestResult | undefined = cached
+    ? { manifest: cached.manifest, source: 'stale', fetchedAt: cached.fetchedAt }
+    : undefined;
   if (
     cached &&
     !opts.force &&
     now.getTime() - Date.parse(cached.fetchedAt) < CACHE_TTL_MS &&
     now.getTime() >= Date.parse(cached.fetchedAt)
   ) {
-    return cached.manifest;
+    return { manifest: cached.manifest, source: 'cache', fetchedAt: cached.fetchedAt };
   }
   try {
     const res = await (opts.fetch ?? fetch)(`${endpoint}/v1/manifest`, {
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(opts.timeoutMs ?? 5000),
     });
-    if (!res.ok) return cached?.manifest;
+    if (!res.ok) return stale;
     const manifest = ManifestSchema.parse(await res.json());
-    writeJson(cachePath(dir), {
-      endpoint,
-      fetchedAt: now.toISOString(),
-      manifest,
-    } satisfies CacheFile);
-    return manifest;
+    const fetchedAt = now.toISOString();
+    writeJson(cachePath(dir), { endpoint, fetchedAt, manifest } satisfies CacheFile);
+    return { manifest, source: 'fresh', fetchedAt };
   } catch {
-    return cached?.manifest;
+    return stale;
   }
+}
+
+/** 同 loadManifestResult，只返回内容（不关心来源时用）。 */
+export async function loadManifest(
+  opts: FetchManifestOptions = {},
+): Promise<UpdateManifest | undefined> {
+  return (await loadManifestResult(opts))?.manifest;
 }
 
 /** 比较 x.y.z 版本。同号时正式版大于预发布版（1.0.0 > 1.0.0-beta）；预发布版之间不再细分。a<b 返回负数。 */

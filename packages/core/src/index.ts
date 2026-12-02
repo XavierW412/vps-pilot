@@ -37,6 +37,7 @@ export {
   rescrub,
   writeBundleFile,
 } from './incidents/export.js';
+export { UPLOAD_LIMITS } from './incidents/limits.js';
 export {
   anonymousRunId,
   buildRunSummary,
@@ -147,6 +148,8 @@ export {
   clearManifestCache,
   compareVersions,
   loadManifest,
+  loadManifestResult,
+  type ManifestResult,
   noticesFor,
   readCachedManifest,
   type UpdateManifest,

@@ -4,9 +4,10 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { IncidentBook } from './book.js';
 import { buildIncidentBundle } from './export.js';
+import { UPLOAD_LIMITS } from './limits.js';
 import type { RunSummary } from './run-summary.js';
 import { normalizeEndpoint, TelemetryStore } from './telemetry.js';
-import { TelemetryUploader } from './uploader.js';
+import { clampIncident, TelemetryUploader } from './uploader.js';
 
 function setup(opts: { enabled?: boolean; endpoint?: string; runs?: RunSummary[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'vp-up-'));
@@ -53,6 +54,7 @@ function setup(opts: { enabled?: boolean; endpoint?: string; runs?: RunSummary[]
     defaultEndpoint: undefined,
   });
   return {
+    book,
     store,
     uploader,
     calls,
@@ -135,7 +137,7 @@ describe('TelemetryUploader', () => {
     expect(r.status).toBe('rejected');
     expect(r.message).toContain('E_SENSITIVE');
     expect(r.message).toContain('incidents[0].symptom');
-    expect(t.calls).toHaveLength(1);
+    expect(t.calls).toHaveLength(2); // 错题批被拒后运行摘要仍会发送
     expect(t.store.get().lastUploadAt).toBeUndefined();
   });
 
@@ -168,6 +170,58 @@ describe('TelemetryUploader', () => {
     await t.uploader.upload();
     const all = JSON.stringify(t.calls);
     expect(all).not.toContain(tmpdir());
+  });
+});
+
+describe('超限内容与被拒批次', () => {
+  const huge = (book: IncidentBook) =>
+    book.record({
+      scheme: { id: 'single-3xui', version: '0.1.0' },
+      step: { key: 'common/huge', originVersion: '1.0.0' },
+      env: {},
+      errorCode: 'E_HUGE',
+      errorMessage: 'huge',
+      symptom: `START${'y'.repeat(9000)}END`,
+      resolved: true,
+      rootCause: 'r'.repeat(5000),
+      notes: 'n'.repeat(5000),
+      fixCommands: Array.from({ length: 60 }, () => `echo ${'c'.repeat(3000)}`),
+    });
+
+  it('症状 > 8000、命令 > 50 条也按服务端上限截断后上传（症状保留末尾）', async () => {
+    const t = setup({ endpoint: 'https://srv.example.net' });
+    huge(t.book);
+    const plan = t.uploader.plan();
+    const inc = plan.incidentBundles[0]?.incidents.find((i) => i.errorCode === 'E_HUGE');
+    expect(inc?.symptom.length).toBe(UPLOAD_LIMITS.symptom);
+    expect(inc?.symptom.endsWith('END')).toBe(true);
+    expect(inc?.symptom.startsWith('START')).toBe(false);
+    expect(inc?.rootCause.length).toBe(UPLOAD_LIMITS.rootCause);
+    expect(inc?.fix.notes.length).toBe(UPLOAD_LIMITS.fixNotes);
+    expect(inc?.fix.commands).toHaveLength(UPLOAD_LIMITS.fixCommands);
+    expect(inc?.fix.commands.every((c) => c.length <= UPLOAD_LIMITS.fixCommand)).toBe(true);
+    expect((await t.uploader.upload()).status).toBe('uploaded');
+  });
+
+  it('clampIncident 把过长的 category 换成 unknown', () => {
+    const t = setup({ endpoint: 'https://srv.example.net' });
+    const base = t.uploader.plan().incidentBundles[0]?.incidents[0];
+    expect(base).toBeDefined();
+    if (!base) return;
+    const out = clampIncident({ ...base, category: 'z'.repeat(40) as never });
+    expect(out.category).toBe('unknown');
+  });
+
+  it('错题批被拒时运行摘要照发，结果仍是 rejected 且不更新 lastUploadAt', async () => {
+    const t = setup({ endpoint: 'https://srv.example.net' });
+    t.setRespond(() => new Response('{}', { status: 400 }));
+    const r = await t.uploader.upload();
+    expect(r.status).toBe('rejected');
+    expect(t.calls.map((c) => c.url)).toEqual([
+      'https://srv.example.net/v1/incidents',
+      'https://srv.example.net/v1/telemetry',
+    ]);
+    expect(t.store.get().lastUploadAt).toBeUndefined();
   });
 });
 

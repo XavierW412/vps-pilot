@@ -263,11 +263,16 @@ async function runUpdateCheck(getEnv: () => Promise<Env>): Promise<void> {
     p.log.info('上报服务尚未配置，无法检查更新');
     return;
   }
-  if (!r.fetched) {
+  if (r.staleSince) {
+    p.log.warn(`网络不通，以下为 ${r.staleSince} 的缓存，可能已过期`);
+  } else if (!r.fetched) {
     p.log.warn('没有取到更新信息（网络不通或服务不可用），稍后再试');
     return;
   }
-  if (!r.notices.length) p.log.success('已是最新，没有公告');
+  if (!r.notices.length) {
+    if (r.staleSince) p.log.info('缓存里没有新版本提示或公告（不代表已是最新）');
+    else p.log.success('已是最新，没有公告');
+  }
   for (const n of r.notices) {
     const line = n.level === 'info' ? n.text : pc.yellow(n.text);
     p.log.message(line);

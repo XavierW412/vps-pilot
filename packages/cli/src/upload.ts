@@ -3,11 +3,13 @@ import {
   buildIncidentBundle,
   collectRunSummaries,
   loadManifest,
+  loadManifestResult,
   loadOrCreateInstallId,
   noticesFor,
   type RunSummaryContext,
   TelemetryStore,
   TelemetryUploader,
+  tryNormalizeEndpoint,
   type UpdateNotice,
   type UploadPlan,
   type UploadResult,
@@ -123,21 +125,29 @@ export function uploadInBackground(
   })();
 }
 
-/** `version --check`：拉取（或读 24 小时缓存）manifest 并比较。 */
+/** `version --check`：拉取（或读 24 小时缓存）manifest 并比较。stale 表示联网失败、用的是过期缓存。 */
 export async function checkUpdates(
   env: Pick<Env, 'dir'>,
   opts: { fetch?: typeof fetch } = {},
-): Promise<{ endpoint?: string; notices: UpdateNotice[]; fetched: boolean }> {
-  const ep = new TelemetryStore(env.dir).get().endpoint ?? APP_TELEMETRY_ENDPOINT;
+): Promise<{
+  endpoint?: string;
+  notices: UpdateNotice[];
+  fetched: boolean;
+  /** 联网失败时使用的过期缓存的取得时间 */
+  staleSince?: string;
+}> {
+  const ep =
+    new TelemetryStore(env.dir).get().endpoint ?? tryNormalizeEndpoint(APP_TELEMETRY_ENDPOINT);
   if (!ep) return { notices: [], fetched: false };
-  const manifest = await loadManifest({
+  const r = await loadManifestResult({
     endpoint: ep,
     dir: env.dir,
     ...(opts.fetch ? { fetch: opts.fetch } : {}),
   });
   return {
     endpoint: ep,
-    notices: manifest ? noticesFor(manifest) : [],
-    fetched: Boolean(manifest),
+    notices: r ? noticesFor(r.manifest) : [],
+    fetched: Boolean(r) && r?.source !== 'stale',
+    ...(r?.source === 'stale' ? { staleSince: r.fetchedAt } : {}),
   };
 }

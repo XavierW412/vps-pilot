@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -157,6 +157,26 @@ describe('uploadInBackground', () => {
 });
 
 describe('checkUpdates', () => {
+  it('联网失败退回过期缓存：不算 fetched，带上缓存时间', async () => {
+    const env = setup();
+    new TelemetryStore(env.dir).set({ endpoint: 'https://srv.example.net' });
+    writeFileSync(
+      join(env.dir, 'manifest.json'),
+      JSON.stringify({
+        endpoint: 'https://srv.example.net',
+        fetchedAt: '2020-01-01T00:00:00.000Z',
+        manifest: { latestCli: '9.0.0', minCli: '0.0.1', playbooks: {}, notices: [] },
+      }),
+    );
+    const f = (async () => {
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    const r = await checkUpdates(env, { fetch: f });
+    expect(r.fetched).toBe(false);
+    expect(r.staleSince).toBe('2020-01-01T00:00:00.000Z');
+    expect(r.notices.length).toBeGreaterThan(0);
+  });
+
   it('没有 endpoint：不联网', async () => {
     const env = setup();
     const { f, calls } = recordingFetch();

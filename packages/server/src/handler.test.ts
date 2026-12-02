@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createHandler, MAX_BODY_BYTES } from './index.js';
+import { createHandler, MAX_BODY_BYTES } from './handler.js';
 import { createTestD1 } from './testing/d1-node.js';
 import type { Env } from './types.js';
 
@@ -396,6 +396,49 @@ describe('维护者接口', () => {
     expect((await call('GET', '/v1/admin/incidents?since=garbage', undefined, admin)).status).toBe(
       400,
     );
+  });
+
+  it('带 since 过滤时样例只取窗口内的行：已解决的行早于 since、未解决的行晚于 since', async () => {
+    const other = '223e4567-e89b-12d3-a456-426614174001';
+    await call(
+      'POST',
+      '/v1/incidents',
+      bundle([incident({ updatedAt: '2026-11-01T00:00:00.000Z' })]),
+    );
+    await call(
+      'POST',
+      '/v1/incidents',
+      bundle(
+        [
+          incident({
+            resolved: false,
+            rootCause: '',
+            fix: { commands: [], notes: '' },
+            updatedAt: '2026-12-01T00:00:00.000Z',
+          }),
+        ],
+        { installId: other },
+      ),
+    );
+    const res = await call('GET', '/v1/admin/incidents?since=2026-11-20', undefined, admin);
+    const { groups } = (await res.json()) as { groups: Array<Record<string, unknown>> };
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({
+      installs: 1,
+      sampleRootCause: '',
+      sampleFix: '',
+      sampleFixCommands: [],
+    });
+  });
+
+  it('时间字段统一存成 UTC 的 ISO 字符串', async () => {
+    await call(
+      'POST',
+      '/v1/incidents',
+      bundle([incident({ updatedAt: '2026-12-01T09:00:00+08:00' })]),
+    );
+    const row = raw.prepare('SELECT last_seen FROM incidents').get() as { last_seen: string };
+    expect(row.last_seen).toBe('2026-12-01T01:00:00.000Z');
   });
 
   it('GET /v1/admin/runs/stats 统计成功率与失败分布', async () => {

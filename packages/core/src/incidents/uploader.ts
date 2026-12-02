@@ -1,5 +1,6 @@
 import { APP_NAME, APP_TELEMETRY_ENDPOINT, APP_VERSION } from '../app.js';
 import type { IncidentBundle } from './export.js';
+import { UPLOAD_LIMITS as L } from './limits.js';
 import type { RunSummary } from './run-summary.js';
 import { type TelemetryStore, tryNormalizeEndpoint } from './telemetry.js';
 
@@ -71,6 +72,34 @@ function chunk<T>(items: T[], max: number, size: (batch: T[]) => number): T[][] 
   return out;
 }
 
+const head = (v: string, max: number) => (v.length > max ? v.slice(0, max) : v);
+/** 症状保留末尾（报错通常在最后） */
+const tail = (v: string, max: number) => (v.length > max ? v.slice(v.length - max) : v);
+
+/** 按服务端上限截断一条错题，避免一条超限的记录让整批被拒、后台上报永久卡住。 */
+export function clampIncident(i: IncidentBundle['incidents'][number]): typeof i {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(i.env ?? {})) {
+    if (typeof v === 'string') env[head(k, L.envKey)] = head(v, L.envValue);
+  }
+  return {
+    ...i,
+    id: head(i.id, L.id),
+    scheme: { id: head(i.scheme.id, L.schemeId), version: head(i.scheme.version, L.schemeVersion) },
+    step: { ...i.step, key: head(i.step.key, L.step) },
+    errorCode: head(i.errorCode, L.errorCode),
+    category: i.category.length > L.category ? 'unknown' : i.category,
+    signature: head(i.signature, L.signature),
+    symptom: tail(i.symptom, L.symptom),
+    rootCause: head(i.rootCause, L.rootCause),
+    fix: {
+      commands: i.fix.commands.slice(0, L.fixCommands).map((c) => head(c, L.fixCommand)),
+      notes: head(i.fix.notes, L.fixNotes),
+    },
+    env: env as typeof i.env,
+  };
+}
+
 const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length;
 
 export class TelemetryUploader {
@@ -87,7 +116,8 @@ export class TelemetryUploader {
   /** 收集上次上报之后的内容，分批；不发送任何数据。 */
   plan(): UploadPlan {
     const since = this.deps.store.get().lastUploadAt;
-    const base = this.deps.buildBundle(since);
+    const built = this.deps.buildBundle(since);
+    const base = { ...built, incidents: built.incidents.map(clampIncident) };
     const runs = this.deps.collectRuns(since);
     const incidentBundles = base.incidents.length
       ? chunk(base.incidents, MAX_INCIDENTS, (b) => bytes({ ...base, incidents: b })).map((b) => ({
@@ -174,14 +204,18 @@ export class TelemetryUploader {
       };
     };
 
+    // 错题批被服务端拒绝（4xx）不影响运行摘要照常发送；网络错误则整体放弃
+    let rejected: UploadResult | undefined;
     for (const b of plan.incidentBundles) {
       const failed = await send('/v1/incidents', b);
-      if (failed) return failed;
+      if (failed?.status === 'network-error') return failed;
+      rejected ??= failed;
     }
     for (const t of plan.telemetry) {
       const failed = await send('/v1/telemetry', t);
       if (failed) return failed;
     }
+    if (rejected) return rejected;
     this.deps.store.set({ lastUploadAt: startedAt });
     return {
       status: 'uploaded',

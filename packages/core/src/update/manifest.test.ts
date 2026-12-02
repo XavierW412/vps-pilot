@@ -8,6 +8,7 @@ import {
   clearManifestCache,
   compareVersions,
   loadManifest,
+  loadManifestResult,
   noticesFor,
   readCachedManifest,
   sanitizeText,
@@ -163,6 +164,30 @@ describe('cachedNoticeLine', () => {
     expect(line).toContain('维护公告');
     expect(line).toContain('另有');
     expect(readFileSync(join(dir, 'manifest.json'), 'utf8')).toContain('latestCli');
+  });
+});
+
+describe('loadManifestResult 来源', () => {
+  it('fresh -> cache -> 过期后联网失败为 stale', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vp-m-'));
+    const base = { dir, endpoint: 'https://a.example.net' };
+    const t0 = new Date('2026-12-01T00:00:00.000Z');
+    expect((await loadManifestResult({ ...base, fetch: okFetch([]), now: () => t0 }))?.source).toBe(
+      'fresh',
+    );
+    expect((await loadManifestResult({ ...base, fetch: okFetch([]), now: () => t0 }))?.source).toBe(
+      'cache',
+    );
+    const down = (async () => {
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    const r = await loadManifestResult({
+      ...base,
+      fetch: down,
+      now: () => new Date('2026-12-05T00:00:00.000Z'),
+    });
+    expect(r?.source).toBe('stale');
+    expect(r?.fetchedAt).toBe(t0.toISOString());
   });
 });
 

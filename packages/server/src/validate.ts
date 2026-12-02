@@ -1,3 +1,4 @@
+import { LIMITS } from './limits.js';
 import type { Manifest, Notice } from './types.js';
 
 export class ApiError extends Error {
@@ -45,8 +46,10 @@ function bool(v: unknown, path: string): boolean {
 
 function iso(v: unknown, path: string): string {
   const s = str(v, path, 40);
-  if (Number.isNaN(Date.parse(s))) throw bad(`${path} 不是有效的时间`);
-  return s;
+  const t = Date.parse(s);
+  if (Number.isNaN(t)) throw bad(`${path} 不是有效的时间`);
+  // 统一存成 ISO（UTC），last_seen / since 的字符串比较才正确
+  return new Date(t).toISOString();
 }
 
 function arr(v: unknown, path: string, max: number): unknown[] {
@@ -110,24 +113,24 @@ export function parseIncidentBundle(body: unknown): IncidentUpload {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(obj(x.env ?? {}, `${p}.env`))) {
       if (v === undefined || v === null) continue;
-      env[k.slice(0, 32)] = str(v, `${p}.env.${k}`, 100);
+      env[k.slice(0, LIMITS.envKey)] = str(v, `${p}.env.${k}`, LIMITS.envValue);
     }
-    const id = str(x.id, `${p}.id`, 64);
+    const id = str(x.id, `${p}.id`, LIMITS.id);
     if (!SAFE_ID.test(id)) throw bad(`${p}.id 格式不对`);
     return {
       id,
-      schemeId: str(scheme.id, `${p}.scheme.id`, 100),
-      schemeVersion: str(scheme.version, `${p}.scheme.version`, 50),
-      step: str(step.key, `${p}.step.key`, 200),
-      errorCode: str(x.errorCode, `${p}.errorCode`, 100),
-      category: str(x.category ?? 'unknown', `${p}.category`, 30),
-      signature: str(x.signature, `${p}.signature`, 500),
-      symptom: str(x.symptom, `${p}.symptom`, 8000),
+      schemeId: str(scheme.id, `${p}.scheme.id`, LIMITS.schemeId),
+      schemeVersion: str(scheme.version, `${p}.scheme.version`, LIMITS.schemeVersion),
+      step: str(step.key, `${p}.step.key`, LIMITS.step),
+      errorCode: str(x.errorCode, `${p}.errorCode`, LIMITS.errorCode),
+      category: str(x.category ?? 'unknown', `${p}.category`, LIMITS.category),
+      signature: str(x.signature, `${p}.signature`, LIMITS.signature),
+      symptom: str(x.symptom, `${p}.symptom`, LIMITS.symptom),
       resolved: bool(x.resolved, `${p}.resolved`),
-      rootCause: str(x.rootCause ?? '', `${p}.rootCause`, 4000),
-      fixNotes: str(fix.notes ?? '', `${p}.fix.notes`, 4000),
-      fixCommands: arr(fix.commands ?? [], `${p}.fix.commands`, 50).map((c, j) =>
-        str(c, `${p}.fix.commands[${j}]`, 2000),
+      rootCause: str(x.rootCause ?? '', `${p}.rootCause`, LIMITS.rootCause),
+      fixNotes: str(fix.notes ?? '', `${p}.fix.notes`, LIMITS.fixNotes),
+      fixCommands: arr(fix.commands ?? [], `${p}.fix.commands`, LIMITS.fixCommands).map((c, j) =>
+        str(c, `${p}.fix.commands[${j}]`, LIMITS.fixCommand),
       ),
       env,
       occurrences: int(x.occurrences, `${p}.occurrences`, 1, 1_000_000),
