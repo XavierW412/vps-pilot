@@ -17,7 +17,7 @@ done: # 当前里程碑里已完成的
   - P6 客户端导出 v2（#19）：出口 → 入口手动选择组、去掉 AUTO、固定 commit 的规则集、每入口链接 + 二维码、show 按计划名
   - P10 服务端后台（#20）：packages/server（Worker + D1）、telemetry upload / endpoint、update-check
   - P9 常驻服务（#21）：daemon run / check / install / status / log、host set-expiry、参照点断网判定、心跳锁
-  - P8 本地 Web 界面（feat/ui）：vps-pilot ui（127.0.0.1 + 一次性 Token + cookie、SSE 进度、向导 / 运行 / 客户端配置 / 主机 / 错题本）
+  - P8 本地 Web 界面（#22）：vps-pilot ui（127.0.0.1 + 一次性 Token + cookie、SSE 进度、向导 / 运行 / 客户端配置 / 主机 / 错题本）
 
 next: # 接下来按顺序做的
   - 统一真机测试①：新 VPS 单机（向导 + CDN + Hysteria2 + 安全出站），客户端实际上网
@@ -35,6 +35,6 @@ maintainerTodo: # 需要维护者在开发之外做的（未完成的）
 
 # 继续开发时对 Claude 说的话（随状态更新）
 resumePrompt: >-
-  M2 + M3 核心开发已全部合并。按 docs/status.yaml 和 docs/roadmap.md 的待验证清单开始统一真机测试：
-  我准备好了新 VPS 和 Cloudflare Token，先做单机测试（向导 + CDN + Hysteria2 + 安全出站）。
+  先读 AGENTS.md 和 docs/handoffs/next-agent-brief.md。核心开发（M2 + M3）已全部合并；
+  先把清理清单列给我确认，然后带我做统一真机测试第 1 轮（新 VPS 单机：向导 + CDN + Hysteria2 + 安全出站）。
 recommendedModel: opus

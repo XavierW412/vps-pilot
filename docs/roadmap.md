@@ -7,8 +7,9 @@
 **本轮“先把核心做出来，最后统一真机测试”**（计划见 docs/specs/schemes.md 与 design.md D50–D57）：
 
 - 已合并（M2）：P1 方案模型与端口（#13）、P5 安全出站（#14）、P2 中转 + 落地（#15）、P3 Hysteria2（#16）、P4 CDN 备用入口（#17）、P7 错题本导出（#18）、P6 客户端导出 v2（#19）
-- 已合并（M3）：P10 服务端后台 + 主动上报 + 版本提示（#20，D57）、P9 常驻服务 `vps-pilot daemon`（#21，D56）、P8 本地 Web 界面 `vps-pilot ui`（本 PR，D55）
+- 已合并（M3）：P10 服务端后台 + 主动上报 + 版本提示（#20，D57）、P9 常驻服务 `vps-pilot daemon`（#21，D56）、P8 本地 Web 界面 `vps-pilot ui`（#22，D55）
 - 交接记录：docs/handoffs/2026-12-01-m3-p8-p10.md（P8–P10 部分由 Antigravity 会话接力开发）
+- **接手的 agent（Claude Code / Antigravity / pi）先读根目录 `AGENTS.md`，再读 `docs/handoffs/next-agent-brief.md`（当前任务）**
 - 下一步：统一真机测试（新 VPS 单机；新 VPS 中转 + lisa 落地；界面走完整流程；Windows / macOS 常驻服务）
 
 里程碑重排：**M2 = 方案 + 中转 + 入口 + 安全出站 + 客户端导出 + 错题本（P1–P7）**，**M3 = 界面 + 常驻服务 + 服务端（P8–P10）**；
