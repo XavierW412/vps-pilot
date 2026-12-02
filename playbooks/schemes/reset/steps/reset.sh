@@ -27,6 +27,7 @@ OUR_FILES=(
   /etc/systemd/system/vps-pilot-exit-fingerprint.service
   # relay-landing：中转机转发（relay-forward）、落地机放行名单（landing-allow-relay）
   /etc/vps-pilot/relay.nft
+  /etc/vps-pilot/relay-exits
   /etc/systemd/system/vps-pilot-relay.service
   /etc/sysctl.d/90-vps-pilot-forward.conf
   /etc/vps-pilot/landing-allow.nft

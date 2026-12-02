@@ -277,7 +277,7 @@ export function multiExitSpecs(
         },
       );
       const hy2 = hysteria2NodeFor(ctx, reality, ex.role);
-      entries.push({ kind: 'reality', label: '经中转 Reality', reality, hysteria2: hy2 });
+      entries.push({ kind: 'reality', label: '经中转', reality, hysteria2: hy2 });
     }
 
     // 直连：连落地机自己的地址和节点端口
@@ -293,7 +293,7 @@ export function multiExitSpecs(
         },
       );
       const hy2 = hysteria2NodeFor(ctx, reality, ex.role);
-      entries.push({ kind: 'reality', label: '直连 Reality', reality, hysteria2: hy2 });
+      entries.push({ kind: 'reality', label: '直连', reality, hysteria2: hy2 });
     }
 
     // CDN 备用：不经中转，直接回源到这台落地机
@@ -326,7 +326,7 @@ export function multiExitSpecs(
     specs.push({
       id: relayHost.id,
       name: relayHost.id,
-      entries: [{ kind: 'reality', label: '直连 Reality', reality, hysteria2: hy2 }],
+      entries: [{ kind: 'reality', label: '直连', reality, hysteria2: hy2 }],
     });
   }
   return specs;

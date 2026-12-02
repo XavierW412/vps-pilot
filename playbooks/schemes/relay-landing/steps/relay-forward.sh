@@ -12,6 +12,9 @@ RELAY_DIR=/etc/vps-pilot
 RELAY_NFT="${RELAY_DIR}/relay.nft"
 RELAY_UNIT=/etc/systemd/system/vps-pilot-relay.service
 RELAY_SYSCTL=/etc/sysctl.d/90-vps-pilot-forward.conf
+# 出口列表：每行 "对外端口 落地机IP 落地机端口"（多个落地机时都在这里，规则按行生成）
+# 路径跟着 RELAY_DIR 走（测试里会改 RELAY_DIR），所以用函数算而不是变量
+relay__exits_file() { printf '%s/relay-exits' "$RELAY_DIR"; }
 
 relay__landing_ip() {
   local a="$WITH_LANDING_ADDRESS"
@@ -35,20 +38,67 @@ relay__fw_mode() {
   fi
 }
 
-# relay__ruleset <落地机 IP>
+# 出口列表（"对外端口 落地机IP 落地机端口"，按对外端口排序）
+relay__exits_read() {
+  [[ -f "$(relay__exits_file)" ]] || return 0
+  cat "$(relay__exits_file)"
+}
+
+# 记录本出口（同端口的旧记录会被替换；其它出口的记录保留）
+relay__exits_write() {
+  local ip="$1" tmp
+  mkdir -p "$RELAY_DIR"
+  tmp="$(mktemp)"
+  {
+    relay__exits_read | awk -v p="$WITH_LISTEN_PORT" '$1 != p'
+    printf '%s %s %s\n' "$WITH_LISTEN_PORT" "$ip" "$WITH_LANDING_PORT"
+  } | sort -n >"$tmp"
+  mv "$tmp" "$(relay__exits_file)"
+  chmod 600 "$(relay__exits_file)"
+}
+
+# 本出口那一行（给了落地机 IP 就用它，否则取状态文件里已记录的）
+relay__current_line() {
+  local ip="${1:-}"
+  if [[ -n "$ip" ]]; then
+    printf '%s %s %s\n' "$WITH_LISTEN_PORT" "$ip" "$WITH_LANDING_PORT"
+  else
+    relay__exits_read | awk -v p="$WITH_LISTEN_PORT" '$1 == p {print; exit}'
+  fi
+}
+
+# 全部出口的行（其它出口的记录 + 本出口），按对外端口排序
+relay__exits_lines() {
+  {
+    relay__exits_read | awk -v p="$WITH_LISTEN_PORT" '$1 != p'
+    relay__current_line "${1:-}"
+  } | sed '/^[[:space:]]*$/d' | sort -n
+}
+
+# 规则集：按出口列表生成（多个落地机各一条 DNAT / masquerade 规则，共用一张表）
 # fib daddr type local：只改写目的地址是本机的包，避免本机上的容器访问外部同端口时被改写
 relay__ruleset() {
-  local ip="$1"
   cat <<EOT
 # 由 vps-pilot 生成（relay-landing/relay-forward）
 table ip vps_pilot_relay {
   chain prerouting {
     type nat hook prerouting priority dstnat; policy accept;
-    fib daddr type local meta l4proto { tcp, udp } th dport ${WITH_LISTEN_PORT} dnat ip to ${ip}:${WITH_LANDING_PORT}
+EOT
+  local port ip lport
+  while read -r port ip lport; do
+    [[ -n "$port" ]] || continue
+    printf '    fib daddr type local meta l4proto { tcp, udp } th dport %s dnat ip to %s:%s\n' "$port" "$ip" "$lport"
+  done < <(relay__exits_lines "${1:-}")
+  cat <<EOT
   }
   chain postrouting {
     type nat hook postrouting priority srcnat; policy accept;
-    ip daddr ${ip} meta l4proto { tcp, udp } th dport ${WITH_LANDING_PORT} masquerade
+EOT
+  while read -r port ip lport; do
+    [[ -n "$port" ]] || continue
+    printf '    ip daddr %s meta l4proto { tcp, udp } th dport %s masquerade\n' "$ip" "$lport"
+  done < <(relay__exits_lines "${1:-}")
+  cat <<EOT
   }
 }
 EOT
@@ -64,9 +114,21 @@ relay__ipt_rules() {
     "-m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment ${RELAY_IPT_TAG} -j ACCEPT"
 }
 
-# relay__unit <落地机 IP> <fw 方式>
+# 全部出口的 iptables 放行规则（服务启动时插入）；第一个参数是本出口的落地机 IP
+relay__ipt_rules_all() {
+  local ip="$1" port lip lport
+  while read -r port lip lport; do
+    [[ -n "$port" ]] || continue
+    printf '%s\n' \
+      "-d ${lip} -p tcp --dport ${lport} -m comment --comment ${RELAY_IPT_TAG} -j ACCEPT" \
+      "-d ${lip} -p udp --dport ${lport} -m comment --comment ${RELAY_IPT_TAG} -j ACCEPT"
+  done < <(relay__exits_lines "$ip")
+  printf '%s\n' "-m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment ${RELAY_IPT_TAG} -j ACCEPT"
+}
+
+# relay__unit <fw 方式> <本出口的落地机 IP>
 relay__unit() {
-  local ip="$1" mode="$2" rule
+  local mode="$1" ip="$2" rule
   cat <<EOT
 [Unit]
 Description=vps-pilot relay forwarding (nftables)
@@ -83,7 +145,7 @@ EOT
     # iptables FORWARD 默认 DROP（Docker 等）：开机时插入放行规则，停止时删除
     while IFS= read -r rule; do
       printf "ExecStartPost=/bin/sh -c 'iptables -C FORWARD %s || iptables -I FORWARD 1 %s'\n" "$rule" "$rule"
-    done < <(relay__ipt_rules "$ip")
+    done < <(relay__ipt_rules_all "$ip")
   fi
   printf 'ExecStop=-/usr/sbin/nft delete table ip vps_pilot_relay\n'
   if [[ "$mode" == "iptables" ]]; then
@@ -153,8 +215,9 @@ step_check() {
   ip="$(relay__landing_ip || true)"
   [[ -n "$ip" ]] || return 1
   mode="$(relay__fw_mode)"
+  # 期望的规则集 = 已记录的其它出口 + 本出口（多出口时本出口还没记录时也不该判定为“已满足”）
   [[ -f "$RELAY_NFT" && "$(cat "$RELAY_NFT")" == "$(relay__ruleset "$ip")" ]] &&
-    [[ -f "$RELAY_UNIT" && "$(cat "$RELAY_UNIT")" == "$(relay__unit "$ip" "$mode")" ]] &&
+    [[ -f "$RELAY_UNIT" && "$(cat "$RELAY_UNIT")" == "$(relay__unit "$mode" "$ip")" ]] &&
     nft list table ip vps_pilot_relay >/dev/null 2>&1 &&
     [[ "$(sysctl -n net.ipv4.ip_forward)" == "1" ]] &&
     systemctl is-enabled --quiet vps-pilot-relay &&
@@ -191,9 +254,11 @@ step_apply() {
     systemctl stop vps-pilot-relay >/dev/null 2>&1 || true
   fi
   mkdir -p "$RELAY_DIR"
+  # 先记录本出口，再按全部出口生成规则（多个落地机共存，互不覆盖）
+  relay__exits_write "$ip"
   relay__ruleset "$ip" >"$RELAY_NFT"
   nft -c -f "$RELAY_NFT" || vp_fail E_RELAY_NFT "nftables 规则校验失败"
-  relay__unit "$ip" "$mode" >"$RELAY_UNIT"
+  relay__unit "$mode" "$ip" >"$RELAY_UNIT"
   systemctl daemon-reload
   systemctl enable vps-pilot-relay >/dev/null 2>&1
   systemctl restart vps-pilot-relay

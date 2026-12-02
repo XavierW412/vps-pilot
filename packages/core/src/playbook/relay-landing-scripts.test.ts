@@ -102,11 +102,11 @@ describe.skipIf(!hasBash)('relay-forward：规则文本', () => {
 
   it('unit：none / ufw 没有 iptables 行；iptables 方式带 ExecStartPost / ExecStop（含注释标记、tcp 与 udp）', () => {
     for (const mode of ['none', 'ufw']) {
-      const r = run([RELAY], `relay__unit 10.0.0.2 ${mode}`, relayEnv);
+      const r = run([RELAY], `relay__unit ${mode} 10.0.0.2`, relayEnv);
       expect(r.out).toContain('ExecStart=/usr/sbin/nft -f /etc/vps-pilot/relay.nft');
       expect(r.out).not.toContain('iptables');
     }
-    const r = run([RELAY], 'relay__unit 10.0.0.2 iptables', relayEnv);
+    const r = run([RELAY], 'relay__unit iptables 10.0.0.2', relayEnv);
     const start = r.out.split('\n').filter((l) => l.startsWith('ExecStartPost='));
     const stop = r.out.split('\n').filter((l) => l.startsWith('ExecStop=-/bin/sh'));
     expect(start).toHaveLength(3);

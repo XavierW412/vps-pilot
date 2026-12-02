@@ -1,3 +1,4 @@
+import { exitRoleName, layoutFor } from '../engine/roles.js';
 import { mainRole } from './ports.js';
 import { type Plan, sshPortFor } from './types.js';
 
@@ -19,20 +20,110 @@ export interface Entry {
   portInput: string;
   /** 出口机上实际监听的端口（经中转时与 portInput 不同） */
   serverPortInput?: string;
+  /** 写死的端口（多出口时每个出口的中转端口不是方案输入） */
+  portValue?: string;
   /** 中文名称，例如“Reality（经中转）” */
   label: string;
 }
 
 export function entriesFor(
-  plan: Pick<Plan, 'topology' | 'features' | 'hosts'>,
+  plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'>,
   /** 方案声明支持的协议（scheme.capabilities.protocols）；不传表示不过滤 */
   protocols?: readonly Entry['protocol'][],
 ): Entry[] {
   return allEntries(plan).filter((e) => !protocols || protocols.includes(e.protocol));
 }
 
-function allEntries(plan: Pick<Plan, 'topology' | 'features' | 'hosts'>): Entry[] {
+function allEntries(plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'>): Entry[] {
   const out: Entry[] = [];
+  const exits = plan.exits ?? [];
+  if (plan.topology === 'relay' && exits.length) {
+    // 多出口：每个落地机一组入口（经中转 / 直连 / CDN 备用），外加中转机自己的节点
+    const total = exits.length;
+    for (const ex of exits) {
+      const role = exitRoleName(ex.id, total);
+      out.push(
+        {
+          id: `${ex.id}-reality-via-relay`,
+          exitRole: role,
+          connectRole: 'relay',
+          protocol: 'reality',
+          transport: 'tcp',
+          portInput: 'relayPort',
+          portValue: ex.relayPort,
+          serverPortInput: 'landingPort',
+          label: 'Reality（经中转）',
+        },
+        {
+          id: `${ex.id}-hysteria2-via-relay`,
+          exitRole: role,
+          connectRole: 'relay',
+          protocol: 'hysteria2',
+          transport: 'udp',
+          portInput: 'relayPort',
+          portValue: ex.relayPort,
+          serverPortInput: 'landingPort',
+          label: 'Hysteria2（经中转）',
+        },
+      );
+      if (ex.direct === 'true') {
+        out.push(
+          {
+            id: `${ex.id}-reality-direct`,
+            exitRole: role,
+            connectRole: role,
+            protocol: 'reality',
+            transport: 'tcp',
+            portInput: 'landingPort',
+            label: 'Reality（直连）',
+          },
+          {
+            id: `${ex.id}-hysteria2-direct`,
+            exitRole: role,
+            connectRole: role,
+            protocol: 'hysteria2',
+            transport: 'udp',
+            portInput: 'landingPort',
+            label: 'Hysteria2（直连）',
+          },
+        );
+      }
+      if (ex.cdn === 'true') {
+        out.push({
+          id: `${ex.id}-cdn-xhttp`,
+          exitRole: role,
+          connectRole: 'cdn',
+          protocol: 'cdn-xhttp',
+          transport: 'tcp',
+          portInput: 'cdnPort',
+          label: 'CDN XHTTP（落地机备用入口，不经中转）',
+        });
+      }
+    }
+    if (plan.features.relayOwnNode) {
+      out.push(
+        {
+          id: 'relay-reality-own',
+          exitRole: 'relay',
+          connectRole: 'relay',
+          protocol: 'reality',
+          transport: 'tcp',
+          portInput: 'relayOwnPort',
+          label: 'Reality（中转机自己的节点）',
+        },
+        {
+          id: 'relay-hysteria2-own',
+          exitRole: 'relay',
+          connectRole: 'relay',
+          protocol: 'hysteria2',
+          transport: 'udp',
+          portInput: 'relayOwnPort',
+          label: 'Hysteria2（中转机自己的节点）',
+        },
+      );
+    }
+    return out;
+  }
   if (plan.topology === 'relay') {
     out.push(
       {
@@ -139,14 +230,15 @@ export interface RolePorts {
  * inputs 是已解析的方案输入；缺值的端口被忽略。
  */
 export function openPorts(
-  plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'security'>,
+  plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'security' | 'exits'>,
   inputs: Record<string, string>,
   protocols?: readonly Entry['protocol'][],
 ): Record<string, RolePorts> {
+  const layout = layoutFor(plan as Plan);
   const out: Record<string, { tcp: Set<number>; udp: Set<number>; cf: Set<number> }> = {};
-  for (const role of Object.keys(plan.hosts)) {
+  for (const role of layout.roles) {
     const set = { tcp: new Set<number>(), udp: new Set<number>(), cf: new Set<number>() };
-    set.tcp.add(sshPortFor(plan.security, plan.hosts[role] as string));
+    set.tcp.add(sshPortFor(plan.security, layout.hosts[role] as string));
     out[role] = set;
   }
   const port = (input: string | undefined): number | undefined => {
@@ -163,8 +255,10 @@ export function openPorts(
     const cdn = e.connectRole === 'cdn';
     // 出口机上实际监听的端口
     add(e.exitRole, e.transport, port(e.serverPortInput ?? e.portInput), cdn);
-    // 经中转时，客户端连接的那台机器监听对外端口
-    if (!cdn && e.connectRole !== e.exitRole) add(e.connectRole, e.transport, port(e.portInput));
+    // 经中转时，客户端连接的那台机器监听对外端口（多出口时每个出口自己的转发端口）
+    if (!cdn && e.connectRole !== e.exitRole) {
+      add(e.connectRole, e.transport, e.portValue ? Number(e.portValue) : port(e.portInput));
+    }
   }
   const sorted = (s: Set<number>) => [...s].sort((a, b) => a - b);
   return Object.fromEntries(

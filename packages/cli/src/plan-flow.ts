@@ -78,9 +78,9 @@ export function loadPlanScheme(
 }
 
 export function hostsById(env: Pick<Env, 'hosts'>, plan: Plan) {
-  return Object.fromEntries(
-    Object.values(plan.hosts).map((id) => [id, env.hosts.require(id)] as const),
-  );
+  // 计划里的主机：hosts 的键 + 多出口方案里 exits[].host 指向的落地机
+  const ids = new Set([...Object.values(plan.hosts), ...(plan.exits ?? []).map((e) => e.host)]);
+  return Object.fromEntries([...ids].map((id) => [id, env.hosts.require(id)] as const));
 }
 
 export type OrchestratorExtra = Partial<

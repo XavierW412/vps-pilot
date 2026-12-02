@@ -128,7 +128,7 @@ export function buildClientExitsFrom(input: ClientExitSpec[]): ClientExit[] {
     const entries: ClientEntry[] = [];
     for (const e of spec.entries) {
       if (e.reality) {
-        const n = entryNameOf(name, e.kind, e.label);
+        const n = entryNameOf(name, 'reality', e.label ? `${e.label} Reality` : undefined);
         const reality = { ...e.reality, name: n };
         entries.push({
           kind: e.kind,
