@@ -1,8 +1,89 @@
+import { join, resolve } from 'node:path';
 import * as p from '@clack/prompts';
+import {
+  APP_NAME,
+  type BundleOptions,
+  buildIncidentBundle,
+  collectHostLiterals,
+  type DeploymentRef,
+  type DeploymentState,
+  type ExtraLiteral,
+  type IncidentBundle,
+  listSchemes,
+  previewBundle,
+  type TelemetrySettings,
+  TelemetryStore,
+  writeBundleFile,
+} from '@vps-pilot/core';
 import type { Command } from 'commander';
 import pc from 'picocolors';
 import { stringify } from 'yaml';
 import type { Env } from '../env.js';
+import { askConfirm } from '../prompts.js';
+
+export interface FilterFlags {
+  unresolved?: boolean;
+  since?: string;
+}
+
+type BundleEnv = Pick<Env, 'dir' | 'incidents' | 'hosts' | 'plans' | 'deployments'>;
+
+/** 本机的主机地址 / 域名 / 计划名等，导出前按字面去掉。 */
+export function literalsFor(env: Pick<Env, 'hosts' | 'plans' | 'deployments'>): ExtraLiteral[] {
+  const hosts = env.hosts.list();
+  const plans = env.plans.list();
+  const states: DeploymentState[] = [];
+  let schemeIds: string[] = [];
+  try {
+    schemeIds = listSchemes().map((d) => d.id);
+  } catch {
+    // 找不到剧本目录时只看计划状态
+  }
+  const tryLoad = (ref: DeploymentRef) => {
+    try {
+      const st = env.deployments.load(ref);
+      if (st) states.push(st);
+    } catch {
+      // 状态文件损坏：忽略
+    }
+  };
+  for (const plan of plans) tryLoad({ planName: plan.name });
+  for (const h of hosts) for (const id of schemeIds) tryLoad({ hostId: h.id, schemeId: id });
+  return collectHostLiterals({ hosts, plans, states });
+}
+
+export function bundleFor(env: BundleEnv, flags: FilterFlags): IncidentBundle {
+  const opts: BundleOptions = {
+    dir: env.dir,
+    onlyUnresolved: flags.unresolved,
+    since: flags.since,
+    extraLiterals: literalsFor(env),
+  };
+  return buildIncidentBundle(env.incidents, opts);
+}
+
+/** 导出到文件（0600）。默认写到 cwd 下的 vps-pilot-incidents-<日期>.json。 */
+export function exportIncidents(
+  env: BundleEnv,
+  flags: FilterFlags & { out?: string },
+  cwd: string = process.cwd(),
+): { path: string; bundle: IncidentBundle; preview: string } {
+  const bundle = bundleFor(env, flags);
+  const path = resolve(
+    cwd,
+    flags.out ?? join(cwd, `${APP_NAME}-incidents-${bundle.exportedAt.slice(0, 10)}.json`),
+  );
+  writeBundleFile(path, bundle);
+  return { path, bundle, preview: previewBundle(bundle) };
+}
+
+export function telemetryStatusText(s: TelemetrySettings): string {
+  const lines = [s.enabled ? '错题上报：已开启' : '错题上报：已关闭（默认）'];
+  if (s.endpoint) lines.push(`上报地址：${s.endpoint}`);
+  if (s.lastUploadAt) lines.push(`上次上报：${s.lastUploadAt}`);
+  if (s.enabled) lines.push('上报服务尚未上线，服务端可用时会自动上报');
+  return lines.join('\n');
+}
 
 export function registerIncidentCommands(program: Command, getEnv: () => Promise<Env>): void {
   const cmd = program.command('incidents').description('查看错题本（失败记录与修复方法）');
@@ -30,6 +111,32 @@ export function registerIncidentCommands(program: Command, getEnv: () => Promise
     });
 
   cmd
+    .command('export')
+    .description('把错题（已脱敏）导出成一个 JSON 文件，可以发给维护者')
+    .option('--out <文件>', '输出文件，默认当前目录 vps-pilot-incidents-<日期>.json')
+    .option('--unresolved', '只导出未解决的')
+    .option('--since <日期>', '只导出这个日期之后更新的，例如 2026-12-01')
+    .action(async (flags: FilterFlags & { out?: string }) => {
+      const env = await getEnv();
+      const { path, preview } = exportIncidents(env, flags);
+      p.log.message(preview);
+      p.log.success(`已导出：${path}（文件权限 0600，发送前可以先打开检查）`);
+    });
+
+  cmd
+    .command('preview')
+    .description('预览将要导出 / 上报的内容（不写文件）')
+    .option('--unresolved', '只看未解决的')
+    .option('--since <日期>', '只看这个日期之后更新的')
+    .option('--json', '输出完整 JSON')
+    .action(async (flags: FilterFlags & { json?: boolean }) => {
+      const env = await getEnv();
+      const bundle = bundleFor(env, flags);
+      if (flags.json) process.stdout.write(`${JSON.stringify(bundle, null, 2)}\n`);
+      else p.log.message(previewBundle(bundle));
+    });
+
+  cmd
     .command('show <id>')
     .description('查看错题详情')
     .action(async (id: string) => {
@@ -37,5 +144,41 @@ export function registerIncidentCommands(program: Command, getEnv: () => Promise
       const i = env.incidents.get(id);
       if (!i) throw new Error(`找不到错题：${id}`);
       process.stdout.write(stringify(i));
+    });
+}
+
+export function registerTelemetryCommands(program: Command, getEnv: () => Promise<Env>): void {
+  const cmd = program.command('telemetry').description('错题上报设置（默认关闭）');
+
+  cmd
+    .command('status', { isDefault: true })
+    .description('查看上报状态')
+    .action(async () => {
+      const env = await getEnv();
+      p.log.message(telemetryStatusText(new TelemetryStore(env.dir).get()));
+    });
+
+  cmd
+    .command('enable')
+    .description('开启错题上报（开启前会先展示将要上报的内容）')
+    .action(async () => {
+      const env = await getEnv();
+      p.log.message(previewBundle(bundleFor(env, {})));
+      if (!(await askConfirm('以后上报的错题就是上面这种内容（已脱敏）。确认开启？'))) {
+        p.log.info('已取消，上报保持关闭');
+        return;
+      }
+      const next = new TelemetryStore(env.dir).set({ enabled: true });
+      p.log.success('已开启');
+      p.log.info(telemetryStatusText(next));
+    });
+
+  cmd
+    .command('disable')
+    .description('关闭错题上报')
+    .action(async () => {
+      const env = await getEnv();
+      new TelemetryStore(env.dir).set({ enabled: false });
+      p.log.success('已关闭');
     });
 }

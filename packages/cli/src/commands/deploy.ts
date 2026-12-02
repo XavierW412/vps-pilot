@@ -12,6 +12,8 @@ import {
   Orchestrator,
   PlanSchema,
   portInputValues,
+  type RecoveryEntry,
+  type RecoveryVerdict,
   type RunResult,
   recommendedSecurity,
   type SchemeDef,
@@ -429,12 +431,33 @@ export function failureSummary(
   return { error: `部署未完成：${result.message ?? '未知原因'}`, warnings, hint };
 }
 
+const VERDICT_LABEL: Record<RecoveryVerdict, string> = {
+  fixed: '已修复',
+  failed: '未能修复',
+  playbook_bug: '判定为剧本缺陷',
+  needs_user: '需要用户处理',
+};
+
+/** 运行结束摘要里的排错结果（每个角色一行；没有排错时返回空数组）。 */
+export function recoverySummaryLines(recoveries: RecoveryEntry[] | undefined): string[] {
+  if (!recoveries?.length) return [];
+  return [
+    '排错结果：',
+    ...recoveries.map(
+      (r) =>
+        `  [${r.role}] ${r.step}（${r.errorCode}）：${VERDICT_LABEL[r.verdict]}${r.inherited ? '（沿用）' : ''}${r.summary ? ` - ${r.summary}` : ''}`,
+    ),
+  ];
+}
+
 /** 打印运行结果（deploy、new、plan run 共用）。失败时设置退出码。 */
 export async function printRunResult(
   env: Env,
   result: RunResult,
   rerunCommand: string,
 ): Promise<void> {
+  const recoveryLines = recoverySummaryLines(result.recoveries);
+  if (recoveryLines.length) p.log.message(recoveryLines.join('\n'));
   if (!result.ok) {
     const f = failureSummary(
       { ...result, multiRole: Object.keys(result.state.hosts).length > 1 },

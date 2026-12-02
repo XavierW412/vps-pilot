@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { recoverStep } from '../agent/recovery.js';
+import { type RecoveryResult, recoverStep } from '../agent/recovery.js';
 import type { AgentEvent, AgentRuntime } from '../agent/runtime.js';
 import type { IncidentBook } from '../incidents/book.js';
 import { resolvePlanInputs } from '../plan/ports.js';
@@ -85,8 +85,33 @@ export interface RunResult {
   /** 失败是剧本缺陷（需要修剧本，而不是在服务器上处理） */
   playbookBug?: boolean;
   aborted?: boolean;
+  /** 本次运行中每个角色的排错结果（没有启动过 agent 时为空） */
+  recoveries?: RecoveryEntry[];
   outputsDir: string;
   logFile?: string;
+}
+
+/** 排错结果：fixed 已修复 / failed 未能修复 / playbook_bug 判定为剧本缺陷 / needs_user 需要用户处理 */
+export type RecoveryVerdict = 'fixed' | 'failed' | 'playbook_bug' | 'needs_user';
+
+export interface RecoveryEntry {
+  role: string;
+  step: string;
+  errorCode: string;
+  verdict: RecoveryVerdict;
+  summary: string;
+  /** 沿用本次运行里另一个角色对同一步骤、同一错误的判定（没有再启动 agent） */
+  inherited?: boolean;
+}
+
+export function recoveryVerdict(res: {
+  fixed: boolean;
+  category?: 'environment' | 'playbook_bug' | 'needs_user' | 'unknown';
+}): RecoveryVerdict {
+  if (res.fixed) return 'fixed';
+  if (res.category === 'playbook_bug') return 'playbook_bug';
+  if (res.category === 'needs_user') return 'needs_user';
+  return 'failed';
 }
 
 export type DeployResult = RunResult;
@@ -335,6 +360,9 @@ export async function rollbackPending(ctx: RunContext): Promise<boolean> {
     return false;
   }
 }
+
+/** 原因不明确的通用错误码：不在角色之间沿用剧本缺陷判定 */
+const GENERIC_ERROR_CODES = new Set(['E_UNKNOWN', 'E_NO_RESULT', 'E_TIMEOUT']);
 
 export class Orchestrator {
   constructor(private readonly deps: OrchestratorDeps) {}
@@ -631,7 +659,14 @@ export class Orchestrator {
       recorder.event({ type: 'run_end', ok: res.ok, message: res.message });
       recorder.text(`# end ok=${res.ok} ${res.message ?? ''}`);
       deployments.save(state);
-      return { ...res, state, outputsDir, logFile: recorder.paths.log };
+      const recoveries = this.takeRecoveries(runId);
+      return {
+        ...res,
+        ...(recoveries.length ? { recoveries } : {}),
+        state,
+        outputsDir,
+        logFile: recorder.paths.log,
+      };
     };
 
     const selected = (e: Entry): boolean => {
@@ -1117,7 +1152,87 @@ export class Orchestrator {
     return this.recordIncident(ctx, step, failure);
   }
 
-  private async tryRecover(
+  /** 每次运行一把 agent 互斥锁 + 排错结果表（多角色同时失败时排错串行，后一个能复用前一个的错题） */
+  private readonly agentLocks = new Map<string, Promise<unknown>>();
+  private readonly recoveryLog = new Map<string, RecoveryEntry[]>();
+  /** 本次运行里已判定为剧本缺陷的 (步骤, 错误码)：其他角色遇到同样的失败不再启动 agent */
+  private readonly playbookBugs = new Map<string, RecoveryResult>();
+
+  private takeRecoveries(runId: string): RecoveryEntry[] {
+    const list = this.recoveryLog.get(runId) ?? [];
+    this.recoveryLog.delete(runId);
+    this.agentLocks.delete(runId);
+    for (const k of this.playbookBugs.keys())
+      if (k.startsWith(`${runId}|`)) this.playbookBugs.delete(k);
+    return list;
+  }
+
+  private tryRecover(
+    ctx: RunContext,
+    step: ResolvedStep,
+    failure: StepOutcome,
+    incidentId: string | undefined,
+  ) {
+    const prev = this.agentLocks.get(ctx.runId) ?? Promise.resolve();
+    const run = prev.then(async () => {
+      // 排队等锁期间用户中断了：不再启动 agent
+      if (ctx.signal?.aborted) return null;
+      const code = failure.error?.code ?? 'E_UNKNOWN';
+      // 通用错误码（未知 / 没有结果行 / 超时）可能是不同原因，不沿用
+      const bugKey = GENERIC_ERROR_CODES.has(code) ? undefined : `${ctx.runId}|${step.key}|${code}`;
+      const inheritedFrom = bugKey ? this.playbookBugs.get(bugKey) : undefined;
+      const res = inheritedFrom ?? (await this.tryRecoverLocked(ctx, step, failure, incidentId));
+      if (res) {
+        if (bugKey && !inheritedFrom && res.category === 'playbook_bug' && !res.fixed) {
+          this.playbookBugs.set(bugKey, res);
+        }
+        if (inheritedFrom) {
+          ctx.ui.warn(
+            `${roleTag(ctx)}同一步骤同样的失败已被判定为剧本缺陷，沿用该判定，不再启动排错 agent`,
+          );
+          // 签名不同时本角色是另一条错题：同样标成剧本缺陷
+          if (incidentId) {
+            const scrub = (s: string) => scrubForIncident(s, ctx.redactor);
+            const updated = this.deps.incidents.update(incidentId, {
+              resolved: false,
+              category: 'playbook_bug',
+              rootCause: scrub(inheritedFrom.rootCause ?? inheritedFrom.summary),
+              ...(inheritedFrom.notes || inheritedFrom.userAction
+                ? { notes: scrub((inheritedFrom.notes || inheritedFrom.userAction) as string) }
+                : {}),
+            });
+            if (updated) {
+              ctx.recorder.event({
+                type: 'incident',
+                role: ctx.role,
+                id: updated.id,
+                resolved: updated.resolved,
+                category: updated.category,
+              });
+            }
+          }
+        }
+        const list = this.recoveryLog.get(ctx.runId) ?? [];
+        list.push({
+          role: ctx.role,
+          step: step.key,
+          errorCode: code,
+          verdict: recoveryVerdict(res),
+          summary: scrubForIncident(res.rootCause ?? res.summary, ctx.redactor),
+          ...(inheritedFrom ? { inherited: true } : {}),
+        });
+        this.recoveryLog.set(ctx.runId, list);
+      }
+      return res;
+    });
+    this.agentLocks.set(
+      ctx.runId,
+      run.catch(() => undefined),
+    );
+    return run;
+  }
+
+  private async tryRecoverLocked(
     ctx: RunContext,
     step: ResolvedStep,
     failure: StepOutcome,

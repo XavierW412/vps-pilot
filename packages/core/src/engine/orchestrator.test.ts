@@ -410,6 +410,184 @@ describe('两角色并行', () => {
     expect(calls).toBe(1);
   });
 
+  it('两角色同一步骤同一错误码同时失败：agent 串行，后一个拿到前一个记录的错题', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const prompts: string[] = [];
+    let hh: Awaited<ReturnType<typeof harness>> | undefined;
+    const runtime: AgentRuntime = {
+      name: 'fake',
+      async run(opts) {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        prompts.push(opts.userPrompt);
+        await sleep(40);
+        // 第一个排错者“修好”环境：后续重跑都通过
+        if (hh) {
+          hh.net.rules['h-relay/tmod/probe/probe'] = {};
+          hh.net.rules['h-landing/tmod/probe/probe'] = {};
+        }
+        const tool = (n: string) => opts.tools.find((t) => t.name === n);
+        await tool('rerun_step')?.execute({});
+        await tool('record_incident')?.execute({
+          root_cause: 'ROOT-CAUSE-XYZ',
+          fix_commands: ['echo fixed-it'],
+        });
+        await sleep(20);
+        active--;
+        return { stopReason: 'terminated', turns: 1 };
+      },
+    };
+    const h = await harness(async () => runtime);
+    hh = h;
+    h.net.rules['h-landing/duo/expose'] = { out: ['::fact::public_ipv4=1.2.3.4', '::result::ok'] };
+    h.net.rules['h-relay/tmod/probe/probe'] = FAIL;
+    h.net.rules['h-landing/tmod/probe/probe'] = FAIL;
+    const res = await h.orch.run(duoPlan());
+    expect(maxActive).toBe(1);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).not.toContain('ROOT-CAUSE-XYZ');
+    expect(prompts[1]).toContain('ROOT-CAUSE-XYZ');
+    expect(prompts[1]).toContain('echo fixed-it');
+    expect(res.recoveries?.map((r) => r.verdict)).toEqual(['fixed', 'fixed']);
+    expect(res.recoveries?.map((r) => r.role).sort()).toEqual(['landing', 'relay']);
+  });
+
+  describe('多角色排错：中断 / 异常 / 沿用判定', () => {
+    type H = Awaited<ReturnType<typeof harness>>;
+    type Run = (opts: Parameters<AgentRuntime['run']>[0], n: number, h: H) => Promise<void>;
+    async function scenario(
+      run: Run,
+      signal?: AbortSignal,
+      fails: [Behavior, Behavior] = [FAIL, FAIL],
+    ) {
+      let calls = 0;
+      let hh: H | undefined;
+      const runtime: AgentRuntime = {
+        name: 'fake',
+        async run(opts) {
+          const n = ++calls;
+          await sleep(20);
+          await run(opts, n, hh as H);
+          return { stopReason: 'terminated', turns: 1 };
+        },
+      };
+      const h = await harness(async () => runtime);
+      hh = h;
+      h.net.rules['h-landing/duo/expose'] = {
+        out: ['::fact::public_ipv4=1.2.3.4', '::result::ok'],
+      };
+      h.net.rules['h-relay/tmod/probe/probe'] = fails[0];
+      h.net.rules['h-landing/tmod/probe/probe'] = fails[1];
+      const res = await h.orch.run(duoPlan(), { signal });
+      return { h, res, calls: () => calls };
+    }
+    const tool = (opts: Parameters<AgentRuntime['run']>[0], n: string) =>
+      opts.tools.find((t) => t.name === n);
+
+    it('第一个 agent 运行中中断：排队的第二个 agent 不启动，也不记录排错结果', async () => {
+      const ac = new AbortController();
+      const r = await scenario(async () => {
+        ac.abort();
+      }, ac.signal);
+      expect(r.calls()).toBe(1);
+      expect(r.res.recoveries?.length ?? 0).toBeLessThanOrEqual(1);
+      expect(r.h.ui.lines.filter((l) => l.includes('启动排错 agent')).length).toBeLessThanOrEqual(
+        1,
+      );
+    });
+
+    it('前一个 agent 抛错后锁会释放，后一个照常运行', async () => {
+      const r = await scenario(async (opts, n) => {
+        if (n === 1) throw new Error('boom');
+        await tool(opts, 'give_up')?.execute({
+          category: 'needs_user',
+          reason: 'r',
+          user_action: 'u',
+        });
+      });
+      expect(r.calls()).toBe(2);
+    });
+
+    it('前一个 give_up、后一个修复：错题以已解决的为准，并保留失败说明', async () => {
+      const r = await scenario(async (opts, n, h) => {
+        if (n === 1) {
+          await tool(opts, 'give_up')?.execute({
+            category: 'needs_user',
+            reason: 'FIRST-FAILED',
+            user_action: 'u',
+          });
+          return;
+        }
+        h.net.rules['h-relay/tmod/probe/probe'] = {};
+        h.net.rules['h-landing/tmod/probe/probe'] = {};
+        await tool(opts, 'rerun_step')?.execute({});
+        await tool(opts, 'record_incident')?.execute({
+          root_cause: 'FIXED-CAUSE',
+          fix_commands: ['echo ok'],
+        });
+      });
+      expect(r.res.recoveries?.map((x) => x.verdict).sort()).toEqual(['fixed', 'needs_user']);
+      const inc = r.h.incidents.list()[0];
+      expect(inc?.resolved).toBe(true);
+    });
+
+    it('已知是剧本缺陷：后一个角色跳过 agent 并沿用判定', async () => {
+      const r = await scenario(async (opts) => {
+        await tool(opts, 'give_up')?.execute({
+          category: 'playbook_bug',
+          reason: 'BUG-REASON',
+          user_action: 'fix the script',
+        });
+      });
+      expect(r.calls()).toBe(1);
+      expect(r.res.recoveries?.map((x) => x.verdict)).toEqual(['playbook_bug', 'playbook_bug']);
+      expect(r.res.recoveries?.map((x) => x.inherited)).toEqual([undefined, true]);
+    });
+
+    it('沿用判定时报错信息不同（两条错题）：两条都标成剧本缺陷', async () => {
+      const giveUp: Run = async (opts) => {
+        await tool(opts, 'give_up')?.execute({
+          category: 'playbook_bug',
+          reason: 'BUG-REASON',
+          user_action: 'fix the script',
+        });
+      };
+      const r = await scenario(giveUp, undefined, [
+        { code: 1, out: ['::error::E_BOOM::boom on relay side'] },
+        { code: 1, out: ['::error::E_BOOM::totally different landing message'] },
+      ]);
+      expect(r.calls()).toBe(1);
+      const list = r.h.incidents.list();
+      expect(list).toHaveLength(2);
+      expect(list.map((i) => i.category)).toEqual(['playbook_bug', 'playbook_bug']);
+      for (const i of list) {
+        expect(i.rootCause).toContain('BUG-REASON');
+        expect(i.fix.notes).toContain('fix the script');
+      }
+    });
+
+    it('E_NO_RESULT 这类通用错误码不沿用剧本缺陷判定，两个角色各自排错', async () => {
+      const r = await scenario(
+        async (opts) => {
+          await tool(opts, 'give_up')?.execute({
+            category: 'playbook_bug',
+            reason: 'BUG-REASON',
+            user_action: 'fix the script',
+          });
+        },
+        undefined,
+        [
+          { code: 1, out: ['plain failure a'] },
+          { code: 1, out: ['plain failure b'] },
+        ],
+      );
+      expect(r.calls()).toBe(2);
+      expect(r.res.recoveries?.map((x) => x.errorCode)).toEqual(['E_NO_RESULT', 'E_NO_RESULT']);
+      expect(r.res.recoveries?.some((x) => x.inherited)).toBe(false);
+    });
+  });
+
   it('resume：第二次只跑失败的角色，已成功的步骤跳过', async () => {
     const h = await harness();
     h.net.rules['h-landing/duo/expose'] = { out: ['::fact::public_ipv4=1.2.3.4', '::result::ok'] };

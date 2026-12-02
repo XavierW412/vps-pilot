@@ -57,4 +57,41 @@ describe('IncidentBook', () => {
     });
     expect(book.get(inc.id)?.category).toBe('playbook_bug');
   });
+
+  it('update：已解决的错题不被后续未解决的结论覆盖，失败说明追加到 notes', () => {
+    const book = new IncidentBook(mkdtempSync(join(tmpdir(), 'vp-inc-')));
+    const inc = book.record({ ...base, errorMessage: 'x', resolved: false });
+    book.update(inc.id, {
+      resolved: true,
+      category: 'environment',
+      rootCause: 'ROOT-A',
+      fixCommands: ['fix-a'],
+      notes: 'note-a',
+    });
+    const after = book.update(inc.id, {
+      resolved: false,
+      category: 'needs_user',
+      rootCause: 'ROOT-B',
+      fixCommands: ['fix-b'],
+      notes: 'FAIL-B',
+    });
+    expect(after?.resolved).toBe(true);
+    expect(after?.category).toBe('environment');
+    expect(after?.rootCause).toBe('ROOT-A');
+    expect(after?.fix.commands).toEqual(['fix-a']);
+    expect(after?.fix.notes).toContain('note-a');
+    expect(after?.fix.notes).toContain('后续一次排错未能修复：ROOT-B；FAIL-B');
+    // 同样的失败说明不重复追加；不同的最多保留 5 条
+    book.update(inc.id, { resolved: false, rootCause: 'ROOT-B', notes: 'FAIL-B' });
+    for (let i = 0; i < 8; i++) book.update(inc.id, { resolved: false, rootCause: `R${i}` });
+    const notes = book.get(inc.id)?.fix.notes.split('\n') ?? [];
+    expect(notes.filter((l) => l.startsWith('后续一次排错未能修复：'))).toHaveLength(5);
+    expect(notes).toContain('note-a');
+    expect(notes.at(-1)).toBe('后续一次排错未能修复：R7');
+    // 多行说明压成一行，同样去重
+    for (let i = 0; i < 3; i++) book.update(inc.id, { resolved: false, rootCause: 'L1\nL2' });
+    const multi = book.get(inc.id)?.fix.notes.split('\n') ?? [];
+    expect(multi.filter((l) => l === '后续一次排错未能修复：L1 L2')).toHaveLength(1);
+    expect(multi).not.toContain('L2');
+  });
 });
