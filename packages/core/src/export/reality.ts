@@ -109,6 +109,12 @@ export function vlessShareLink(n: RealityNode): string {
   return `vless://${n.uuid}@${hostForUrl(n.server)}:${n.port}?${q.toString()}#${encodeURIComponent(n.name)}`;
 }
 
+/**
+ * Mihomo 里 Reality 的 X25519MLKEM768 开关从 v1.19.9 开始有（更早的版本会静默忽略这个键）。
+ * 服务端是新的 xray（26.x）时，客户端必须支持这个混合握手，否则连不上。
+ */
+export const MIHOMO_MLKEM_MIN_VERSION = 'v1.19.9';
+
 /** Mihomo（Clash Meta）的 proxies 条目。原版 Clash 不支持 Reality。 */
 export function mihomoProxy(n: RealityNode): Record<string, unknown> {
   return {
@@ -122,8 +128,9 @@ export function mihomoProxy(n: RealityNode): Record<string, unknown> {
     udp: true,
     flow: 'xtls-rprx-vision',
     servername: n.sni,
-    // support-x25519mlkem768：服务端（3x-ui 3.12.0 自带 xray 26.x）只接受 X25519MLKEM768 混合握手，
-    // 不开这个选项的客户端会报 “REALITY authentication failed”（sing-box 新版默认就是开的）。
+    // support-x25519mlkem768：新的服务端（3x-ui 3.12.0 自带 xray 26.x）要求客户端用 X25519MLKEM768
+    // 混合密钥交换，不开这个选项的客户端会报 “REALITY authentication failed”（sing-box 1.12+ 默认就是开的）。
+    // 副作用：开了这个选项就只支持新的服务端，老版本 xray 的 Reality 会连不上（我们自建的都是新的）。
     'reality-opts': {
       'public-key': n.publicKey,
       'short-id': n.shortId,
