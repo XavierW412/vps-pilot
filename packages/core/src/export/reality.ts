@@ -122,7 +122,13 @@ export function mihomoProxy(n: RealityNode): Record<string, unknown> {
     udp: true,
     flow: 'xtls-rprx-vision',
     servername: n.sni,
-    'reality-opts': { 'public-key': n.publicKey, 'short-id': n.shortId },
+    // support-x25519mlkem768：服务端（3x-ui 3.12.0 自带 xray 26.x）只接受 X25519MLKEM768 混合握手，
+    // 不开这个选项的客户端会报 “REALITY authentication failed”（sing-box 新版默认就是开的）。
+    'reality-opts': {
+      'public-key': n.publicKey,
+      'short-id': n.shortId,
+      'support-x25519mlkem768': true,
+    },
     'client-fingerprint': n.fingerprint,
   };
 }

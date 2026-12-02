@@ -196,6 +196,10 @@ describe('mihomoConfigV2', () => {
     expect(cfgOf(single(true)).yaml).toContain('v1.19.22');
     expect(cfgOf(single(false)).yaml).not.toContain('v1.19.22');
   });
+
+  it('头部注明 Reality 需要 X25519MLKEM768 混合握手', () => {
+    expect(cfgOf(single(false)).yaml).toContain('X25519MLKEM768');
+  });
 });
 
 describe('singBoxOutboundsV2', () => {
