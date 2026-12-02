@@ -133,7 +133,9 @@ export function rescrub(
       return hide(l.placeholder);
     });
   }
-  out = out.replace(RESOLVE_HOST, (_m, prefix: string) => {
+  out = out.replace(RESOLVE_HOST, (m, prefix: string, name: string) => {
+    // 已被字面量替换（藏起来的占位符）的不重复计数
+    if (name.startsWith('\uE000')) return m;
     count++;
     return `${prefix}<host>`;
   });

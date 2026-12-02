@@ -88,5 +88,10 @@ describe('IncidentBook', () => {
     expect(notes.filter((l) => l.startsWith('后续一次排错未能修复：'))).toHaveLength(5);
     expect(notes).toContain('note-a');
     expect(notes.at(-1)).toBe('后续一次排错未能修复：R7');
+    // 多行说明压成一行，同样去重
+    for (let i = 0; i < 3; i++) book.update(inc.id, { resolved: false, rootCause: 'L1\nL2' });
+    const multi = book.get(inc.id)?.fix.notes.split('\n') ?? [];
+    expect(multi.filter((l) => l === '后续一次排错未能修复：L1 L2')).toHaveLength(1);
+    expect(multi).not.toContain('L2');
   });
 });

@@ -1192,11 +1192,13 @@ export class Orchestrator {
           );
           // 签名不同时本角色是另一条错题：同样标成剧本缺陷
           if (incidentId) {
+            const scrub = (s: string) => scrubForIncident(s, ctx.redactor);
             const updated = this.deps.incidents.update(incidentId, {
               resolved: false,
               category: 'playbook_bug',
-              ...(inheritedFrom.rootCause
-                ? { rootCause: scrubForIncident(inheritedFrom.rootCause, ctx.redactor) }
+              rootCause: scrub(inheritedFrom.rootCause ?? inheritedFrom.summary),
+              ...(inheritedFrom.notes || inheritedFrom.userAction
+                ? { notes: scrub((inheritedFrom.notes || inheritedFrom.userAction) as string) }
                 : {}),
             });
             if (updated) {

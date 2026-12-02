@@ -561,6 +561,10 @@ describe('两角色并行', () => {
       const list = r.h.incidents.list();
       expect(list).toHaveLength(2);
       expect(list.map((i) => i.category)).toEqual(['playbook_bug', 'playbook_bug']);
+      for (const i of list) {
+        expect(i.rootCause).toContain('BUG-REASON');
+        expect(i.fix.notes).toContain('fix the script');
+      }
     });
 
     it('E_NO_RESULT 这类通用错误码不沿用剧本缺陷判定，两个角色各自排错', async () => {

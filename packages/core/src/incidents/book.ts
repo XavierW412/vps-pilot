@@ -174,7 +174,11 @@ export class IncidentBook {
     const current = IncidentSchema.parse(parse(readFileSync(file, 'utf8')));
     // 已解决的记录不被后续排错“未能修复”的结论覆盖：只把失败说明追加进 notes（去重，最多保留 5 条）
     if (current.resolved && !res.resolved) {
-      const extra = [res.rootCause, res.notes].filter(Boolean).join('；');
+      // 压成一行，去重和条数上限才能按行比较
+      const extra = [res.rootCause, res.notes]
+        .filter(Boolean)
+        .join('；')
+        .replace(/\s*\n\s*/g, ' ');
       const line = extra ? `后续一次排错未能修复：${extra}` : '';
       const lines = current.fix.notes ? current.fix.notes.split('\n') : [];
       if (line && !lines.includes(line)) {
