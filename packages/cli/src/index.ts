@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 import * as p from '@clack/prompts';
-import { APP_NAME, APP_VERSION, HostKeyMismatchError } from '@vps-pilot/core';
+import { APP_NAME, APP_VERSION, cachedNoticeLine, HostKeyMismatchError } from '@vps-pilot/core';
 import { Command } from 'commander';
 import pc from 'picocolors';
 import { deployInteractive, printOutputs, registerDeployCommands } from './commands/deploy.js';
 import { registerExecCommand } from './commands/exec.js';
 import { addHostInteractive, registerHostCommands } from './commands/host.js';
-import { registerIncidentCommands, registerTelemetryCommands } from './commands/incidents.js';
+import {
+  registerIncidentCommands,
+  registerTelemetryCommands,
+  registerVersionCommand,
+} from './commands/incidents.js';
 import { newInteractive, registerPlanCommands } from './commands/plan.js';
 import { addProviderInteractive, registerProviderCommands } from './commands/provider.js';
 import { openTunnel, registerTunnelCommand } from './commands/tunnel.js';
@@ -42,6 +46,9 @@ async function mainMenu(): Promise<void> {
         `排错模型：${active ? `${active.id}（${active.model}）` : '未配置'}`,
     ),
   );
+  // 只读本地缓存的更新提示（不发网络请求）
+  const notice = cachedNoticeLine(env.dir);
+  if (notice) p.log.warn(notice);
   const action = await askSelect('要做什么？', [
     { value: 'new', label: '新建部署（向导）' },
     { value: 'deploy', label: '部署节点（快捷方式）' },
@@ -97,6 +104,7 @@ registerProviderCommands(program, getEnv);
 registerTunnelCommand(program, getEnv);
 registerIncidentCommands(program, getEnv);
 registerTelemetryCommands(program, getEnv);
+registerVersionCommand(program, getEnv);
 registerExecCommand(program, getEnv);
 
 program.parseAsync(process.argv).catch((err: unknown) => {

@@ -102,7 +102,7 @@ describe('telemetry', () => {
     expect(telemetryStatusText(store.get())).toContain('已关闭');
     const on = telemetryStatusText(store.set({ enabled: true }));
     expect(on).toContain('已开启');
-    expect(on).toContain('尚未上线');
+    expect(on).toContain('尚未配置');
     expect(telemetryStatusText(store.set({ enabled: false }))).toContain('已关闭');
   });
 });

@@ -30,6 +30,7 @@ import QRCode from 'qrcode';
 import type { Env } from '../env.js';
 import { askConfirm, askSelect, askText, validators } from '../prompts.js';
 import { CliUi } from '../ui.js';
+import { uploadInBackground } from '../upload.js';
 import { addHostInteractive } from './host.js';
 
 async function askInput(def: InputDef): Promise<string> {
@@ -576,6 +577,8 @@ export async function printRunResult(
   result: RunResult,
   rerunCommand: string,
 ): Promise<void> {
+  // 已开启上报时后台上传（不等待、不影响退出码）
+  void uploadInBackground(env);
   const recoveryLines = recoverySummaryLines(result.recoveries);
   if (recoveryLines.length) p.log.message(recoveryLines.join('\n'));
   if (!result.ok) {
