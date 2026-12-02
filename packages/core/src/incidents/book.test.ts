@@ -58,7 +58,7 @@ describe('IncidentBook', () => {
     expect(book.get(inc.id)?.category).toBe('playbook_bug');
   });
 
-  it('update：已解决的错题不被另一台机器上未解决的结论覆盖，失败说明追加到 notes', () => {
+  it('update：已解决的错题不被后续未解决的结论覆盖，失败说明追加到 notes', () => {
     const book = new IncidentBook(mkdtempSync(join(tmpdir(), 'vp-inc-')));
     const inc = book.record({ ...base, errorMessage: 'x', resolved: false });
     book.update(inc.id, {
@@ -80,6 +80,13 @@ describe('IncidentBook', () => {
     expect(after?.rootCause).toBe('ROOT-A');
     expect(after?.fix.commands).toEqual(['fix-a']);
     expect(after?.fix.notes).toContain('note-a');
-    expect(after?.fix.notes).toContain('另一台机器上未能修复：ROOT-B；FAIL-B');
+    expect(after?.fix.notes).toContain('后续一次排错未能修复：ROOT-B；FAIL-B');
+    // 同样的失败说明不重复追加；不同的最多保留 5 条
+    book.update(inc.id, { resolved: false, rootCause: 'ROOT-B', notes: 'FAIL-B' });
+    for (let i = 0; i < 8; i++) book.update(inc.id, { resolved: false, rootCause: `R${i}` });
+    const notes = book.get(inc.id)?.fix.notes.split('\n') ?? [];
+    expect(notes.filter((l) => l.startsWith('后续一次排错未能修复：'))).toHaveLength(5);
+    expect(notes).toContain('note-a');
+    expect(notes.at(-1)).toBe('后续一次排错未能修复：R7');
   });
 });

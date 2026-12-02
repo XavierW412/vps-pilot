@@ -91,8 +91,13 @@ absorbedIn: null # 吸收进剧本后填写，例如 common/init@1.1.0
   有新替换时 `extraRedactions` 记录处数，预览里会提示“导出前又发现并替换了 N 处疑似敏感信息”——
   这说明写入时的脱敏有漏网，应补规则。
 - 按字面去掉本机的主机信息（导出时从主机库、计划、部署状态收集，长的先替换，计入 `extraRedactions`）：
-  主机地址 / id / 厂商 → `<host>`，SSH 用户名 → `<user>`，计划名 → `<plan>`，CDN 域名和像域名的输入值
+  主机地址 / id → `<host>`，SSH 用户名 → `<user>`，计划名 → `<plan>`，CDN 域名和像域名的输入值
   → `<domain>`（`realityTarget` 是公开网站，保留）；另外 `unable to resolve host <名称>` 中的名称 → `<host>`。
+  - 只按整词匹配（不区分大小写，两侧不能紧挨字母、数字、`_`、`-`），避免 `archive.ubuntu.com`、`nodejs` 这类误伤。
+  - 不收集：厂商（`env.provider` 是公开字段）、云镜像默认用户名（ubuntu、admin、ec2-user 等）、
+    少于 4 个字符或是常见单词（main、node、relay 等）的主机 id / 计划名。
+  - `env.*` 是结构化字段，不做字面量替换，只查 IP / 邮箱 / Token。
+  - 含 `/` 的标准 base64 整段识别为 `<token>`（像路径的除外）。
 - 二次脱敏不会误伤 systemd 单元（`wg-quick@wg0.service`）、版本写法（`pnpm@9.12.3`）和构建目标
   （`x86_64-linux-gnu`）；`key=VALUE` 只替换值。
 - 不包含：日志全文、密钥库内容；主机名、地址、计划名只是“尽量去除”，**发送前请打开文件检查**。

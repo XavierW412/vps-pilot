@@ -361,6 +361,9 @@ export async function rollbackPending(ctx: RunContext): Promise<boolean> {
   }
 }
 
+/** 原因不明确的通用错误码：不在角色之间沿用剧本缺陷判定 */
+const GENERIC_ERROR_CODES = new Set(['E_UNKNOWN', 'E_NO_RESULT', 'E_TIMEOUT']);
+
 export class Orchestrator {
   constructor(private readonly deps: OrchestratorDeps) {}
 
@@ -1175,17 +1178,37 @@ export class Orchestrator {
       // 排队等锁期间用户中断了：不再启动 agent
       if (ctx.signal?.aborted) return null;
       const code = failure.error?.code ?? 'E_UNKNOWN';
-      const bugKey = `${ctx.runId}|${step.key}|${code}`;
-      const inheritedFrom = this.playbookBugs.get(bugKey);
+      // 通用错误码（未知 / 没有结果行 / 超时）可能是不同原因，不沿用
+      const bugKey = GENERIC_ERROR_CODES.has(code) ? undefined : `${ctx.runId}|${step.key}|${code}`;
+      const inheritedFrom = bugKey ? this.playbookBugs.get(bugKey) : undefined;
       const res = inheritedFrom ?? (await this.tryRecoverLocked(ctx, step, failure, incidentId));
       if (res) {
-        if (!inheritedFrom && res.category === 'playbook_bug' && !res.fixed) {
+        if (bugKey && !inheritedFrom && res.category === 'playbook_bug' && !res.fixed) {
           this.playbookBugs.set(bugKey, res);
         }
         if (inheritedFrom) {
           ctx.ui.warn(
             `${roleTag(ctx)}同一步骤同样的失败已被判定为剧本缺陷，沿用该判定，不再启动排错 agent`,
           );
+          // 签名不同时本角色是另一条错题：同样标成剧本缺陷
+          if (incidentId) {
+            const updated = this.deps.incidents.update(incidentId, {
+              resolved: false,
+              category: 'playbook_bug',
+              ...(inheritedFrom.rootCause
+                ? { rootCause: scrubForIncident(inheritedFrom.rootCause, ctx.redactor) }
+                : {}),
+            });
+            if (updated) {
+              ctx.recorder.event({
+                type: 'incident',
+                role: ctx.role,
+                id: updated.id,
+                resolved: updated.resolved,
+                category: updated.category,
+              });
+            }
+          }
         }
         const list = this.recoveryLog.get(ctx.runId) ?? [];
         list.push({

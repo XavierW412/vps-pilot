@@ -81,6 +81,9 @@ export interface IncidentResolution {
   notes?: string;
 }
 
+/** 已解决错题里最多保留几条“后续未能修复”的说明 */
+const MAX_FAILED_NOTES = 5;
+
 /**
  * 本地错题本 + 仓库内置知识库（knowledge/incidents）。
  * 同一步骤、同一特征的错题只保留一条，重复出现时累加 occurrences。
@@ -169,18 +172,26 @@ export class IncidentBook {
     const file = join(this.localDir, `${id}.yaml`);
     if (!existsSync(file)) return undefined;
     const current = IncidentSchema.parse(parse(readFileSync(file, 'utf8')));
-    // 已解决的记录不被另一台机器上“未能修复”的结论覆盖：只把失败说明追加进 notes
+    // 已解决的记录不被后续排错“未能修复”的结论覆盖：只把失败说明追加进 notes（去重，最多保留 5 条）
     if (current.resolved && !res.resolved) {
       const extra = [res.rootCause, res.notes].filter(Boolean).join('；');
+      const line = extra ? `后续一次排错未能修复：${extra}` : '';
+      const lines = current.fix.notes ? current.fix.notes.split('\n') : [];
+      if (line && !lines.includes(line)) {
+        lines.push(line);
+        const failed = lines.filter((l) => l.startsWith('后续一次排错未能修复：'));
+        if (failed.length > MAX_FAILED_NOTES) {
+          const drop = new Set(failed.slice(0, failed.length - MAX_FAILED_NOTES));
+          for (let i = lines.length - 1; i >= 0; i--) {
+            const l = lines[i];
+            if (l !== undefined && drop.has(l)) lines.splice(i, 1);
+          }
+        }
+      }
       const next: Incident = {
         ...current,
         updatedAt: new Date().toISOString(),
-        fix: {
-          ...current.fix,
-          notes: extra
-            ? [current.fix.notes, `另一台机器上未能修复：${extra}`].filter(Boolean).join('\n')
-            : current.fix.notes,
-        },
+        fix: { ...current.fix, notes: lines.join('\n') },
       };
       writeFileSync(file, stringify(next), { mode: 0o600 });
       return next;

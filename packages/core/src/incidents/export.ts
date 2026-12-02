@@ -92,6 +92,10 @@ const SYSTEMD_SUFFIX = new Set([
 ]);
 /** 不跨越 / 和 =（key=VALUE 只替换值） */
 const LONG_TOKEN = /[A-Za-z0-9+_-]{24,}/g;
+/** 标准 base64（可含 /，带 = 补齐），整段识别，避免 / 前面一段漏出 */
+const BASE64_WITH_SLASH = /(?<![A-Za-z0-9+/_.-])[A-Za-z0-9+/]{24,}={0,2}/g;
+/** 字面量两侧不能紧挨这些字符（左侧不含 .，这样 cdn.example.com 里的 example.com 也能匹配） */
+const WORD_CHAR = 'A-Za-z0-9_-';
 const PLACEHOLDER =
   /\{\{secret:[A-Za-z0-9_.-]+\}\}|<(?:ip|ip6|uuid|email|token|host|domain|plan|user)>/g;
 const RESOLVE_HOST = /(unable to resolve host )([^\s:,;]+)/gi;
@@ -114,16 +118,20 @@ export function rescrub(
     kept.push(m);
     return `\uE000${kept.length - 1}\uE000`;
   });
-  // 长的先替换，避免短值是长值的子串
+  const hide = (placeholder: string) => {
+    kept.push(placeholder);
+    return `\uE000${kept.length - 1}\uE000`;
+  };
+  // 长的先替换，避免短值是长值的子串；只按整词匹配（不区分大小写），替换结果立即藏起来，不会被后面的短值再匹配
   const sorted = [...literals]
     .filter((l) => l.value.length >= 3)
     .sort((a, b) => b.value.length - a.value.length);
   for (const l of sorted) {
-    const parts = out.split(l.value);
-    if (parts.length > 1) {
-      count += parts.length - 1;
-      out = parts.join(l.placeholder);
-    }
+    const re = new RegExp(`(?<![${WORD_CHAR}])${escapeRegExp(l.value)}(?![${WORD_CHAR}])`, 'gi');
+    out = out.replace(re, () => {
+      count++;
+      return hide(l.placeholder);
+    });
   }
   out = out.replace(RESOLVE_HOST, (_m, prefix: string) => {
     count++;
@@ -137,6 +145,14 @@ export function rescrub(
   const afterIp = scrubForIncident(out);
   count += (afterIp.match(/<(?:ip|ip6|uuid)>/g) ?? []).length;
   out = afterIp;
+  out = out.replace(BASE64_WITH_SLASH, (m) => {
+    // 只处理含 / 的整段；像路径的（以 / 开头、或有一段是 3 个以上小写字母）不动
+    if (!m.includes('/') || m.startsWith('/')) return m;
+    if (m.split('/').some((seg) => /^[a-z]{3,}$/.test(seg))) return m;
+    if (!/[A-Z]/.test(m) || !/[a-z]/.test(m) || !/\d/.test(m)) return m;
+    count++;
+    return hide('<token>');
+  });
   out = out.replace(LONG_TOKEN, (m) => {
     // 要求同时有字母和数字，避免误伤长路径 / 长单词
     if (!/[A-Za-z]/.test(m) || !/\d/.test(m)) return m;
@@ -145,6 +161,10 @@ export function rescrub(
   });
   out = out.replace(/\uE000(\d+)\uE000/g, (_m, i: string) => kept[Number(i)] ?? '');
   return { text: out, count };
+}
+
+function escapeRegExp(v: string): string {
+  return v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function rescrubIncident(
@@ -157,10 +177,14 @@ function rescrubIncident(
     count += r.count;
     return r.text;
   };
+  // env 是结构化字段（发行版、版本、架构、厂商），不做字面量替换，只查 IP / 邮箱 / Token 这类
   const env: Incident['env'] = {};
   for (const k of ['osId', 'osVersion', 'arch', 'virt', 'provider'] as const) {
     const v = i.env[k];
-    if (v !== undefined) env[k] = s(v);
+    if (v === undefined) continue;
+    const r = rescrub(v);
+    count += r.count;
+    env[k] = r.text;
   }
   const incident: Incident = {
     ...i,
@@ -252,10 +276,49 @@ export function writeBundleFile(path: string, bundle: IncidentBundle): void {
 const HOSTNAME_LIKE = /^(?=.{4,253}$)(?!-)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 /** 公开网站，可以保留 */
 const KEEP_INPUT_KEYS = new Set(['realityTarget']);
+/** 云镜像默认用户名：太常见，按字面替换会误伤路径、域名（archive.ubuntu.com） */
+const COMMON_USERNAMES = new Set([
+  'root',
+  'ubuntu',
+  'debian',
+  'admin',
+  'ec2-user',
+  'opc',
+  'centos',
+  'rocky',
+  'almalinux',
+  'fedora',
+  'alpine',
+  'arch',
+  'azureuser',
+  'cloud-user',
+  'user',
+  'linuxadmin',
+  'bitnami',
+]);
+/** 主机 id、计划名太短或是常见单词时容易撞上日志里的普通文字，不收集 */
+const MIN_NAME_LENGTH = 4;
+const COMMON_NAMES = new Set([
+  'main',
+  'node',
+  'test',
+  'demo',
+  'prod',
+  'home',
+  'host',
+  'proxy',
+  'relay',
+  'landing',
+  'server',
+  'default',
+  'single',
+  'local',
+]);
 
 /**
  * 从本机的主机、计划、部署状态收集需要按字面去掉的内容：
- * 主机地址 / id / 用户名 / 厂商 → <host> / <user>；计划名 → <plan>；CDN 域名和像域名的输入 → <domain>。
+ * 主机地址 / id → <host>，用户名 → <user>，计划名 → <plan>，CDN 域名和像域名的输入 → <domain>。
+ * 厂商不收集（错题里的 env.provider 是公开字段）；云镜像默认用户名、过短的 id / 计划名不收集。
  */
 export function collectHostLiterals(src: {
   hosts: Array<{ id: string; address: string; username: string; provider?: string }>;
@@ -267,15 +330,15 @@ export function collectHostLiterals(src: {
   states?: Array<{ planName: string; inputs: Record<string, string> }>;
 }): ExtraLiteral[] {
   const out = new Map<string, string>();
-  const add = (value: string | undefined, placeholder: string) => {
-    if (!value || value.length < 3 || value === 'root') return;
+  const add = (value: string | undefined, placeholder: string, isName = false) => {
+    if (!value || value.length < (isName ? MIN_NAME_LENGTH : 3)) return;
+    if (isName && COMMON_NAMES.has(value.toLowerCase())) return;
     if (!out.has(value)) out.set(value, placeholder);
   };
   for (const h of src.hosts) {
     add(h.address, '<host>');
-    add(h.id, '<host>');
-    add(h.username, '<user>');
-    add(h.provider, '<host>');
+    add(h.id, '<host>', true);
+    if (!COMMON_USERNAMES.has(h.username.toLowerCase())) add(h.username, '<user>');
   }
   const inputs = (m: Record<string, string> | undefined) => {
     for (const [k, v] of Object.entries(m ?? {})) {
@@ -285,7 +348,7 @@ export function collectHostLiterals(src: {
     }
   };
   for (const p of src.plans) {
-    add(p.name, '<plan>');
+    add(p.name, '<plan>', true);
     if (p.cdn) {
       add(p.cdn.domain, '<domain>');
       if (p.cdn.subdomain) add(`${p.cdn.subdomain}.${p.cdn.domain}`, '<domain>');
@@ -293,7 +356,7 @@ export function collectHostLiterals(src: {
     inputs(p.inputs);
   }
   for (const st of src.states ?? []) {
-    add(st.planName, '<plan>');
+    add(st.planName, '<plan>', true);
     inputs(st.inputs);
   }
   return [...out].map(([value, placeholder]) => ({ value, placeholder }));

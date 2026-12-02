@@ -260,6 +260,66 @@ describe('rescrub 误伤与精确替换', () => {
     expect(r.count).toBe(8);
   });
 
+  it('字面量按整词匹配：常见用户名、短 id / 计划名、厂商不收集，普通单词和域名不被误伤', () => {
+    const lits = collectHostLiterals({
+      hosts: [
+        { id: 'vps', address: '203.0.113.9', username: 'ubuntu', provider: 'vultr' },
+        { id: 'node', address: '203.0.113.10', username: 'admin', provider: 'vultr' },
+      ],
+      plans: [{ name: 'main' }],
+    });
+    expect(lits.map((l) => l.value).sort()).toEqual(['203.0.113.10', '203.0.113.9']);
+    const text =
+      'apt http://archive.ubuntu.com/ubuntu grep domain nodejs /etc/x-ui/main.conf ' +
+      'administrator /home/ubuntu/.ssh vultr';
+    expect(rescrub(text, lits)).toEqual({ text, count: 0 });
+  });
+
+  it('字面量按整词、不区分大小写匹配；左侧可以是点', () => {
+    const lits = [
+      { value: 'tokyo-box', placeholder: '<host>' },
+      { value: 'example.com', placeholder: '<domain>' },
+    ];
+    expect(
+      rescrub('TOKYO-BOX tokyo-boxes my-tokyo-box a.example.com example.community', lits),
+    ).toEqual({
+      text: '<host> tokyo-boxes my-tokyo-box a.<domain> example.community',
+      count: 2,
+    });
+  });
+
+  it('替换出的占位符不会被更短的字面量再次匹配', () => {
+    const lits = [
+      { value: 'host', placeholder: '<host>' },
+      { value: 'myhost.example.org', placeholder: '<domain>' },
+    ];
+    expect(rescrub('myhost.example.org host', lits).text).toBe('<domain> <host>');
+  });
+
+  it('含 / 的 base64 整段替换；路径不动', () => {
+    expect(rescrub('k=Zm9vYmFyYmF6cXV4/cXV1eHh5eXp6MTIzNDU2Nzg5MA== end').text).toBe(
+      'k=<token> end',
+    );
+    const path = '/usr/lib/Python3Module/SomethingLong2024/x usr/lib/Python3Module/AbcDef2024';
+    expect(rescrub(path).text).toBe(path);
+  });
+
+  it('bundle：env 字段不做字面量替换', () => {
+    const { dir, book } = setup();
+    writeRaw(dir, { env: { osId: 'ubuntu', osVersion: '24.04', provider: 'vultr-tokyo' } });
+    const literals = collectHostLiterals({
+      hosts: [{ id: 'vultr-tokyo', address: '203.0.113.9', username: 'ubuntu', provider: 'vultr' }],
+      plans: [],
+    });
+    const bundle = buildIncidentBundle(book, { dir, playbooks: {}, extraLiterals: literals });
+    expect(bundle.incidents[0]?.env).toEqual({
+      osId: 'ubuntu',
+      osVersion: '24.04',
+      provider: 'vultr-tokyo',
+    });
+    expect(bundle.extraRedactions).toBe(0);
+  });
+
   it('bundle：symptom 里的主机地址 / 域名 / 主机名被替换并计入 extraRedactions', () => {
     const { dir, book } = setup();
     writeRaw(dir, {

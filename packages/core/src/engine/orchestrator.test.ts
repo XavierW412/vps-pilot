@@ -456,7 +456,11 @@ describe('两角色并行', () => {
   describe('多角色排错：中断 / 异常 / 沿用判定', () => {
     type H = Awaited<ReturnType<typeof harness>>;
     type Run = (opts: Parameters<AgentRuntime['run']>[0], n: number, h: H) => Promise<void>;
-    async function scenario(run: Run, signal?: AbortSignal) {
+    async function scenario(
+      run: Run,
+      signal?: AbortSignal,
+      fails: [Behavior, Behavior] = [FAIL, FAIL],
+    ) {
       let calls = 0;
       let hh: H | undefined;
       const runtime: AgentRuntime = {
@@ -473,8 +477,8 @@ describe('两角色并行', () => {
       h.net.rules['h-landing/duo/expose'] = {
         out: ['::fact::public_ipv4=1.2.3.4', '::result::ok'],
       };
-      h.net.rules['h-relay/tmod/probe/probe'] = FAIL;
-      h.net.rules['h-landing/tmod/probe/probe'] = FAIL;
+      h.net.rules['h-relay/tmod/probe/probe'] = fails[0];
+      h.net.rules['h-landing/tmod/probe/probe'] = fails[1];
       const res = await h.orch.run(duoPlan(), { signal });
       return { h, res, calls: () => calls };
     }
@@ -539,6 +543,44 @@ describe('两角色并行', () => {
       expect(r.calls()).toBe(1);
       expect(r.res.recoveries?.map((x) => x.verdict)).toEqual(['playbook_bug', 'playbook_bug']);
       expect(r.res.recoveries?.map((x) => x.inherited)).toEqual([undefined, true]);
+    });
+
+    it('沿用判定时报错信息不同（两条错题）：两条都标成剧本缺陷', async () => {
+      const giveUp: Run = async (opts) => {
+        await tool(opts, 'give_up')?.execute({
+          category: 'playbook_bug',
+          reason: 'BUG-REASON',
+          user_action: 'fix the script',
+        });
+      };
+      const r = await scenario(giveUp, undefined, [
+        { code: 1, out: ['::error::E_BOOM::boom on relay side'] },
+        { code: 1, out: ['::error::E_BOOM::totally different landing message'] },
+      ]);
+      expect(r.calls()).toBe(1);
+      const list = r.h.incidents.list();
+      expect(list).toHaveLength(2);
+      expect(list.map((i) => i.category)).toEqual(['playbook_bug', 'playbook_bug']);
+    });
+
+    it('E_NO_RESULT 这类通用错误码不沿用剧本缺陷判定，两个角色各自排错', async () => {
+      const r = await scenario(
+        async (opts) => {
+          await tool(opts, 'give_up')?.execute({
+            category: 'playbook_bug',
+            reason: 'BUG-REASON',
+            user_action: 'fix the script',
+          });
+        },
+        undefined,
+        [
+          { code: 1, out: ['plain failure a'] },
+          { code: 1, out: ['plain failure b'] },
+        ],
+      );
+      expect(r.calls()).toBe(2);
+      expect(r.res.recoveries?.map((x) => x.errorCode)).toEqual(['E_NO_RESULT', 'E_NO_RESULT']);
+      expect(r.res.recoveries?.some((x) => x.inherited)).toBe(false);
     });
   });
 
