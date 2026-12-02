@@ -125,12 +125,12 @@ describe('single + cdn（假 SSH + 假 Cloudflare）', () => {
     expect(links).toContain('type=xhttp');
     expect(links).toContain('mode=packet-up');
     expect(links).toContain('@static-1a2b.example.com:2053?');
-    expect(links).toContain('#vps-pilot-reality-cdn');
+    expect(links).toContain(`#${encodeURIComponent('vps-pilot-reality · CDN 备用')}`);
     const mihomo = parse(readFileSync(join(res.outputsDir, 'mihomo.yaml'), 'utf8')) as {
       proxies: Array<Record<string, unknown>>;
       'proxy-groups': Array<{ name: string; proxies: string[] }>;
     };
-    const cdnProxy = mihomo.proxies.find((p) => p.name === 'vps-pilot-reality-cdn');
+    const cdnProxy = mihomo.proxies.find((p) => p.name === 'vps-pilot-reality · CDN 备用');
     expect(cdnProxy).toMatchObject({
       type: 'vless',
       server: 'static-1a2b.example.com',
@@ -141,10 +141,10 @@ describe('single + cdn（假 SSH + 假 Cloudflare）', () => {
       alpn: ['h2', 'http/1.1'],
     });
     expect(cdnProxy?.['xhttp-opts']).toMatchObject({ mode: 'packet-up' });
-    // 备用 / 慢速：在手动选择组里，不参与自动测速组
+    // 备用 / 慢速：在出口组的最后，没有任何自动测速组
     const group = (n: string) => mihomo['proxy-groups'].find((g) => g.name === n)?.proxies;
-    expect(group('PROXY')).toContain('vps-pilot-reality-cdn');
-    expect(group('AUTO')).not.toContain('vps-pilot-reality-cdn');
+    expect(group('vps-pilot-reality')?.at(-1)).toBe('vps-pilot-reality · CDN 备用');
+    expect(group('AUTO')).toBeUndefined();
     expect(readFileSync(join(res.outputsDir, 'mihomo.yaml'), 'utf8')).toContain('v1.19.22');
     // sing-box 不支持 XHTTP：不导出
     expect(readFileSync(join(res.outputsDir, 'sing-box-outbounds.json'), 'utf8')).not.toContain(

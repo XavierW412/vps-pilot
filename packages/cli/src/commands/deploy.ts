@@ -4,6 +4,7 @@ import * as p from '@clack/prompts';
 import {
   allocatePorts,
   defaultSshPort,
+  ENTRIES_FILE,
   type InputDef,
   LEGACY_SECURITY,
   type LoadedScheme,
@@ -15,7 +16,9 @@ import {
   type RecoveryEntry,
   type RecoveryVerdict,
   type RunResult,
+  readEntriesFile,
   recommendedSecurity,
+  refFor,
   type SchemeDef,
   type Security,
   SecuritySchema,
@@ -72,33 +75,137 @@ async function collectInputs(
   return out;
 }
 
-export async function printOutputs(outputsDir: string, title = '客户端配置'): Promise<void> {
+export interface PrintOutputsOptions {
+  /** 终端二维码；默认 true */
+  qr?: boolean;
+  /** 只输出 entries.json 的内容（JSON） */
+  json?: boolean;
+}
+
+const KIND_LABEL: Record<string, string> = {
+  reality: 'VLESS + Reality（TCP）',
+  hysteria2: 'Hysteria2（UDP）',
+  cdn: 'VLESS + XHTTP + TLS（经 Cloudflare）',
+};
+
+/** 输出目录里是否有可显示的客户端配置（新版 entries.json 或旧版 share-link.txt）。 */
+export function hasOutputs(outputsDir: string): boolean {
+  return (
+    existsSync(join(outputsDir, ENTRIES_FILE)) || existsSync(join(outputsDir, 'share-link.txt'))
+  );
+}
+
+async function qrBlock(link: string): Promise<string> {
+  return `${await QRCode.toString(link, { type: 'terminal', small: true })}\n`;
+}
+
+/**
+ * 显示客户端配置。新版（有 entries.json）按出口分组列出每个入口；
+ * 旧版输出目录（只有 share-link(s).txt）回退到逐条列出链接。
+ */
+export async function printOutputs(
+  outputsDir: string,
+  title = '客户端配置',
+  opts: PrintOutputsOptions = {},
+): Promise<void> {
+  const qr = opts.qr ?? true;
+  const entries = readEntriesFile(outputsDir);
+  if (opts.json) {
+    if (!entries) {
+      p.log.warn('这个输出目录是旧版格式，没有 entries.json；请重新运行部署计划的导出步骤');
+      process.exitCode = 1;
+      return;
+    }
+    process.stdout.write(`${JSON.stringify(entries, null, 2)}\n`);
+    return;
+  }
   const linkFile = join(outputsDir, 'share-link.txt');
-  if (!existsSync(linkFile)) {
+  if (!entries && !existsSync(linkFile)) {
     p.log.warn('还没有导出的客户端配置');
     return;
   }
-  // 多个节点（例如中转 + 中转机自己的节点）：share-links.txt 每行一个，逐条列出并各给二维码
   const multiFile = join(outputsDir, 'share-links.txt');
-  const links = (
-    existsSync(multiFile) ? readFileSync(multiFile, 'utf8') : readFileSync(linkFile, 'utf8')
-  )
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-  p.note(
-    [
-      `${pc.bold('分享链接')}（v2rayN / v2rayNG / Shadowrocket / NekoBox 等可直接导入）：`,
-      ...links.map((l, i) => (links.length > 1 ? `${i + 1}. ${l}` : l)),
-      '',
-      `${pc.bold('Mihomo / Clash Meta 配置')}：${join(outputsDir, 'mihomo.yaml')}`,
-      `${pc.bold('sing-box 出站片段')}：${join(outputsDir, existsSync(multiFile) ? 'sing-box-outbounds.json' : 'sing-box-outbound.json')}`,
-    ].join('\n'),
-    title,
-  );
-  for (const l of links) {
-    process.stdout.write(`${await QRCode.toString(l, { type: 'terminal', small: true })}\n`);
+  const hasMulti = existsSync(multiFile);
+  const fileLines = [
+    `${pc.bold('Mihomo / Clash Meta 配置')}：${join(outputsDir, 'mihomo.yaml')}`,
+    `${pc.bold('sing-box 出站片段')}：${join(outputsDir, hasMulti || entries ? 'sing-box-outbounds.json' : 'sing-box-outbound.json')}`,
+  ];
+  if (!entries) {
+    // 旧版：share-links.txt 每行一个，逐条列出并各给二维码
+    const links = readFileSync(hasMulti ? multiFile : linkFile, 'utf8')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    p.note(
+      [
+        `${pc.bold('分享链接')}（v2rayN / v2rayNG / Shadowrocket / NekoBox 等可直接导入）：`,
+        ...links.map((l, i) => (links.length > 1 ? `${i + 1}. ${l}` : l)),
+        '',
+        ...fileLines,
+      ].join('\n'),
+      title,
+    );
+    if (qr) for (const l of links) process.stdout.write(await qrBlock(l));
+    return;
   }
+  const lines: string[] = [
+    `${pc.bold('分享链接')}（v2rayN / v2rayNG / Shadowrocket / NekoBox 等可直接导入；客户端里手动选择出口和入口）：`,
+  ];
+  for (const exit of entries.exits) {
+    lines.push('', `${pc.bold(`出口：${exit.name}`)}`);
+    for (const x of exit.entries) {
+      const tag = x.backup ? pc.yellow('（备用 / 慢速）') : '';
+      lines.push(
+        `  ${pc.cyan(x.name)}  ${pc.dim(KIND_LABEL[x.kind] ?? x.kind)}${tag}`,
+        `  ${x.shareLink}`,
+      );
+    }
+  }
+  lines.push('', ...fileLines);
+  p.note(lines.join('\n'), title);
+  if (qr) {
+    for (const exit of entries.exits) {
+      for (const x of exit.entries) {
+        process.stdout.write(`${x.name}\n${await qrBlock(x.shareLink)}`);
+      }
+    }
+  }
+}
+
+/** show 的查找结果：输出目录，以及找不到时的提示。 */
+export type ShowTarget = { dir: string; via: 'plan' | 'host' } | { dir?: undefined; hint: string };
+
+/**
+ * `show <名称>` 的查找顺序：
+ * 1. 先按计划名（读该计划的部署输出目录；单主机计划与主机 + 方案目录相同）；
+ * 2. 找不到计划再按主机名（旧行为，方案由 --scheme 指定）；
+ * 3. 中转 + 落地的主机按主机名查不到单机输出时，提示改用计划名。
+ */
+export function resolveShowTarget(
+  env: Pick<Env, 'plans' | 'hosts' | 'deployments'>,
+  name: string,
+  schemeId: string,
+): ShowTarget {
+  const plan = env.plans.load(name);
+  if (plan) {
+    return { dir: env.deployments.outputsDir(refFor(plan, loadScheme(plan.scheme))), via: 'plan' };
+  }
+  if (!env.hosts.get(name)) {
+    return { hint: `找不到名为 ${name} 的计划或主机（用 vps-pilot plan list / host list 查看）` };
+  }
+  const dir = env.deployments.outputsDir(name, schemeId);
+  if (!hasOutputs(dir)) {
+    const plans = env.deployments
+      .listPlanStates('relay-landing')
+      .filter((st) => Object.values(st.hosts).includes(name))
+      .map((st) => st.planName);
+    if (plans.length) {
+      return {
+        hint: `这台主机没有单机部署的配置；它属于中转 + 落地计划，请用：${plans.map((n) => pc.cyan(`vps-pilot show ${n}`)).join(' / ')}`,
+      };
+    }
+  }
+  return { dir, via: 'host' };
 }
 
 export interface DeployCliOptions {
@@ -600,25 +707,19 @@ export function registerDeployCommands(program: Command, getEnv: () => Promise<E
     });
 
   program
-    .command('show <host>')
-    .description('显示已部署节点的客户端配置')
-    .option('-s, --scheme <id>', '方案 ID', 'single-3xui')
-    .action(async (host: string, o: { scheme: string }) => {
+    .command('show <name>')
+    .description('显示已部署节点的客户端配置（先按计划名查找，再按主机名）')
+    .option('-s, --scheme <id>', '按主机名查找时的方案 ID', 'single-3xui')
+    .option('--no-qr', '不显示二维码，只打印链接')
+    .option('--json', '输出 entries.json 的内容（JSON）')
+    .action(async (name: string, o: { scheme: string; qr: boolean; json?: boolean }) => {
       const env = await getEnv();
-      env.hosts.require(host);
-      const dir = env.deployments.outputsDir(host, o.scheme);
-      if (!existsSync(join(dir, 'share-link.txt'))) {
-        const plans = env.deployments
-          .listPlanStates('relay-landing')
-          .filter((st) => Object.values(st.hosts).includes(host))
-          .map((st) => st.planName);
-        if (plans.length) {
-          p.log.warn(
-            `这台主机没有单机部署的配置；它属于中转 + 落地计划，请用：${plans.map((n) => pc.cyan(`vps-pilot plan show ${n}`)).join(' / ')}`,
-          );
-          return;
-        }
+      const target = resolveShowTarget(env, name, o.scheme);
+      if ('hint' in target) {
+        p.log.warn(target.hint);
+        process.exitCode = 1;
+        return;
       }
-      await printOutputs(dir);
+      await printOutputs(target.dir, '客户端配置', { qr: o.qr, json: o.json });
     });
 }

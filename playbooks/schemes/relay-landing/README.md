@@ -33,7 +33,7 @@
 
 - **密钥**：面板与 Reality 密钥 `on: [relay, landing]`，每台机器各一份（名字相同、值不同，各存各的主机键，只注入该机的脚本）。中转机上永远没有落地机的密钥；本地的 finish 阶段通过 `secretsOfRole` 读取落地机的公钥等生成客户端配置。
 - **Hysteria2 入口**：落地机（以及 relayOwnNode 时的中转机）用 single-3xui 的 `add-hysteria2` 步骤创建 UDP 入站，端口号与 Reality 相同；客户端连中转机的 `relayPort`（UDP），由中转机的 nftables 转发到落地机 `landingPort`。证书自签、客户端指纹钉扎、masquerade 反代伪装目标、不开混淆，详见 [single-3xui README](../single-3xui/README.md)。密钥 `hy2Password` 同样 `on: [relay, landing]`，每台机器一份，中转机脚本里没有落地机的密码。**中转机和落地机的云安全组都要放行对应端口的 UDP**（落地机端口只对中转机开放）。
-- **导出**：`share-link.txt` 是经中转的 Reality 节点；`share-links.txt`（每行一个）、`sing-box-outbounds.json`、`mihomo.yaml` 依次包含 Reality 节点、再是 Hysteria2 节点（名称带 `-hy2`，地址端口与对应 Reality 节点相同）；开启 relayOwnNode 时再多出中转机自己的节点（名称带 `-own`）。
+- **导出**（0.5.0 起按“出口 → 入口”）：出口“落地”（组名 `<节点名称>`）的入口 = 经中转的 Reality + 经中转的 Hysteria2 [+ 落地直连 CDN]，名称 `<节点名称> · Reality` 等；开启 relayOwnNode 时再多一个出口“中转”（组名 `<节点名称>-中转`），入口是中转机自己的 Reality + Hysteria2。`share-link.txt` 是第一个出口的 Reality；`share-links.txt`、`entries.json`、`sing-box-outbounds.json`、`mihomo.yaml` 按出口顺序 × 入口顺序给出全部入口，文件说明见 [single-3xui README](../single-3xui/README.md)。
 - **firewall 选项**：本方案 0.2.0 不执行 `common/firewall`（该模块只放行 TCP，且中转机还要处理 FORWARD）；`security.firewall` 对本方案暂无效果。
 
 5. 完成后显示分享链接 / 二维码 / Mihomo 配置，地址是**中转机**。

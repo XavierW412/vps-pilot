@@ -1,31 +1,23 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { connect as netConnect } from 'node:net';
 import { join } from 'node:path';
 import { checkServerIdentity, connect as tlsConnect } from 'node:tls';
 import { failed, outcome, type RunContext, secretsOfRole } from '../engine/context.js';
 import { registerLocalAction, registerSchemeHooks } from '../engine/runner.js';
+import { buildXuiCdnInbound, type CdnNode, MIHOMO_XHTTP_MIN_VERSION } from '../export/cdn.js';
 import {
-  buildXuiCdnInbound,
-  type CdnNode,
-  cdnNodeName,
-  MIHOMO_XHTTP_MIN_VERSION,
-  mihomoCdnProxy,
-  vlessXhttpShareLink,
-} from '../export/cdn.js';
-import {
-  buildXuiHysteria2Inbound,
-  type Hysteria2Node,
-  hysteria2ShareLink,
-  mihomoHysteria2Proxy,
-  singBoxHysteria2Outbound,
-} from '../export/hysteria2.js';
-import {
-  buildXuiRealityInbound,
-  mihomoConfig,
-  type RealityNode,
-  singBoxOutbound,
-  vlessShareLink,
-} from '../export/reality.js';
+  buildClientExits,
+  clientRulesFromLock,
+  ENTRIES_FILE,
+  type ExitSpec,
+  entriesFileOf,
+  entryName,
+  mihomoConfigV2,
+  relayExitName,
+  singBoxOutboundsV2,
+} from '../export/client.js';
+import { buildXuiHysteria2Inbound, type Hysteria2Node } from '../export/hysteria2.js';
+import { buildXuiRealityInbound, type RealityNode, singBoxOutbound } from '../export/reality.js';
 import { isTruthy } from '../playbook/template.js';
 import type { Vault } from '../secrets/vault.js';
 import { deploySecretKey } from '../store/deployments.js';
@@ -261,7 +253,7 @@ export function exportNodes(ctx: RunContext, withParams: Record<string, string>)
 }
 
 /**
- * 一个出口的 Hysteria2 节点：端口与对应的 Reality 节点相同（UDP），名字加 -hy2 后缀。
+ * 一个出口的 Hysteria2 节点：端口与对应的 Reality 节点相同（UDP），导出时由 buildClientExits 统一命名。
  * 密码取自出口角色的密钥，证书指纹 / PEM / SNI 取自出口角色的事实（add-hysteria2 输出）；缺任何一项返回 undefined。
  */
 export function hysteria2NodeFor(ctx: RunContext, reality: RealityNode, exitRole: string) {
@@ -281,27 +273,6 @@ export function hysteria2NodeFor(ctx: RunContext, reality: RealityNode, exitRole
     certPem: Buffer.from(certB64, 'base64').toString('utf8'),
   };
   return node;
-}
-
-/** 与 exportNodes 对应的 Hysteria2 节点（方案声明了 hysteria2 才导出）；缺事实的出口记入 missing。 */
-export function exportHysteria2Nodes(
-  ctx: RunContext,
-  withParams: Record<string, string>,
-): { nodes: Hysteria2Node[]; missing: string[] } {
-  const out: { nodes: Hysteria2Node[]; missing: string[] } = { nodes: [], missing: [] };
-  if (!hasHysteria2(ctx)) return out;
-  const reals = exportNodes(ctx, withParams);
-  const roles = [
-    withParams.exitRole ?? ctx.role,
-    ...(reals.length > 1 ? [withParams.ownRole as string] : []),
-  ];
-  reals.forEach((r, i) => {
-    const role = roles[i] as string;
-    const n = hysteria2NodeFor(ctx, r, role);
-    if (n) out.nodes.push(n);
-    else out.missing.push(role);
-  });
-  return out;
 }
 
 /**
@@ -328,53 +299,54 @@ registerLocalAction('export-reality', async (ctx, _step, withParams) => {
   if (nodes.some((n) => !n.sni || !Number.isInteger(n.port) || n.port <= 0)) {
     return failed('E_EXPORT', '缺少节点参数');
   }
-  const hy2 = exportHysteria2Nodes(ctx, withParams);
+  const base = primary.name;
   const cdnWanted = isTruthy(withParams.cdnEnabled ?? 'false');
-  const cdnNode = cdnNodeFor(ctx, withParams, primary.name);
+  const cdnNode = cdnNodeFor(ctx, withParams, base);
+  // 出口：第一个是主出口（单机 main / 中转方案的落地 landing），其后是中转自有节点（relay）
+  const roles = [
+    withParams.exitRole ?? ctx.role,
+    ...(nodes.length > 1 ? [withParams.ownRole as string] : []),
+  ];
+  const missingHy2: string[] = [];
+  const specs: ExitSpec[] = nodes.map((reality, i) => {
+    const role = roles[i] as string;
+    const hy2 = hasHysteria2(ctx) ? hysteria2NodeFor(ctx, reality, role) : undefined;
+    if (hasHysteria2(ctx) && !hy2) missingHy2.push(role);
+    return {
+      id: role,
+      name: i === 0 ? base : relayExitName(base),
+      reality,
+      hysteria2: hy2,
+      cdn: i === 0 ? cdnNode : undefined,
+    };
+  });
+  const exits = buildClientExits(specs);
+  const entries = exits.flatMap((e) => e.entries);
+  const rules = clientRulesFromLock(ctx.scheme.lock);
   mkdirSync(ctx.outputsDir, { recursive: true });
-  // 有 Hysteria2 节点时一定走多节点文件格式
-  const multi = nodes.length > 1 || hy2.nodes.length > 0 || cdnNode !== undefined;
+  const json = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`;
   const files: Record<string, string> = {
-    // share-link.txt 始终是主节点（CLI 用它显示链接和二维码）
-    'share-link.txt': `${vlessShareLink(primary)}\n`,
-    'mihomo.yaml': mihomoConfig(nodes, hy2.nodes.map(mihomoHysteria2Proxy), {
-      backupProxies: cdnNode ? [mihomoCdnProxy(cdnNode)] : [],
-      notes: cdnNode
-        ? [
-            `CDN 备用节点（${cdnNodeName(cdnNode)}）使用 XHTTP，需要 Mihomo ${MIHOMO_XHTTP_MIN_VERSION} 或更新；它不参与自动测速组`,
-          ]
-        : [],
-    }),
-    'sing-box-outbound.json': `${JSON.stringify(singBoxOutbound(primary), null, 2)}\n`,
+    // share-link.txt：主出口的 Reality（兼容旧版）
+    'share-link.txt': `${(entries[0] as (typeof entries)[number]).shareLink}\n`,
+    // share-links.txt：每行一个入口，顺序 = 出口顺序 × 入口顺序
+    'share-links.txt': `${entries.map((x) => x.shareLink).join('\n')}\n`,
+    [ENTRIES_FILE]: json(entriesFileOf(exits)),
+    'mihomo.yaml': mihomoConfigV2(exits, { rules }),
+    // sing-box 不支持 XHTTP：CDN 入口不在其中
+    'sing-box-outbounds.json': json(singBoxOutboundsV2(exits)),
+    'sing-box-outbound.json': json(singBoxOutbound({ ...primary, name: entries[0]?.name ?? base })),
   };
-  if (multi) {
-    const links = [
-      ...nodes.map(vlessShareLink),
-      ...hy2.nodes.map(hysteria2ShareLink),
-      // CDN 入口：分享链接 + Mihomo；sing-box 不支持 XHTTP，不导出（见 export/cdn.ts）
-      ...(cdnNode ? [vlessXhttpShareLink(cdnNode)] : []),
-    ];
-    const outbounds = [...nodes.map(singBoxOutbound), ...hy2.nodes.map(singBoxHysteria2Outbound)];
-    files['share-links.txt'] = `${links.join('\n')}\n`;
-    files['sing-box-outbounds.json'] = `${JSON.stringify(outbounds, null, 2)}\n`;
-  }
   for (const [name, content] of Object.entries(files)) {
     writeFileSync(join(ctx.outputsDir, name), content, { mode: 0o600 });
   }
-  // 上次是多节点、这次只有一个：清掉过期的多节点文件
-  if (!multi) {
-    for (const name of ['share-links.txt', 'sing-box-outbounds.json']) {
-      rmSync(join(ctx.outputsDir, name), { force: true });
-    }
-  }
-  const warnings = hy2.missing.map(
+  const warnings = missingHy2.map(
     (role) => `没有找到角色 ${role} 的 Hysteria2 证书事实或密码，未导出该出口的 Hysteria2 节点`,
   );
   if (cdnWanted && !cdnNode)
     warnings.push('没有找到 CDN 入口的域名事实或密钥，未导出 CDN 备用节点');
   if (cdnNode) {
     warnings.push(
-      `${cdnNodeName(cdnNode)}：备用 / 慢速入口，导出到分享链接和 Mihomo（需要 ${MIHOMO_XHTTP_MIN_VERSION} 或更新）；sing-box 不支持 XHTTP，不导出`,
+      `${entryName(base, 'cdn')}：备用 / 慢速入口，导出到分享链接和 Mihomo（需要 ${MIHOMO_XHTTP_MIN_VERSION} 或更新）；sing-box 不支持 XHTTP，不导出`,
     );
   }
   return outcome('ok', { facts: { exported_at: new Date().toISOString() }, warnings });

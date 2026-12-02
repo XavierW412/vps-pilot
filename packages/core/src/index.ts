@@ -15,6 +15,7 @@ export {
   resolveInputs,
 } from './engine/orchestrator.js';
 export { SilentUi, type Ui } from './engine/ui.js';
+export * from './export/client.js';
 export * from './export/reality.js';
 export { type Incident, IncidentBook } from './incidents/book.js';
 export {

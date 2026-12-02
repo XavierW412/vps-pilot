@@ -191,7 +191,7 @@ IP 被墙时的最后一条退路：客户端 → Cloudflare → 出口机，出
 - **为什么 packet-up**：`stream-up` 需要 Cloudflare 开启 gRPC 且只能用 443；`packet-up` 在 Cloudflare 的任意 HTTPS 回源端口（443 / 2053 / 2083 / 2087 / 2096 / 8443）都能工作，保留默认的保活（Cloudflare 约 100 秒断开空闲连接）。
 - **速度**：经过 Cloudflare 的免费线路，通常比直连慢、延迟高，只作为备用入口（节点名后缀 `-cdn`，备注“备用 / 慢速”）。
 - **客户端**：导出分享链接（`share-links.txt`，带 `alpn=h2,http/1.1`）和 Mihomo 节点（`mihomo.yaml`，`network: xhttp` + `xhttp-opts`，**需要 Mihomo ≥ v1.19.22**，
-  文件开头有注释；节点在手动选择组里，不参与自动测速组）。sing-box（v1.14.7 / v1.15 alpha）不支持 XHTTP，**不导出**；NekoBox 基于 sing-box，同样不支持。
+  文件开头有注释；节点在出口组的最后，手动选择）。sing-box（v1.14.7 / v1.15 alpha）不支持 XHTTP，**不导出**；NekoBox 基于 sing-box，同样不支持。
   分享链接可用于 v2rayN、v2rayNG、Clash Verge Rev（Shadowrocket 内核支持，链接导入待实机确认）。（查证 2026-12-01：Mihomo adapter/outbound/vless.go、transport/xhttp/config.go。）
 - **DNS 记录安全**：不覆盖别人的记录——同名的 CNAME / AAAA，或内容不是出口 IP 且不是本工具创建的 A 记录，都会以 `E_CF_DNS_CONFLICT` 停下（换子域名或先删除该记录）。
   子域名在确定后立刻记进密钥库，证书申请等后面的步骤失败后重跑，子域名不变、DNS 记录不会重复创建。
@@ -251,17 +251,23 @@ IP 被墙时的最后一条退路：客户端 → Cloudflare → 出口机，出
 
 写入 `<数据目录>/deployments/<主机>/single-3xui/outputs/`：
 
-| 文件                      | 用途                                                                                  |
-| ------------------------- | ------------------------------------------------------------------------------------- |
-| `share-link.txt`          | `vless://…` 分享链接（Reality 主节点），v2rayN / v2rayNG / Shadowrocket 等可直接导入  |
-| `share-links.txt`         | 每行一个节点：Reality 节点在前，`hysteria2://…`（名字带 `-hy2`，带 `pinSHA256`）在后  |
-| `mihomo.yaml`             | 完整的 Mihomo 配置：Reality + Hysteria2 节点 + 手动选择 / 自动测速分组 + 国内直连规则 |
-| `sing-box-outbounds.json` | sing-box 出站片段数组（含 Hysteria2，内嵌服务端证书），放进你自己的配置里             |
-| `sing-box-outbound.json`  | 只含 Reality 主节点的 sing-box 出站片段                                               |
+导出按“出口 → 入口”组织（0.9.0 起）：单机只有一个出口，入口固定顺序为 Reality → Hysteria2 → CDN（开启时）。
+节点名统一为 `<节点名称> · Reality`、`<节点名称> · Hysteria2`、`<节点名称> · CDN 备用`（出口组名是 `<节点名称>`），名字里没有 IP，重复导出不变。
+所有文件都是 0600，每次导出全部重写。
 
-找不到出口的 Hysteria2 事实（例如旧部署没有跑过 add-hysteria2）时只导出 Reality 节点并给出警告。
+| 文件                      | 用途                                                                                                                                                               |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `share-link.txt`          | `vless://…` 分享链接（主出口的 Reality），兼容旧版                                                                                                                 |
+| `share-links.txt`         | 每行一个入口（出口顺序 × 入口顺序），`#备注` 与节点名一致                                                                                                          |
+| `entries.json`            | `{ exits: [{ id, name, entries: [{ kind, name, backup, shareLink }] }] }`，供 CLI / 以后的界面展示                                                                 |
+| `mihomo.yaml`             | 完整的 Mihomo 配置：每个出口一个手动选择组、`PROXY` 选出口；国内直连用 rule-providers（MetaCubeX/meta-rules-dat，固定 commit）；**没有任何自动测速 / 切换**（D41） |
+| `sing-box-outbounds.json` | sing-box 出站片段数组：各入口 + 每个出口一个 `selector` + `proxy` selector（不含 urltest 与 CDN；Hysteria2 内嵌服务端证书）                                        |
+| `sing-box-outbound.json`  | 只含主出口 Reality 的 sing-box 出站片段，兼容旧版                                                                                                                  |
 
-部署完成后 CLI 会显示分享链接和终端二维码，之后可以随时用 `vps-pilot show <主机>` 再看。
+规则集的 commit 与 URL 模板在 `playbooks/versions.lock.yaml` 的 `client-rules`（经 jsDelivr 分发）。
+找不到出口的 Hysteria2 事实（例如旧部署没有跑过 add-hysteria2）时只导出 Reality 入口并给出警告。
+
+部署完成后 CLI 按出口分组显示每个入口的分享链接和终端二维码，之后可以随时用 `vps-pilot show <计划或主机>` 再看（`--no-qr` 只看链接，`--json` 输出 entries.json）。
 
 ## 部署之后
 
