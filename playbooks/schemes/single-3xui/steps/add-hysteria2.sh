@@ -65,9 +65,9 @@ hy2__xray_listening() {
 
 # 入站里决定行为的字段（面板可能补充其他字段，所以不整体比较）
 # settings / streamSettings 在不同 3x-ui 版本里形态不同：提交时要字符串，取回的列表接口给的是对象，
-# 所以统一用 asobj 归一化（字符串则解析，对象直接用）。
+# 所以统一用 asobj 归一化（字符串则解析，对象直接用，其他形态按空对象处理）。
 hy2__key_fields() {
-  jq -c 'def asobj: if type == "string" then (try fromjson catch {}) else (. // {}) end;
+  jq -c "$VP_JQ_ASOBJ"'
     [.port, .protocol, .enable,
     (.settings | asobj | .clients[0].auth),
     (.streamSettings | asobj | [.network, .security, .tlsSettings.alpn,
@@ -76,10 +76,19 @@ hy2__key_fields() {
 }
 
 # hy2__inbound_matches <ours-json>：面板里的入站与本地生成的期望一致
+# jq 解析失败（输出为空）一律当作“不一致”，不能因为两边都读不出来就判成一致。
 hy2__inbound_matches() {
-  local want
+  local want ours_fields want_fields
   want="$(base64 -d <<<"$SECRET_HY2_INBOUND_JSON_B64")" || return 1
-  [[ "$(hy2__key_fields <<<"$1")" == "$(hy2__key_fields <<<"$want")" ]]
+  want_fields="$(hy2__key_fields <<<"$want")" || return 1
+  ours_fields="$(hy2__key_fields <<<"$1")" || return 1
+  [[ -n "$want_fields" && -n "$ours_fields" && "$ours_fields" == "$want_fields" ]]
+}
+
+# 面板返回的入站里 settings / streamSettings 的形态（排查不一致时用）
+hy2__ours_shape() {
+  jq -r '"settings=\(.settings | type) streamSettings=\(.streamSettings | type)"' <<<"$1" 2>/dev/null ||
+    echo "面板返回的入站 JSON 无法解析"
 }
 
 # 路径的权限恰好是给定的八进制模式（find -perm 在 GNU / BSD 上写法一致）
@@ -227,7 +236,7 @@ step_verify() {
   ours="$(hy2__ours)" || vp_fail E_XUI_API "面板 API 无法访问"
   [[ -n "$ours" ]] || vp_fail E_XUI_INBOUND_MISSING "面板里找不到入站 ${HY2_TAG}"
   [[ "$(jq -r '.enable' <<<"$ours")" == "true" ]] || vp_fail E_XUI_INBOUND_DISABLED "入站未启用"
-  hy2__inbound_matches "$ours" || vp_fail E_XUI_INBOUND_MISMATCH "面板里的 Hysteria2 入站配置与预期不一致"
+  hy2__inbound_matches "$ours" || vp_fail E_XUI_INBOUND_MISMATCH "面板里的 Hysteria2 入站配置与预期不一致（面板返回：$(hy2__ours_shape "$ours")）"
   # 面板会在后台任务里重启 xray，最多等 90 秒
   if ! vp_wait_until 90 3 hy2__xray_listening; then
     vp_fail E_XRAY_NOT_LISTENING "xray 没有在 UDP ${HY2_PORT} 端口监听，查看日志：journalctl -u x-ui -n 100"

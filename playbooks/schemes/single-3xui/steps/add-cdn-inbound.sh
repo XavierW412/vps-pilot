@@ -54,8 +54,7 @@ cdni__ours() {
 # 端口被其他入站占用（只有占用 TCP 的入站才算冲突，规则同 add-inbound.sh）
 cdni__port_taken_by_other() {
   cdni__api GET /inbounds/list |
-    jq -e --argjson port "$CDNI_PORT" --arg tag "$CDNI_TAG" '
-      def asobj: if type == "string" then (try fromjson catch {}) else (. // {}) end;
+    jq -e --argjson port "$CDNI_PORT" --arg tag "$CDNI_TAG" "$VP_JQ_ASOBJ"'
       def udp_only:
         (.protocol | IN("hysteria", "wireguard", "amneziawg", "tuic")) or
         (((.streamSettings | asobj) | .network // "") | IN("kcp", "quic"));
@@ -67,7 +66,7 @@ cdni__xray_listening() {
 }
 
 cdni__key_fields() {
-  jq -c 'def asobj: if type == "string" then (try fromjson catch {}) else (. // {}) end;
+  jq -c "$VP_JQ_ASOBJ"'
     [.port, .protocol, .enable,
     (.settings | asobj | .clients[0].id),
     (.streamSettings | asobj | [.network, .security, .tlsSettings.alpn,
@@ -75,10 +74,19 @@ cdni__key_fields() {
       .xhttpSettings.path, .xhttpSettings.host, .xhttpSettings.mode])]'
 }
 
+# jq 解析失败（输出为空）一律当作“不一致”，不能因为两边都读不出来就判成一致。
 cdni__inbound_matches() {
-  local want
+  local want ours_fields want_fields
   want="$(base64 -d <<<"$SECRET_CDN_INBOUND_JSON_B64")" || return 1
-  [[ "$(cdni__key_fields <<<"$1")" == "$(cdni__key_fields <<<"$want")" ]]
+  want_fields="$(cdni__key_fields <<<"$want")" || return 1
+  ours_fields="$(cdni__key_fields <<<"$1")" || return 1
+  [[ -n "$want_fields" && -n "$ours_fields" && "$ours_fields" == "$want_fields" ]]
+}
+
+# 面板返回的入站里 settings / streamSettings 的形态（排查不一致时用）
+cdni__ours_shape() {
+  jq -r '"settings=\(.settings | type) streamSettings=\(.streamSettings | type)"' <<<"$1" 2>/dev/null ||
+    echo "面板返回的入站 JSON 无法解析"
 }
 
 # 路径的权限恰好是给定的八进制模式
@@ -223,7 +231,7 @@ step_verify() {
   ours="$(cdni__ours)" || vp_fail E_XUI_API "面板 API 无法访问"
   [[ -n "$ours" ]] || vp_fail E_XUI_INBOUND_MISSING "面板里找不到入站 ${CDNI_TAG}"
   [[ "$(jq -r '.enable' <<<"$ours")" == "true" ]] || vp_fail E_XUI_INBOUND_DISABLED "入站未启用"
-  cdni__inbound_matches "$ours" || vp_fail E_XUI_INBOUND_MISMATCH "面板里的 CDN 入站配置与预期不一致"
+  cdni__inbound_matches "$ours" || vp_fail E_XUI_INBOUND_MISMATCH "面板里的 CDN 入站配置与预期不一致（面板返回：$(cdni__ours_shape "$ours")）"
   # 面板会在后台任务里重启 xray，最多等 90 秒
   if ! vp_wait_until 90 3 cdni__xray_listening; then
     vp_fail E_XRAY_NOT_LISTENING "xray 没有在 ${CDNI_PORT} 端口监听，查看日志：journalctl -u x-ui -n 100"

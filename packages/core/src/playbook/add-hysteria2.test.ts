@@ -100,11 +100,13 @@ case "$method $path" in
     n=$(cat "$STUB_DIR/list.count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$STUB_DIR/list.count"
     if [ "$n" = "$STUB_LIST_FAIL_AT" ]; then exit 22; fi
     # 真面板（3x-ui 3.12.0）返回的 settings / streamSettings 已经是对象；老版本返回字符串。
+    # 归一化规则与剧本里的 asobj 一致；原始响应落盘，用例据此断言面板到底给的是哪种形态。
     if [ -n "$STUB_PANEL_STRING_FORM" ]; then
-      jq -c '{success: true, obj: .}' "$f"
+      jq -c '{success: true, obj: .}' "$f" >"$STUB_DIR/list.out"
     else
-      jq -c '{success: true, obj: [ .[] | .settings = (if (.settings|type) == "string" then (.settings|fromjson) else .settings end) | .streamSettings = (if (.streamSettings|type) == "string" then (.streamSettings|fromjson) else .streamSettings end) ]}' "$f"
-    fi ;;
+      jq -c 'def asobj: (if type == "string" then (try fromjson catch {}) else . end) | if type == "object" then . else {} end; {success: true, obj: [ .[] | .settings = (.settings | asobj) | .streamSettings = (.streamSettings | asobj) ]}' "$f" >"$STUB_DIR/list.out"
+    fi
+    cat "$STUB_DIR/list.out" ;;
   "POST /inbounds/add")
     if [ -n "$STUB_ADD_FAIL" ]; then echo '{"success":false,"msg":"boom"}'; exit 0; fi
     echo "add" >>"$STUB_DIR/api.log"
@@ -321,15 +323,22 @@ describe.skipIf(!hasTools)('add-hysteria2：check 与续跑', () => {
   });
 
   it('面板返回对象形式（3x-ui 3.12.0）/ 字符串形式（老版本）都能比对通过', () => {
-    // 面板列表接口返回的 settings / streamSettings 在新版本里是对象，老版本是字符串，两种都要能校验
+    // 面板列表接口返回的 settings / streamSettings 在新版本里是对象，老版本是字符串，两种都要能校验。
+    // 断言面板实际给的形态，避免“测试其实没走到对象形态”。
+    const panelType = (c: ReturnType<typeof makeCase>): string => {
+      const list = JSON.parse(c.read('list.out')) as { obj: Array<{ settings: unknown }> };
+      return Array.isArray(list.obj[0]?.settings) ? 'array' : typeof list.obj[0]?.settings;
+    };
     const obj = makeCase({ listening: true });
     expect(obj.run(APPLY_VERIFY).status).toBe(0);
+    expect(panelType(obj)).toBe('object');
     expect(obj.run('step_check').status).toBe(0);
     expect(obj.run(APPLY_VERIFY).status).toBe(0);
     expect(obj.lines('api.log')).toEqual(['add']);
 
     const str = makeCase({ listening: true });
     expect(str.run(APPLY_VERIFY, { STUB_PANEL_STRING_FORM: '1' }).status).toBe(0);
+    expect(panelType(str)).toBe('string');
     expect(str.run('step_check', { STUB_PANEL_STRING_FORM: '1' }).status).toBe(0);
     expect(str.run(APPLY_VERIFY, { STUB_PANEL_STRING_FORM: '1' }).status).toBe(0);
     expect(str.lines('api.log')).toEqual(['add']);
