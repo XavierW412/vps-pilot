@@ -23,6 +23,10 @@
   },
   "overrides": [
     {
+      "includes": ["packages/ui/dev/**"],
+      "linter": { "rules": { "suspicious": { "noAssignInExpressions": "off" } } }
+    },
+    {
       "includes": ["**/*.test.ts"],
       "linter": { "rules": { "suspicious": { "noTemplateCurlyInString": "off" } } }
     }

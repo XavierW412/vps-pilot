@@ -118,9 +118,16 @@ export type {
 } from './playbook/types.js';
 export { panelAccess } from './schemes/single-3xui.js';
 export { CLOUDFLARE_TOKEN_PERMISSIONS, cloudflareSecretKeys } from './secrets/keys.js';
-export { Redactor } from './secrets/redact.js';
+export { addSecretValue, Redactor } from './secrets/redact.js';
 export { Vault } from './secrets/vault.js';
-export { HostKeyMismatchError, loadPrivateKey, type SshLike, SshSession } from './ssh/client.js';
+export {
+  fetchHostKey,
+  HostKeyMismatchError,
+  loadPrivateKey,
+  type SshLike,
+  SshSession,
+  type SshTarget,
+} from './ssh/client.js';
 export {
   defaultExportDir,
   type ExportKeyOptions,

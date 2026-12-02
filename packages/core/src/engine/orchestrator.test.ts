@@ -2,9 +2,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { AgentRuntime } from '../agent/runtime.js';
+import type { AgentEvent, AgentRuntime } from '../agent/runtime.js';
 import { LEGACY_SECURITY, type Plan, PlanSchema } from '../plan/types.js';
 import { loadScheme } from '../playbook/loader.js';
+import type { StepOutcome } from '../playbook/output.js';
 import { cloudflareSecretKeys } from '../secrets/keys.js';
 import { refFor } from '../store/deployments.js';
 import { HostStore } from '../store/hosts.js';
@@ -1020,5 +1021,100 @@ describe('提问串行化', () => {
     expect(ui.maxActive).toBe(1);
     expect(ui.asked.some((m) => m.includes('[relay] root@10.0.0.1'))).toBe(true);
     expect(ui.asked.some((m) => m.includes('[landing] root@10.0.0.2'))).toBe(true);
+  });
+});
+
+describe('转发给 Ui 的文本已脱敏（CLI 终端输出同样安全）', () => {
+  const TOKEN = 'cf-token-abcdef-123456';
+
+  it('stepLog / stepEnd 的错误与警告 / info / warn / agentEvent 都不含密钥；原 outcome 不被修改', async () => {
+    class SpyUi extends SilentUi {
+      all: string[] = [];
+      outcomes: StepOutcome[] = [];
+      stepLog(_s: unknown, line: string) {
+        this.all.push(line);
+      }
+      stepEnd(_s: unknown, o: StepOutcome) {
+        this.outcomes.push(o);
+        this.all.push(JSON.stringify(o));
+      }
+      info(m: string) {
+        this.all.push(m);
+      }
+      warn(m: string) {
+        this.all.push(m);
+      }
+      agentEvent(e: AgentEvent) {
+        this.all.push(JSON.stringify(e));
+      }
+    }
+    const ui = new SpyUi();
+    const agent: AgentRuntime = {
+      name: 'fake',
+      async run(opts) {
+        opts.onEvent?.({ type: 'text', text: `看到 ${TOKEN}` });
+        opts.onEvent?.({
+          type: 'tool_start',
+          name: 'remote_exec',
+          args: { command: `echo ${TOKEN}` },
+        });
+        opts.onEvent?.({ type: 'tool_end', name: 'remote_exec', isError: false, text: TOKEN });
+        opts.onEvent?.({ type: 'error', message: `boom ${TOKEN}` });
+        await opts.tools
+          .find((t) => t.name === 'give_up')
+          ?.execute({ category: 'needs_user', reason: 'r', user_action: 'u' });
+        return { stopReason: 'terminated', turns: 1 };
+      },
+    };
+    const h = await harness(async () => agent, ui);
+    await h.vault.set(cloudflareSecretKeys.apiToken, TOKEN);
+    h.net.rules['h-landing/duo/expose'] = {
+      code: 1,
+      out: [`echo ${TOKEN}`, `::warn::w ${TOKEN}`, `::error::E_LEAK::bad ${TOKEN}`],
+    };
+    await h.orch.run(duoPlan(), { noAgent: false });
+    expect(ui.all.length).toBeGreaterThan(0);
+    expect(ui.all.join('\n')).not.toContain(TOKEN);
+    expect(ui.all.join('\n')).toContain('{{secret:cloudflareApiToken}}');
+  });
+});
+
+describe('界面接入点：runId 与 bindRedactor', () => {
+  it('RunOptions.runId 决定日志 / 事件文件名；deploy 的 runId 同样透传', async () => {
+    const h = await harness();
+    const res = await h.orch.run(
+      PlanSchema.parse({
+        schemaVersion: 2,
+        topology: 'single',
+        name: 'x',
+        scheme: 'uno',
+        hosts: { main: 'solo' },
+        systemState: { solo: 'fresh' },
+      }),
+      { runId: 'ui-run-1' },
+    );
+    expect(res.logFile).toContain('ui-run-1.log');
+    const res2 = await h.orch.deploy({
+      hostId: 'solo',
+      schemeId: 'uno',
+      inputs: {},
+      runId: 'ui-run-2',
+    });
+    expect(res2.logFile).toContain('ui-run-2.log');
+  });
+
+  it('运行开始时把脱敏器交给 Ui（含方案密钥）', async () => {
+    class BindUi extends SilentUi {
+      redactor?: { redact(s: string): string };
+      bindRedactor(r: { redact(s: string): string }) {
+        this.redactor = r as never;
+      }
+    }
+    const ui = new BindUi();
+    const h = await harness(undefined, ui);
+    await h.orch.deploy({ hostId: 'solo', schemeId: 'uno', inputs: {} });
+    const token = (await h.vault.get('deploy/solo/uno/token')) as string;
+    expect(token).toBeTruthy();
+    expect(ui.redactor?.redact(`x ${token} y`)).not.toContain(token);
   });
 });

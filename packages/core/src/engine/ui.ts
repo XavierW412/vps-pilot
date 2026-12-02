@@ -1,9 +1,12 @@
 import type { AgentEvent } from '../agent/runtime.js';
 import type { StepOutcome } from '../playbook/output.js';
 import type { ResolvedStep } from '../playbook/types.js';
+import type { Redactor } from '../secrets/redact.js';
 
 /** 编排器与界面（CLI、以后的桌面端）之间的接口。所有文本都已脱敏。 */
 export interface Ui {
+  /** 编排器把本次运行的脱敏器交给界面：不经过编排器日志的界面（如网页）用它给所有文本再脱敏 */
+  bindRedactor?(redactor: Redactor): void;
   /** 运行开始时调用一次；界面据此决定单角色 / 多角色的显示方式 */
   beginRun?(info: { roles: string[] }): void;
   stepStart(step: ResolvedStep, index: number, total: number, role?: string): void;

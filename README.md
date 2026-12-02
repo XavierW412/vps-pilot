@@ -45,6 +45,7 @@ vps-pilot incidents        # 查看错题本
 vps-pilot daemon check     # 立即巡检一次所有入口（TCP / TLS / CDN；Hysteria2 的 UDP 无法从本机检测）
 vps-pilot daemon install   # 安装为用户级服务：入口疑似被墙 / VPS 到期时发桌面通知（uninstall / status / log / run）
 vps-pilot host set-expiry <主机> <YYYY-MM-DD|none>   # 记录 VPS 到期日，提前 7 / 3 / 1 天提醒
+vps-pilot ui               # 打开本地图形界面（只监听 127.0.0.1，用一次性链接登录；--port 指定端口，--no-open 不自动开浏览器）
 ```
 
 > 巡检说明：本机开着全局代理 / TUN 模式时，探测走的可能是代理出口，结果不一定准确；

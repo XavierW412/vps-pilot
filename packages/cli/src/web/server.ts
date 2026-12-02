@@ -1,0 +1,378 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { dirname, extname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Env } from '../env.js';
+import type { Connect } from '../host-flow.js';
+import { AuthStore, parseCookie, sessionCookieName } from './auth.js';
+import { registerHostRoutes } from './routes/hosts.js';
+import { registerRunRoutes } from './routes/runs.js';
+import { registerStateRoutes } from './routes/state.js';
+import { registerWizardRoutes } from './routes/wizard.js';
+import { RunManager } from './runs.js';
+import {
+  type Handler,
+  HttpError,
+  type Route,
+  type RouteCtx,
+  type Router,
+  safeMessage,
+  type UiDeps,
+} from './types.js';
+import { WizardManager } from './web-wizard.js';
+
+export const MAX_BODY_BYTES = 1024 * 1024;
+
+export const CSP =
+  "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'";
+
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': CSP,
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+} as const;
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+};
+
+export interface UiServerOptions {
+  env: Env;
+  /** 监听端口；0 表示随机 */
+  port?: number;
+  /** 前端构建产物目录；默认 <cli>/dist/ui */
+  staticDir?: string;
+  connect?: Connect;
+  /** 只握手取主机指纹（不发凭据）；默认真实 SSH */
+  fetchHostKey?: UiDeps['fetchHostKey'];
+  playbooksRoot?: string;
+  /** SSE 保活间隔（毫秒），默认 15 秒 */
+  pingMs?: number;
+  /** 指定启动 Token（测试用）；默认随机 */
+  startToken?: string;
+  /** 向导会话空闲时间（毫秒），默认 30 分钟 */
+  wizardIdleMs?: number;
+  now?: () => number;
+}
+
+export interface UiServer {
+  server: Server;
+  port: number;
+  startToken: string;
+  /** 打开浏览器用的地址（带一次性启动 Token） */
+  url: string;
+  deps: UiDeps;
+  /** 中止正在进行的运行、清理向导会话并关闭服务 */
+  close(): Promise<void>;
+}
+
+/**
+ * 前端构建产物的默认位置：与本文件同级目录的上一层的 ui/（dist/web/ → dist/ui/）；
+ * 若不存在（例如用 tsx 跑 packages/cli/src/index.ts ui），回退检查 ../../dist/ui。
+ */
+export function defaultStaticDir(baseDir = dirname(fileURLToPath(import.meta.url))): string {
+  const primary = resolve(baseDir, '..', 'ui');
+  if (existsSync(primary)) return primary;
+  const fallback = resolve(baseDir, '..', '..', 'dist', 'ui');
+  if (existsSync(fallback)) return fallback;
+  return primary;
+}
+
+class SimpleRouter implements Router {
+  readonly routes: Route[] = [];
+  add(method: string, pattern: string, handler: Handler): void {
+    this.routes.push({ method, pattern, handler });
+  }
+
+  match(
+    method: string,
+    path: string,
+  ): { handler: Handler; params: Record<string, string> } | undefined {
+    const parts = path.split('/');
+    for (const r of this.routes) {
+      if (r.method !== method) continue;
+      const pat = r.pattern.split('/');
+      if (pat.length !== parts.length) continue;
+      const params: Record<string, string> = {};
+      let ok = true;
+      for (const [i, seg] of pat.entries()) {
+        const actual = parts[i] as string;
+        if (seg.startsWith(':')) {
+          try {
+            params[seg.slice(1)] = decodeURIComponent(actual);
+          } catch {
+            ok = false;
+            break;
+          }
+        } else if (seg !== actual) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return { handler: r.handler, params };
+    }
+    return undefined;
+  }
+}
+
+function sendJson(res: ServerResponse, status: number, data: unknown): void {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+function sendHtml(res: ServerResponse, status: number, html: string): void {
+  res.writeHead(status, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': Buffer.byteLength(html),
+    'Cache-Control': 'no-store',
+  });
+  res.end(html);
+}
+
+const page = (title: string, text: string) =>
+  `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${title}</title></head>` +
+  `<body style="font-family:sans-serif;max-width:32em;margin:4em auto;padding:0 1em"><h1>${title}</h1><p>${text}</p></body></html>`;
+
+/** 读取请求体（上限 1 MB）。超出时停止累积并抛 413。 */
+function readBody(req: IncomingMessage): Promise<Buffer> {
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    return Promise.reject(new HttpError(413, 'E_TOO_LARGE', '请求体超过 1 MB 上限'));
+  }
+  return new Promise((resolveBody, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let tooLarge = false;
+    req.on('data', (c: Buffer) => {
+      if (tooLarge) return;
+      size += c.length;
+      if (size > MAX_BODY_BYTES) {
+        tooLarge = true;
+        chunks.length = 0;
+        reject(new HttpError(413, 'E_TOO_LARGE', '请求体超过 1 MB 上限'));
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (!tooLarge) resolveBody(Buffer.concat(chunks));
+    });
+    req.on('error', (err) => reject(err));
+  });
+}
+
+export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
+  const auth = new AuthStore(opts.startToken);
+  const runs = new RunManager(undefined, opts.now);
+  const wizards = new WizardManager(opts.env, {
+    idleMs: opts.wizardIdleMs,
+    now: opts.now,
+    playbooksRoot: opts.playbooksRoot,
+  });
+  const deps: UiDeps = {
+    env: opts.env,
+    runs,
+    wizards,
+    connect: opts.connect,
+    fetchHostKey: opts.fetchHostKey,
+    playbooksRoot: opts.playbooksRoot,
+  };
+  const router = new SimpleRouter();
+  registerStateRoutes(router, deps);
+  registerHostRoutes(router, deps);
+  registerWizardRoutes(router, deps);
+  registerRunRoutes(router, deps, opts.pingMs ?? 15_000);
+  const staticDir = resolve(opts.staticDir ?? defaultStaticDir());
+
+  let port = 0;
+  const allowedHosts = () => new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  const allowedOrigins = () => new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
+
+  const serveStatic = (path: string, res: ServerResponse): void => {
+    // 解码后规范化，且必须仍在 staticDir 内（防 ..、编码的 ..、绝对路径）
+    let rel: string;
+    try {
+      rel = decodeURIComponent(path);
+    } catch {
+      sendHtml(res, 400, page('请求无效', '路径编码不正确'));
+      return;
+    }
+    if (rel.includes('\0')) {
+      sendHtml(res, 400, page('请求无效', '路径不合法'));
+      return;
+    }
+    const file = resolve(join(staticDir, rel));
+    const inside = file === staticDir || file.startsWith(staticDir + sep);
+    let target: string | undefined;
+    if (inside && existsSync(file) && statSync(file).isFile()) target = file;
+    // 带扩展名的请求没有对应文件：404；其余（SPA 路由）回退 index.html
+    else if (extname(rel)) {
+      sendHtml(res, 404, page('找不到文件', '没有这个文件'));
+      return;
+    } else target = join(staticDir, 'index.html');
+    if (!existsSync(target)) {
+      sendHtml(
+        res,
+        200,
+        page('界面资源未构建', '界面资源未构建，请运行 <code>pnpm build</code> 后重新打开。'),
+      );
+      return;
+    }
+    const data = readFileSync(target);
+    res.writeHead(200, {
+      'Content-Type': MIME[extname(target).toLowerCase()] ?? 'application/octet-stream',
+      'Content-Length': data.length,
+      'Cache-Control': 'no-cache',
+    });
+    res.end(data);
+  };
+
+  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+    const method = req.method ?? 'GET';
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const path = url.pathname;
+
+    // 防 DNS 重绑定：Host 必须是本机地址 + 本服务端口
+    if (!allowedHosts().has(String(req.headers.host ?? '').toLowerCase())) {
+      sendHtml(res, 403, page('拒绝访问', 'Host 头不合法'));
+      return;
+    }
+
+    if (path === '/auth' && method === 'GET') {
+      const session = auth.redeem(url.searchParams.get('token'));
+      if (!session) {
+        sendHtml(res, 403, page('链接已失效', '链接已失效，请重新运行 vps-pilot ui'));
+        return;
+      }
+      res.writeHead(302, {
+        'Set-Cookie': `${sessionCookieName(port)}=${session}; HttpOnly; SameSite=Strict; Path=/`,
+        Location: '/',
+        'Cache-Control': 'no-store',
+      });
+      res.end();
+      return;
+    }
+
+    if (!path.startsWith('/api/') && path !== '/api') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendHtml(res, 405, page('不支持的方法', '只支持 GET'));
+        return;
+      }
+      serveStatic(path, res);
+      return;
+    }
+
+    try {
+      if (!auth.isValidSession(parseCookie(req.headers.cookie, sessionCookieName(port)))) {
+        throw new HttpError(
+          401,
+          'E_UNAUTHORIZED',
+          '未登录：请重新运行 vps-pilot ui 并用打印的链接打开',
+        );
+      }
+      if (method !== 'GET') {
+        const origin = req.headers.origin;
+        if (req.headers['x-vp-request'] !== '1' || (origin && !allowedOrigins().has(origin))) {
+          throw new HttpError(403, 'E_CSRF', '请求被拒绝（缺少 X-VP-Request 头或 Origin 不符）');
+        }
+      }
+      const matched = router.match(method, path);
+      if (!matched) throw new HttpError(404, 'E_NOT_FOUND', '没有这个接口');
+      let cached: Record<string, unknown> | undefined;
+      const ctx: RouteCtx = {
+        req,
+        res,
+        params: matched.params,
+        query: url.searchParams,
+        async body() {
+          if (cached) return cached;
+          const buf = await readBody(req);
+          const text = buf.toString('utf8').trim();
+          if (!text) {
+            cached = {};
+            return cached;
+          }
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            throw new HttpError(400, 'E_BAD_JSON', '请求体不是合法的 JSON');
+          }
+          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new HttpError(400, 'E_BAD_JSON', '请求体应为 JSON 对象');
+          }
+          cached = parsed as Record<string, unknown>;
+          return cached;
+        },
+        json: (status, data) => sendJson(res, status, data),
+        noContent() {
+          res.writeHead(204, { 'Cache-Control': 'no-store' });
+          res.end();
+        },
+      };
+      await matched.handler(ctx);
+    } catch (err) {
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
+      if (err instanceof HttpError) {
+        if (err.status === 413) req.resume();
+        sendJson(res, err.status, {
+          error: { code: err.code, message: err.message, ...err.extra },
+        });
+      } else {
+        // 不打印请求体；错误信息脱敏后返回
+        sendJson(res, 500, {
+          error: { code: 'E_INTERNAL', message: `服务内部错误：${safeMessage(err)}` },
+        });
+      }
+    }
+  };
+
+  const server = createServer((req, res) => {
+    void handle(req, res).catch(() => {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+  });
+
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    // 只监听回环地址
+    server.listen(opts.port ?? 0, '127.0.0.1', () => resolveListen());
+  });
+  port = (server.address() as AddressInfo).port;
+
+  return {
+    server,
+    port,
+    startToken: auth.initialToken,
+    url: `http://127.0.0.1:${port}/auth?token=${auth.initialToken}`,
+    deps,
+    close: async () => {
+      const activeDone = runs.abortActive();
+      wizards.closeAll();
+      await activeDone;
+      server.closeAllConnections();
+      await new Promise<void>((r) => server.close(() => r()));
+    },
+  };
+}

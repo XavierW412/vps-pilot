@@ -2,9 +2,9 @@
 # 每个开发会话结束前必须更新本文件（见 CLAUDE.md）。
 
 updatedAt: 2026-12-01
-milestone: M2 # 当前里程碑（本轮重排：M2 = 方案 + 中转 + 入口 + 安全出站，M3 = 界面 + 常驻服务 + 服务端，见 docs/roadmap.md）
-milestoneTitle: 核心方案：单机 / 中转 + 落地、自动入口（Reality + Hysteria2 + CDN）、安全出站、客户端导出、错题本
-phase: 开发中 # 未开始 / 规划中 / 开发中 / 审查中 / 真机验证 / 已完成
+milestone: M3 # 当前里程碑（本轮重排：M2 = 方案 + 中转 + 入口 + 安全出站，M3 = 界面 + 常驻服务 + 服务端，见 docs/roadmap.md）
+milestoneTitle: 核心开发完成（M2 方案 / 入口 / 安全出站 / 导出 / 错题本 + M3 界面 / 常驻服务 / 服务端），等待统一真机测试
+phase: 真机验证 # 未开始 / 规划中 / 开发中 / 审查中 / 真机验证 / 已完成
 
 done: # 当前里程碑里已完成的
   - M1（PR #5–#12）：部署计划、多主机并行引擎、SSH 密钥 / 关密码 / 改端口、不重装模式、链式向导、lisa 真机修复、随机 SSH 端口
@@ -14,13 +14,16 @@ done: # 当前里程碑里已完成的
   - P3 Hysteria2 入口（#16）：3x-ui hysteria 入站、自签证书 + pinSHA256
   - P4 Cloudflare CDN 备用入口（#17）：VLESS + XHTTP + TLS、Origin CA、回源端口只放行 CF
   - P7 错题本导出 / 上报预览 / 多机排错串行（#18）
-  - P6 客户端导出 v2（feat/export-v2）：出口 → 入口手动选择组、去掉 AUTO、固定 commit 的规则集、每入口链接 + 二维码、show 按计划名
+  - P6 客户端导出 v2（#19）：出口 → 入口手动选择组、去掉 AUTO、固定 commit 的规则集、每入口链接 + 二维码、show 按计划名
+  - P10 服务端后台（#20）：packages/server（Worker + D1）、telemetry upload / endpoint、update-check
+  - P9 常驻服务（#21）：daemon run / check / install / status / log、host set-expiry、参照点断网判定、心跳锁
+  - P8 本地 Web 界面（feat/ui）：vps-pilot ui（127.0.0.1 + 一次性 Token + cookie、SSE 进度、向导 / 运行 / 客户端配置 / 主机 / 错题本）
 
 next: # 接下来按顺序做的
-  - P8 本地 Web 界面 `vps-pilot ui`：前端（packages/ui）开发中；后端（packages/cli/src/ui）待派；契约见 docs/specs/ui-api.md
-  - P9 常驻服务 `vps-pilot daemon`：入口定时检查、被墙判断、到期提醒、桌面通知、用户级服务
-  - P10 服务端后台 packages/server（Cloudflare Worker + D1）：脱敏错题 / 遥测上报、剧本版本清单
-  - 全部开发完后统一真机测试：新 VPS 单机（向导 + CDN + Hysteria2 + 安全出站）；新 VPS 作中转 + lisa 作落地（先 reset lisa）
+  - 统一真机测试①：新 VPS 单机（向导 + CDN + Hysteria2 + 安全出站），客户端实际上网
+  - 统一真机测试②：新 VPS 作中转 + lisa 作落地（先 reset lisa；中转自有节点 + 落地 CDN）
+  - 统一真机测试③：`vps-pilot ui` 走完整流程；Windows / macOS 安装 daemon（见 roadmap 待验证清单）
+  - 按 docs/test-feedback.md 记录结果，开发会话据此修复
 
 openPRs: [] # 等待合并的 PR（本轮由 Claude 审查 + CI 通过后直接合并）
 
@@ -32,6 +35,6 @@ maintainerTodo: # 需要维护者在开发之外做的（未完成的）
 
 # 继续开发时对 Claude 说的话（随状态更新）
 resumePrompt: >-
-  按 docs/status.yaml 继续本轮核心开发：完成 P8 本地界面（前端 + 后端联调），再做 P9 常驻服务、P10 服务端；
-  每期审查 + 三平台 CI 通过后直接合并。全部完成后提醒我准备新 VPS 和 Cloudflare Token 做统一真机测试。
+  M2 + M3 核心开发已全部合并。按 docs/status.yaml 和 docs/roadmap.md 的待验证清单开始统一真机测试：
+  我准备好了新 VPS 和 Cloudflare Token，先做单机测试（向导 + CDN + Hysteria2 + 安全出站）。
 recommendedModel: opus
