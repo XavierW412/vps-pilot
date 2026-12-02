@@ -50,7 +50,8 @@ relay__exits_read() {
 relay__exits_write() {
   local ip="$1" tmp port lip lport
   mkdir -p "$RELAY_DIR"
-  tmp="$(mktemp)"
+  # 临时文件放在同一个目录：mv 是原子替换
+  tmp="$(mktemp "${RELAY_DIR}/.relay-exits.XXXXXX")"
   if [[ -n "${WITH_EXITS:-}" ]]; then
     # 本次计划的清单是权威：计划里删掉的出口不会留下残留规则
     while read -r port lip lport; do
@@ -69,6 +70,8 @@ relay__exits_write() {
   fi
   mv "$tmp" "$(relay__exits_file)"
   chmod 600 "$(relay__exits_file)"
+  # 计划里删掉的出口：中转机上残留的 ufw 放行规则也清掉（转发规则本身已随清单裁掉）
+  relay__ufw_route_prune
 }
 
 # 本出口那一行（给了落地机 IP 就用它，否则取状态文件里已记录的）
@@ -190,6 +193,25 @@ relay__forward_ok() {
       ;;
   esac
   return 0
+}
+
+# ufw：清掉不在本次清单里的出口的放行规则（计划里删掉出口时不留残留）
+relay__ufw_route_prune() {
+  local rec="${VP_STATE_DIR}/fw-route-allow" line ip port proto keep
+  [[ -f "$rec" ]] || return 0
+  # 保留的落地机端口集合（前后加空格便于匹配）
+  keep=" $(relay__exits_read | awk '{print $3}' | tr '\n' ' ')"
+  : >"$rec.keep"
+  while read -r line; do
+    [[ -n "$line" ]] || continue
+    ip="${line%% *}"; rest="${line#* }"; port="${rest%% *}"; proto="${rest##* }"
+    if [[ "$keep" == *" $port "* ]]; then
+      printf '%s\n' "$line" >>"$rec.keep"
+    else
+      fw_delete_route_allow "$ip" "$port" "$proto" || true
+    fi
+  done <"$rec"
+  mv "$rec.keep" "$rec"
 }
 
 # ufw：先记录再放行（中途中断时 reset 也能撤销），记录到状态目录

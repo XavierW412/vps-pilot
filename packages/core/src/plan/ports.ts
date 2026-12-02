@@ -75,14 +75,11 @@ export function portSlots(plan: PlanShape, scheme?: Pick<LoadedScheme, 'def'>): 
       ...exits.map((e) =>
         slot('landingPort', exitRoleName(e.id, exits.length), true, false, e.host),
       ),
-      // CDN 回源端口：所有落地机用同一个端口号（在不同的机器上），有没有出口用 CDN 决定是否必填
-      slot(
-        'cdnPort',
-        exitRoleName(exits[0]?.id ?? 'landing', exits.length),
-        exits.some((e) => e.cdn === 'true'),
-        true,
-        exits.find((e) => e.cdn === 'true')?.host ?? exits[0]?.host,
-      ),
+      // CDN 回源端口：所有落地机用同一个端口号（在不同的机器上），每个开 CDN 的出口各登记一个，
+      // 这样它和该机上的其它端口（落地机节点端口、SSH 端口）的冲突都能查出来
+      ...exits
+        .filter((e) => e.cdn === 'true')
+        .map((e) => slot('cdnPort', exitRoleName(e.id, exits.length), true, true, e.host)),
     ];
   } else if (plan.topology === 'relay') {
     slots = [

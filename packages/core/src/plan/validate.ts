@@ -86,6 +86,12 @@ export function validatePlan(
         errors.push(`缺少主机的系统状态（fresh / existing）：${e.host}`);
       }
       if (e.cdn === 'true') {
+        if (plan.cdn?.subdomain && plan.exits.filter((x) => x.cdn === 'true').length > 1) {
+          errors.push(
+            '多个出口都开 CDN 时不能固定子域名（cdn.subdomain）：每个出口会拿到同一个域名，第二个必然冲突；' +
+              '请留空让工具按出口随机生成',
+          );
+        }
         if (!plan.features.cdn) {
           errors.push(`出口 ${e.id} 开了 CDN 备用入口，但计划里 features.cdn 没有打开`);
         }

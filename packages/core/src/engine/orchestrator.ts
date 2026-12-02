@@ -605,11 +605,24 @@ export class Orchestrator {
       }
     }
     const findEntry = (sel: string): number => {
-      // 支持 角色:出口:步骤（多出口方案里同一个步骤对每个出口各跑一次）
-      const parts = sel.split(':');
-      const stepSel = parts[parts.length - 1] as string;
-      const roleSel = parts.length > 1 ? parts[0] : undefined;
-      const exitSel = parts.length > 2 ? parts[1] : undefined;
+      // 选择器：步骤 或 角色:步骤 或 角色:出口:步骤（多出口方案里同一个步骤对每个出口各跑一次）。
+      // 角色名本身可能带 ':'（多出口的 landing:<id>），所以按已知角色名从右往左贪婪匹配。
+      const lastColon = sel.lastIndexOf(':');
+      const stepSel = lastColon >= 0 ? sel.slice(lastColon + 1) : sel;
+      const prefix = lastColon >= 0 ? sel.slice(0, lastColon) : '';
+      let roleSel: string | undefined;
+      let exitSel: string | undefined;
+      if (prefix) {
+        const known = roles.filter((r) => prefix === r || prefix.startsWith(`${r}:`));
+        const role = known.sort((a, b) => b.length - a.length)[0];
+        if (role) {
+          roleSel = role;
+          const rest = prefix.slice(role.length);
+          if (rest.startsWith(':')) exitSel = rest.slice(1);
+        } else {
+          roleSel = prefix;
+        }
+      }
       const matches = entries.filter(
         (e) =>
           (roleSel === undefined || e.role === roleSel) &&
