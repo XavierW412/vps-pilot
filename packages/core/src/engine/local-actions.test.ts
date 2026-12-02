@@ -129,15 +129,19 @@ describe('ssh-keygen', () => {
 });
 
 describe('generateValidKeyPair', () => {
-  it('第一次生成的私钥无法解析：重新生成，返回第二次的好密钥', () => {
-    const good = utils.generateKeyPairSync('ed25519', { comment: 'c' });
+  it('第一次生成的私钥无法解析：重新生成，返回能解析的密钥', () => {
+    // 每次都现生成一把新钥匙：ssh2 生成的私钥有约 0.5% 的概率无法 parseKey，
+    // 用同一把钥匙反复重试会让这个用例偶发失败（generateValidKeyPair 内部本来就会重试）。
     let calls = 0;
     const pair = generateValidKeyPair('c', () => {
       calls++;
-      return calls === 1 ? { private: 'not a key', public: 'x' } : good;
+      return calls === 1
+        ? { private: 'not a key', public: 'x' }
+        : utils.generateKeyPairSync('ed25519', { comment: 'c' });
     });
-    expect(calls).toBe(2);
-    expect(pair).toBe(good);
+    expect(calls).toBeGreaterThanOrEqual(2);
+    const parsed = utils.parseKey(pair.private);
+    expect(parsed).not.toBeInstanceOf(Error);
   });
   it('一直是坏密钥：报错而不是死循环', () => {
     let calls = 0;
