@@ -8,6 +8,8 @@ export const APP_NAME = 'vps-pilot';
 /** CLI 版本（与 packages/cli/package.json 保持一致）。 */
 export const APP_VERSION = '0.1.0';
 export const APP_REPO_URL = 'https://github.com/vps-pilot/vps-pilot';
+/** 上报 / 更新提示服务的默认地址。服务端部署后填写；未设置时上报和更新检查直接跳过。 */
+export const APP_TELEMETRY_ENDPOINT: string | undefined = undefined;
 
 /**
  * 本地数据目录（跨平台）：

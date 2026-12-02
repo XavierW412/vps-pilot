@@ -107,11 +107,28 @@ absorbedIn: null # 吸收进剧本后填写，例如 common/init@1.1.0
 `vps-pilot incidents preview [--unresolved] [--since <日期>] [--json]`：只打印将要导出 / 上报的内容
 （默认中文摘要：条数、方案、错误码分布、每条的步骤 / 错误码 / 特征；`--json` 输出完整 JSON），不写文件。
 
-### 上报（P10 实现，当前只有设置）
+### 上报（已实现）
 
-- 默认关闭，用户主动开启：`vps-pilot telemetry status|enable|disable`，设置存 `<数据目录>/telemetry.json`
-  （`{ enabled, endpoint?, lastUploadAt? }`）。`enable` 前展示预览并确认一次。
-- 只上报错题记录本身（已脱敏），不上报日志全文；上报内容就是上面的导出包。
-- 上报服务（P10）上线后：开启状态下，在运行结束时把自上次上报以来新增 / 更新的错题打包上传，
-  成功后写入 `lastUploadAt`；失败静默重试，不影响部署。当前版本开启后不会发送任何数据。
-- 服务器聚合后由维护者统一复盘，修复随剧本新版本发布。
+流程：启用 → 预览 → 上传 → 服务端再检查 → 维护者聚合查看 → 吸收进剧本。
+
+1. **启用**：默认关闭。`vps-pilot telemetry enable` 先展示将要上报的内容并确认一次；设置存
+   `<数据目录>/telemetry.json`（`{ enabled, endpoint?, lastUploadAt? }`）。`telemetry endpoint <https 地址|none>`
+   设置服务地址（只接受 https）；默认地址 `APP_TELEMETRY_ENDPOINT` 暂为空（服务端未部署），没有地址时上报直接跳过并提示“上报服务尚未配置”。
+2. **预览**：`telemetry upload --dry-run` 打印将要发送的完整 JSON（每个请求的路径和请求体），不发送任何数据。
+   未开启时手动 `telemetry upload` 会先展示摘要并确认，只对这一次有效。
+3. **上传**：`telemetry upload`，或部署 / 计划运行结束后（已开启且有地址）在后台自动上传——不阻塞、不影响退出码，
+   失败只在 `VPS_PILOT_DEBUG` 下提示。内容是自 `lastUploadAt` 之后的错题包（`POST /v1/incidents`，
+   即上面的导出包，每批 ≤ 200 条）和运行摘要（`POST /v1/telemetry`，每批 ≤ 100 条）。成功后写 `lastUploadAt`；
+   网络错误 / 5xx / 429 静默放弃，下次再试；其他 4xx（含 422）不重试并把原因告诉用户。
+4. **运行摘要**（`incidents/run-summary.ts`，从 `<runId>.events.jsonl` 生成）：`runId`（原 id 的哈希）、`at`、
+   `scheme { id, version }`、`topology`、`features`、`roles`（数量）、`ok`、`durationSec`、`steps[{ key, status, code?, durationSec? }]`、
+   `failedStep?`、`errorCode?`、`os?`。不含主机 / 计划名 / 地址 / 报错文本，只保留错误码；每个文本字段再过一遍二次脱敏，
+   有替换就丢弃该字段。没有 `run_end` 的运行（预检、被中断）不上报。
+5. **服务端再检查**：服务端对所有文本再查 IPv4 / IPv6 / 邮箱 / 长随机串，命中则 422 `E_SENSITIVE`，拒绝整个请求，
+   返回命中的字段路径（不回显内容）。这说明客户端脱敏有漏洞，应补规则。服务端不记录来源 IP；限流按匿名 installId
+   （每种上传每天 ≤ 20 次）+ 全局上限。按 (installId, 错题 id) / (installId, runId) 去重。
+6. **维护者聚合查看**：`GET /v1/admin/incidents`（按 step / errorCode / signature 聚合：次数、installId 数、最近时间、
+   样例 rootCause / fix）、`GET /v1/admin/runs/stats`（按方案 / 版本 / 失败步骤 / 错误码统计成功率）。需要 `ADMIN_TOKEN`。
+7. **吸收进剧本**：按第 5 节的复盘流程处理，修复随剧本新版本发布；`PUT /v1/admin/manifest` 更新 manifest，
+   客户端 `vps-pilot version --check`（别名 `update-check`）显示新版本、剧本更新和公告（超时 5 秒，缓存 24 小时；
+   主菜单只读缓存，不发请求）。manifest 只做提示，不自动更新。

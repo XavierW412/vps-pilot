@@ -1,0 +1,11 @@
+{
+  "name": "@vps-pilot/server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Maintainer backend (Cloudflare Worker + D1): receives opt-in redacted incident bundles and run summaries, serves the update manifest",
+  "type": "module",
+  "main": "./src/index.ts",
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

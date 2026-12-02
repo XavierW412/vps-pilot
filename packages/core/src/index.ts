@@ -1,7 +1,14 @@
 export { PiRuntime, testProvider } from './agent/pi-runtime.js';
 export type { AgentEvent, AgentRuntime } from './agent/runtime.js';
 export { checkCommand } from './agent/safety.js';
-export { APP_NAME, APP_VERSION, dataDir, knowledgeDir, playbooksDir } from './app.js';
+export {
+  APP_NAME,
+  APP_TELEMETRY_ENDPOINT,
+  APP_VERSION,
+  dataDir,
+  knowledgeDir,
+  playbooksDir,
+} from './app.js';
 export type { RunContext } from './engine/context.js';
 export {
   type DeployOptions,
@@ -30,7 +37,28 @@ export {
   rescrub,
   writeBundleFile,
 } from './incidents/export.js';
-export { type TelemetrySettings, TelemetryStore } from './incidents/telemetry.js';
+export {
+  anonymousRunId,
+  buildRunSummary,
+  type CollectRunsOptions,
+  collectRunSummaries,
+  parseEvents,
+  type RunSummary,
+  type RunSummaryContext,
+} from './incidents/run-summary.js';
+export {
+  normalizeEndpoint,
+  type TelemetrySettings,
+  TelemetryStore,
+} from './incidents/telemetry.js';
+export {
+  type TelemetryUpload,
+  TelemetryUploader,
+  type UploaderDeps,
+  type UploadPlan,
+  type UploadResult,
+  type UploadStatus,
+} from './incidents/uploader.js';
 export {
   type Conflict,
   type ConflictOptions,
@@ -113,4 +141,13 @@ export {
   ProviderStore,
   providerKeyName,
 } from './store/providers.js';
+export {
+  cachedNoticeLine,
+  compareVersions,
+  loadManifest,
+  noticesFor,
+  readCachedManifest,
+  type UpdateManifest,
+  type UpdateNotice,
+} from './update/manifest.js';
 export * from './wizard/index.js';

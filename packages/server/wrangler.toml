@@ -1,0 +1,12 @@
+# Cloudflare Worker 配置模板。部署步骤见 README.md。
+# ADMIN_TOKEN 是 secret，用 `pnpm dlx wrangler secret put ADMIN_TOKEN` 设置，不要写进这个文件。
+name = "vps-pilot-server"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "vps-pilot"
+# 执行 `pnpm dlx wrangler d1 create vps-pilot` 后，把输出的 id 填在这里
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
