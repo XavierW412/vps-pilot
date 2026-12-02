@@ -20,6 +20,11 @@ const HOSTS: Record<string, string> = {
 const PORTS = { landingPort: '25001', relayOwnPort: '26001', cdnPort: '2087' };
 
 const probes: Array<{ stepId: string; server: string; port: number; publicKey: string }> = [];
+// 直连探测也用假的（不然会真的去连 10.0.0.x，测试会超时）
+registerLocalAction('client-probe-direct', async () => {
+  return { status: 'ok', facts: {}, warnings: [], log: [] };
+});
+
 registerLocalAction('client-probe', async (ctx, step, withParams) => {
   const node = realityNode(ctx, withParams);
   probes.push({

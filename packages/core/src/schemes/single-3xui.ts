@@ -154,6 +154,38 @@ export function udpProbeNote(ctx: RunContext): string[] {
   return hasHysteria2(ctx) ? ['Hysteria2（UDP）未从本机探测，服务端已确认在监听'] : [];
 }
 
+/**
+ * 直连探测：和 client-probe 一样，但失败只给警告（不判部署失败）。
+ * 本机网络不通（代理、回环、被墙）不等于落地机的直连入口不可用，
+ * 所以这里只提示，让维护者自己决定要不要在云厂商安全组放行。
+ */
+registerLocalAction('client-probe-direct', async (ctx, _step, withParams) => {
+  const node = realityNode(ctx, withParams);
+  if (!Number.isInteger(node.port) || node.port <= 0) {
+    return failed('E_CLIENT_PROBE', '缺少连接端口（with.port 或 with.inboundPort）');
+  }
+  const tcp = await tcpProbe(node.server, node.port, 8_000);
+  if (tcp !== 'ok') {
+    return outcome('ok', {
+      facts: {},
+      warnings: [
+        `直连入口 ${node.server}:${node.port} 从本机连不通（${tcp}）：` +
+          '可能是云厂商安全组没放行这个端口，也可能只是本机网络不通；客户端里这条入口不一定可用。',
+      ],
+      log: [],
+    });
+  }
+  const tls = await tlsProbe(node.server, node.port, node.sni, 10_000);
+  if (!tls.ok) {
+    return outcome('ok', {
+      facts: {},
+      warnings: [`直连入口 ${node.server}:${node.port} 握手失败：${tls.detail}`],
+      log: [],
+    });
+  }
+  return outcome('ok', { facts: { client_probe_direct: 'ok' }, warnings: [], log: [tls.detail] });
+});
+
 registerLocalAction('client-probe', async (ctx, _step, withParams) => {
   const node = realityNode(ctx, withParams);
   if (!Number.isInteger(node.port) || node.port <= 0) {

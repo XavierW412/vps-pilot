@@ -215,6 +215,18 @@ pipeline:
           server: ${hosts.relay.address}
           port: ${exit.relayPort}
           exitRole: ${exit.role}
+      # 直连入口：单独探一次落地机的节点端口（云厂商安全组常常只放行了 SSH）
+      - step: client-probe-direct
+        title: 从本机直连验证落地机的节点端口（失败只警告）
+        local: client-probe-direct
+        risk: safe
+        timeoutSec: 60
+        estimateSec: 3
+        when: ${exit.direct}
+        with:
+          server: ${exit.address}
+          port: ${inputs.landingPort}
+          exitRole: ${exit.role}
       - step: cdn-probe
         title: 从本机经 Cloudflare 验证落地机的 CDN 入口
         local: cdn-probe

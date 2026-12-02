@@ -120,8 +120,11 @@ allow__direct_enabled() {
 step_check() {
   local srcs set
   if allow__direct_enabled; then
-    # 直连模式：限制表不该加载
-    ! nft list table inet vps_pilot_landing >/dev/null 2>&1
+    # 直连模式：限制表不该加载、服务不该启用、规则文件也该删掉
+    # （少了任何一条，重启后限制表可能被重新加载回来，“允许直连”就静默变回“只允许中转”）
+    ! nft list table inet vps_pilot_landing >/dev/null 2>&1 &&
+      ! systemctl is-enabled --quiet vps-pilot-landing-allow 2>/dev/null &&
+      [[ ! -f "$ALLOW_NFT" ]]
     return
   fi
   srcs="$(allow__relay_set)" || return 1
@@ -139,6 +142,9 @@ step_apply() {
     systemctl disable vps-pilot-landing-allow >/dev/null 2>&1 || true
     nft delete table inet vps_pilot_landing >/dev/null 2>&1 || true
     rm -f "$ALLOW_NFT"
+    # 旧的服务文件会指向已删除的 nft 文件，一起删掉并刷新 systemd
+    rm -f "$ALLOW_UNIT"
+    systemctl daemon-reload >/dev/null 2>&1 || true
     vp_log "已允许直连：节点端口不再限制来源（中转机仍可连）"
     return
   fi
@@ -162,6 +168,9 @@ step_verify() {
   if allow__direct_enabled; then
     if nft list table inet vps_pilot_landing >/dev/null 2>&1; then
       vp_fail E_ALLOW_NOT_LOADED "已允许直连，但限制来源的规则还在"
+    fi
+    if systemctl is-enabled --quiet vps-pilot-landing-allow 2>/dev/null; then
+      vp_fail E_ALLOW_NOT_LOADED "已允许直连，但限制服务仍处于启用状态"
     fi
     vp_fact landing_allow_relay "允许直连（未限制来源）"
     return

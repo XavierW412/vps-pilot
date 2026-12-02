@@ -38,9 +38,13 @@ export interface RoleLayout {
   relayRole?: string;
 }
 
-/** 出口 id 对应的具体角色名：只有一个出口时沿用老名字 landing，多个时 landing:<id>。 */
-export function exitRoleName(id: string, total: number): string {
-  return total <= 1 ? ROLE_GROUP_LANDING : `${ROLE_GROUP_LANDING}:${id}`;
+/**
+ * 出口 id 对应的具体角色名：显式写了 exits 的计划一律用 landing:<id>（向导与状态里的口径要一致，
+ * 否则查不到上次部署的端口）；老格式的计划（没有 exits）沿用 landing。
+ */
+export function exitRoleName(id: string, total: number, explicit = false): string {
+  if (total <= 1 && !explicit) return ROLE_GROUP_LANDING;
+  return `${ROLE_GROUP_LANDING}:${id}`;
 }
 
 /** 计划的有效出口列表：多出口时用 exits，老格式（hosts.landing）合成一个。 */
@@ -83,7 +87,7 @@ export function layoutFor(plan: Plan): RoleLayout {
     if (!relayHost) throw new Error('多出口的计划里缺少中转机（hosts.relay）');
     const total = plan.exits.length;
     const exits: ExitRole[] = plan.exits.map((spec) => ({
-      role: exitRoleName(spec.id, total),
+      role: exitRoleName(spec.id, total, true),
       spec,
     }));
     const hosts: Record<string, string> = { [relayRole]: relayHost };
