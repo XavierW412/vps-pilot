@@ -57,7 +57,12 @@ describe('Mihomo 节点', () => {
       server: node.server,
       flow: 'xtls-rprx-vision',
       servername: node.sni,
-      'reality-opts': { 'public-key': 'PUBKEY', 'short-id': 'abcd1234' },
+      'reality-opts': {
+        'public-key': 'PUBKEY',
+        'short-id': 'abcd1234',
+        // 服务端（xray 26.x）只接受 X25519MLKEM768 混合握手，客户端不开这个就认证失败
+        'support-x25519mlkem768': true,
+      },
     });
   });
 });

@@ -196,6 +196,14 @@ describe('mihomoConfigV2', () => {
     expect(cfgOf(single(true)).yaml).toContain('v1.19.22');
     expect(cfgOf(single(false)).yaml).not.toContain('v1.19.22');
   });
+
+  it('头部注明 Reality 需要 X25519MLKEM768 混合密钥交换和 Mihomo 版本下限', () => {
+    const yaml = cfgOf(single(false)).yaml;
+    const note = yaml.split('\n').find((l) => l.includes('X25519MLKEM768'));
+    expect(note).toBeDefined();
+    expect(note?.startsWith('# ')).toBe(true); // 是注释行，不会破坏 YAML
+    expect(note).toContain('v1.19.9'); // Mihomo 版本下限
+  });
 });
 
 describe('singBoxOutboundsV2', () => {
