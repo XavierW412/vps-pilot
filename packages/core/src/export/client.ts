@@ -223,6 +223,7 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
     ...(hasCdn
       ? [`CDN 备用入口使用 XHTTP，需要 Mihomo ${MIHOMO_XHTTP_MIN_VERSION} 或更新；不影响其他入口`]
       : []),
+    `Reality 入口需要客户端支持 X25519MLKEM768 混合握手（Mihomo 需支持 support-x25519mlkem768 选项，本文件已开启；sing-box 需 1.12 或更新），否则报“REALITY authentication failed”`,
     ...(opts.notes ?? []),
   ]
     .map((l) => `# ${l}\n`)

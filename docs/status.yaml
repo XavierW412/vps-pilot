@@ -19,11 +19,12 @@ done: # 当前里程碑里已完成的
   - P9 常驻服务（#21）：daemon run / check / install / status / log、host set-expiry、参照点断网判定、心跳锁
   - P8 本地 Web 界面（#22）：vps-pilot ui（127.0.0.1 + 一次性 Token + cookie、SSE 进度、向导 / 运行 / 客户端配置 / 主机 / 错题本）
   -  #24 界面登录链接修复（已合并）：浏览器预加载不再作废一次性链接、重复提交进首页、失效页给指引
-  - 真机测试第 1 轮（单机）：Ubuntu 22.04 重装机上 41 步跑通（Reality + Hysteria2 + CDN）；发现并修复 add-hysteria2 / add-cdn-inbound 的面板 JSON 形态缺陷（single-3xui 0.9.1 / relay-landing 0.5.1，PR 待合并）；记录见 docs/test-reports/2026-12-02-lisa-single.md
+  - 真机测试第 1 轮（单机）：Ubuntu 22.04 重装机上 41 步跑通（Reality + Hysteria2 + CDN）；发现并修复 add-hysteria2 / add-cdn-inbound 的面板 JSON 形态缺陷（single-3xui 0.9.1 / relay-landing 0.5.1）
+  - 客户端实测：mihomo v1.19.34 / sing-box v1.14.7 三个入口全部通（出口 IP 67.214.178.60）；修复导出的 mihomo 配置缺 support-x25519mlkem768 导致 Reality 连不上（xray 26.x 只接受 X25519MLKEM768 混合握手）；记录见 docs/test-reports/2026-12-02-lisa-single.md
 
 next: # 接下来按顺序做的
-  - 合并剧本修复 PR（single-3xui 0.9.1：面板 JSON 形态）
-  - 维护者验证客户端实际上网（mihomo / 分享链接；Reality、Hysteria2、CDN 三个入口）
+  - 合并剧本修复 PR（single-3xui 0.9.1：面板 JSON 形态）与客户端导出修复 PR（Reality ML-KEM）
+  - 维护者在自己常用客户端上验证实际上网（Windows / macOS / 手机端）
   - 真机测试②：`vps-pilot reset lisa` 后重装（还原 + 幂等）
   - 真机测试③：新 VPS 作中转 + lisa 作落地（先 reset lisa；中转自有节点 + 落地 CDN）
   - 真机测试④：Windows / macOS 安装 daemon（见 roadmap 待验证清单）
