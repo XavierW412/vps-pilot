@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { safeEqual, sessionCookieName } from './auth.js';
-import { CSP } from './server.js';
+import { AUTH_SCRIPT, CSP } from './server.js';
 import { makeTestEnv, startTest, type TestClient } from './test-helpers.js';
 
 const clients: TestClient[] = [];
@@ -12,7 +12,7 @@ afterEach(async () => {
   for (const c of clients.splice(0)) await c.srv.close();
 });
 
-async function start(opts: { staticDir?: string } = {}, login = true) {
+async function start(opts: { staticDir?: string; onLogin?: () => void } = {}, login = true) {
   const c = await startTest({ env: await makeTestEnv(), ...opts }, login);
   clients.push(c);
   return c;
@@ -108,7 +108,7 @@ describe('鉴权', () => {
     expect((await postAuth(c, c.srv.startToken)).status).toBe(403);
     const again = await fetch(`${c.base}/auth?token=${c.srv.startToken}`, { redirect: 'manual' });
     expect(again.status).toBe(403);
-    expect(await again.text()).toContain('重新运行 vps-pilot ui');
+    expect(await again.text()).toContain('vps-pilot ui --no-open');
     const none = await fetch(`${c.base}/auth`, { redirect: 'manual' });
     expect(none.status).toBe(403);
   });
@@ -122,6 +122,50 @@ describe('鉴权', () => {
     expect(r.status).toBe(303);
     expect(r.headers.get('location')).toBe('/');
     expect(r.headers.get('set-cookie')).toBeNull();
+  });
+
+  it('POST /auth 带 Origin: null 被拒（所以响应头不能用 no-referrer）', async () => {
+    const c = await start({}, false);
+    expect((await postAuth(c, c.srv.startToken, { origin: 'null' })).status).toBe(403);
+    expect((await postAuth(c, c.srv.startToken, { origin: c.base })).status).toBe(303);
+  });
+
+  it('已登录时重复 POST /auth 直接回首页；onLogin 只在真正兑换时调用一次', async () => {
+    let logins = 0;
+    const c = await start({ onLogin: () => logins++ }, false);
+    const first = await postAuth(c, c.srv.startToken);
+    expect(first.status).toBe(303);
+    const cookie = (first.headers.get('set-cookie') ?? '').split(';')[0] as string;
+    const again = await postAuth(c, c.srv.startToken, { cookie });
+    expect(again.status).toBe(303);
+    expect(again.headers.get('set-cookie')).toBeNull();
+    expect(logins).toBe(1);
+  });
+
+  it('进入页脚本：预渲染时不提交，激活后提交一次；普通打开立即提交', () => {
+    const run = (prerendering: boolean) => {
+      let submits = 0;
+      let listener: (() => void) | undefined;
+      const button = { disabled: false };
+      const form = { submit: () => submits++, querySelector: () => button };
+      const document = {
+        prerendering,
+        getElementById: (id: string) => (id === 'enter' ? form : null),
+        addEventListener: (ev: string, fn: () => void) => {
+          if (ev === 'prerenderingchange') listener = fn;
+        },
+      };
+      new Function('document', AUTH_SCRIPT)(document);
+      return { submits: () => submits, activate: () => listener?.(), button };
+    };
+    const normal = run(false);
+    expect(normal.submits()).toBe(1);
+    expect(normal.button.disabled).toBe(true);
+    const pre = run(true);
+    expect(pre.submits()).toBe(0);
+    pre.activate();
+    pre.activate();
+    expect(pre.submits()).toBe(1);
   });
 
   it('/api 无 cookie 或 cookie 错误 → 401', async () => {
