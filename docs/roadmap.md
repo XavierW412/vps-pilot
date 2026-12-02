@@ -9,7 +9,7 @@
 - 已合并：P1 方案模型与端口（#13）、P5 安全出站（#14）、P2 中转 + 落地（#15）、P3 Hysteria2（#16）、P4 CDN 备用入口（#17）、P7 错题本导出（#18）
 - 本 PR：P6 客户端导出 v2（出口 → 入口手动选择组、规则集固定 commit、每入口链接与二维码、`show <计划>`）
 - 进行中：P8 本地 Web 界面（前端 packages/ui + 后端 `vps-pilot ui`，契约 docs/specs/ui-api.md）
-- 之后：P9 常驻服务、P10 服务端后台，然后统一真机测试（新 VPS 单机；新 VPS 中转 + lisa 落地）
+- P9 常驻服务 `vps-pilot daemon` 已实现（待合并，见 D56）；之后：P10 服务端后台，然后统一真机测试（新 VPS 单机；新 VPS 中转 + lisa 落地）
 
 里程碑重排：**M2 = 方案 + 中转 + 入口 + 安全出站 + 客户端导出 + 错题本（P1–P7）**，**M3 = 界面 + 常驻服务 + 服务端（P8–P10）**；
 原 M3（中转 + 落地）并入 M2，原 M5（图形界面）并入 M3。M1 的真机验证项仍保留在下面。
@@ -49,6 +49,9 @@ M1 完成标志（维护者，记录到 docs/test-reports/，格式见 docs/test
 - [ ] Ubuntu 24.04（ssh.socket）上改端口
 
 - relay-landing（P2）：Docker 使用 nftables 后端时，`iptables -S FORWARD` 检测不到 FORWARD DROP（脚本会判为不需要放行，转发可能被拦）；`ufw route allow` 之后 `ufw status` 里 `ALLOW FWD` 行的输出格式需要真机确认（`fw_route_allows` 按 `IP 端口/协议 ALLOW FWD` 匹配）。
+- daemon（P9）：Windows 计划任务（UTF-16LE XML + VBS 无黑窗口、开机/登录自启与重启恢复）及 macOS LaunchAgent（bootstrap / bootout、KeepAlive 恢复与桌面通知）真机验证。
+- daemon（P9）：Windows 卸载 / 重装 daemon 服务后，任务管理器里没有残留的 node 进程（`schtasks /End` 只结束 wscript，需确认锁文件 pid 对应的 node 被 taskkill 结束）；常驻进程被杀后 VBS 循环 60 秒后重启。
+- daemon（P9）：休眠唤醒后 60 秒内手动执行 `daemon run`，确认原实例会退出（日志“锁已被其他实例接管”），不会两个实例并存。
 
 既有待验证项：
 

@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import * as p from '@clack/prompts';
 import {
+  daysUntil,
   exportHostKey,
   type HostRecord,
   hostSecretKeys,
@@ -22,6 +23,28 @@ function authLabel(h: HostRecord): string {
   if (h.auth === 'password') return '密码';
   if (h.auth === 'vault-key') return '密钥（本工具管理）';
   return `私钥 ${h.keyPath}`;
+}
+
+/** 解析到期日：YYYY-MM-DD（必须是真实日期）或 none（清除）；返回 undefined 表示清除，无效时抛错。 */
+export function parseExpiry(input: string): string | undefined {
+  const v = input.trim();
+  if (v.toLowerCase() === 'none') return undefined;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  const d = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : undefined;
+  if (!m || !d || d.toISOString().slice(0, 10) !== v) {
+    throw new Error('日期格式应为 YYYY-MM-DD（例如 2026-12-31），清除用 none');
+  }
+  return v;
+}
+
+/** host list 里显示的到期信息；7 天内（含已过期）高亮。 */
+export function expiryLabel(expiresAt: string | undefined, now = new Date()): string {
+  if (!expiresAt) return '';
+  const days = daysUntil(expiresAt, now);
+  if (days === undefined) return `到期 ${expiresAt}`;
+  if (days < 0) return pc.red(`已于 ${expiresAt} 到期`);
+  if (days <= 7) return pc.yellow(`${expiresAt} 到期（剩 ${days} 天）`);
+  return pc.dim(`${expiresAt} 到期`);
 }
 
 /** 连接测试：成功后记录主机指纹，返回是否为 root。 */
@@ -121,9 +144,20 @@ export function registerHostCommands(program: Command, getEnv: () => Promise<Env
       }
       for (const h of list) {
         p.log.message(
-          `${pc.bold(h.id)}  ${h.username}@${h.address}:${h.sshPort}  ${pc.dim(authLabel(h))}`,
+          `${pc.bold(h.id)}  ${h.username}@${h.address}:${h.sshPort}  ${pc.dim(authLabel(h))}  ${expiryLabel(h.expiresAt)}`.trimEnd(),
         );
       }
+    });
+
+  host
+    .command('set-expiry <id> <日期|none>')
+    .description('设置 / 清除 VPS 到期日（YYYY-MM-DD；常驻服务到期前提醒）')
+    .action(async (id: string, date: string) => {
+      const env = await getEnv();
+      const h = env.hosts.require(id);
+      const expiresAt = parseExpiry(date);
+      env.hosts.upsert({ ...h, expiresAt });
+      p.log.success(expiresAt ? `已设置 ${id} 的到期日：${expiresAt}` : `已清除 ${id} 的到期日`);
     });
 
   host

@@ -1,7 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { connect as netConnect } from 'node:net';
 import { join } from 'node:path';
-import { checkServerIdentity, connect as tlsConnect } from 'node:tls';
+import { tcpProbe, tlsProbe } from '../daemon/probe.js';
 import { failed, outcome, type RunContext, secretsOfRole } from '../engine/context.js';
 import { registerLocalAction, registerSchemeHooks } from '../engine/runner.js';
 import { buildXuiCdnInbound, type CdnNode, MIHOMO_XHTTP_MIN_VERSION } from '../export/cdn.js';
@@ -147,57 +146,6 @@ registerSchemeHooks(SCHEME_ID, {
     return { inboundJsonB64: Buffer.from(JSON.stringify(inbound)).toString('base64') };
   },
 });
-
-function tcpProbe(host: string, port: number, timeoutMs: number): Promise<string> {
-  return new Promise((resolve) => {
-    const socket = netConnect({ host, port });
-    const done = (r: string) => {
-      socket.destroy();
-      resolve(r);
-    };
-    socket.setTimeout(timeoutMs, () => done('timeout'));
-    socket.once('connect', () => done('ok'));
-    socket.once('error', (err: NodeJS.ErrnoException) => done(err.code ?? err.message));
-  });
-}
-
-/**
- * Reality 对未认证的连接会转发到伪装目标，所以用 SNI=目标 做一次普通 TLS 握手，
- * 应该拿到目标网站的真实证书。这能同时证明：端口可达、xray 在工作、Reality 配置的目标正确。
- */
-function tlsProbe(
-  host: string,
-  port: number,
-  sni: string,
-  timeoutMs: number,
-): Promise<{ ok: boolean; detail: string }> {
-  return new Promise((resolve) => {
-    const socket = tlsConnect({
-      host,
-      port,
-      servername: sni,
-      ALPNProtocols: ['h2', 'http/1.1'],
-      rejectUnauthorized: false,
-    });
-    const done = (r: { ok: boolean; detail: string }) => {
-      socket.destroy();
-      resolve(r);
-    };
-    socket.setTimeout(timeoutMs, () => done({ ok: false, detail: 'TLS 握手超时' }));
-    socket.once('secureConnect', () => {
-      const cert = socket.getPeerCertificate();
-      const identityErr = checkServerIdentity(sni, cert);
-      if (identityErr) {
-        done({ ok: false, detail: `证书与伪装目标不匹配：${identityErr.message}` });
-      } else if (!socket.authorized) {
-        done({ ok: false, detail: `证书链不受信任：${String(socket.authorizationError)}` });
-      } else {
-        done({ ok: true, detail: `握手成功，ALPN=${socket.alpnProtocol || '无'}` });
-      }
-    });
-    socket.once('error', (err) => done({ ok: false, detail: err.message }));
-  });
-}
 
 /** Node 没有 QUIC 客户端，Hysteria2（UDP）无法从本机探测；在探测日志里写明。 */
 export function udpProbeNote(ctx: RunContext): string[] {

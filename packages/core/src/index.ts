@@ -9,6 +9,7 @@ export {
   knowledgeDir,
   playbooksDir,
 } from './app.js';
+export * from './daemon/index.js';
 export type { RunContext } from './engine/context.js';
 export {
   type DeployOptions,

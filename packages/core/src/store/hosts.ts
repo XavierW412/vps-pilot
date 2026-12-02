@@ -16,6 +16,8 @@ export interface HostRecord {
   hostKey?: string;
   /** 可选：厂商名，用于匹配平台知识 */
   provider?: string;
+  /** 可选：VPS 到期日（ISO 日期 YYYY-MM-DD），常驻服务到期前提醒 */
+  expiresAt?: string;
   createdAt: string;
 }
 
