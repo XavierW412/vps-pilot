@@ -31,7 +31,12 @@ export async function startTest(
   const base = `http://127.0.0.1:${srv.port}`;
   let cookie = '';
   if (login) {
-    const r = await fetch(`${base}/auth?token=${srv.startToken}`, { redirect: 'manual' });
+    const r = await fetch(`${base}/auth`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token: srv.startToken }),
+    });
     cookie = (r.headers.get('set-cookie') ?? '').split(';')[0] as string;
   }
   return {

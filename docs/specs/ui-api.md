@@ -17,14 +17,16 @@
 1. 生成一次性启动 Token（32 字节随机，base64url）。
 2. 打印并（默认）用系统浏览器打开 `http://127.0.0.1:<port>/auth?token=<启动Token>`。
    打开浏览器用跨平台方式：Windows `cmd /c start "" <url>`、macOS `open`、Linux `xdg-open`；失败只打印提示。
-3. `GET /auth?token=` 校验成功后：作废启动 Token；生成会话 Token；`Set-Cookie: vp_session_<port>=<会话Token>; HttpOnly; SameSite=Strict; Path=/`；302 到 `/`。
-   启动 Token 错误或已用过 → 403 页面“链接已失效，请重新运行 vps-pilot ui”。
+3. 登录分两步（浏览器在地址栏粘贴网址时会预加载，只发 GET；一次性 Token 不能在 GET 上消耗）：
+   - `GET /auth?token=`：只校验、不作废。有效 → 200“进入”页（表单 `POST /auth`，由 `/auth-enter.js` 自动提交，浏览器预渲染时等用户真正打开再提交；脚本失败时用户点“进入”按钮）；
+     已带有效会话 cookie → 303 到 `/`；Token 错误或已用过 → 403 页面“链接已失效…请重新运行 vps-pilot ui”。
+   - `POST /auth`（表单字段 `token`；`Origin` 若有必须是本服务地址；已带有效会话 cookie → 直接 303 到 `/`）：作废启动 Token；生成会话 Token；`Set-Cookie: vp_session_<port>=<会话Token>; HttpOnly; SameSite=Strict; Path=/`；303 到 `/`。
 4. 之后所有 `/api/*` 请求：
    - 必须带有效的 `vp_session_<port>` cookie（cookie 名带端口，避免多个 `vps-pilot ui` 实例在 127.0.0.1 上互相覆盖），否则 401。
    - `Host` 头必须是 `127.0.0.1:<port>` 或 `localhost:<port>`（防 DNS 重绑定），否则 403。
    - 非 GET 请求：必须带 `X-VP-Request: 1` 头，且 `Origin`（若有）必须是 `http://127.0.0.1:<port>` 或 `http://localhost:<port>`，否则 403（防 CSRF）。
 5. 静态文件（前端构建产物）从 `packages/cli/dist/ui/` 提供；`/` 与未知的非 `/api` 路径返回 `index.html`（SPA）。静态文件不需要 cookie（里面没有数据）。
-   响应头：`Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`。
+   响应头：`Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: same-origin`（不能用 no-referrer：浏览器会对同源表单 POST——非 cors 模式——发 `Origin: null`，被 `POST /auth` 的来源检查拒绝；前端的 fetch 不受影响）。
 6. Ctrl+C 退出：有活动运行时打印与 CLI 相同的提示（当前步骤结束后保存进度并停止；再按一次强制退出，exit 130），中止该运行并等它真正结束后再关闭服务。
 
 ## 2. 通用格式

@@ -29,6 +29,11 @@ export class AuthStore {
     this.startToken = startToken;
   }
 
+  /** 启动 Token 是否仍然有效（不消耗）。GET /auth 只用它判断，避免浏览器预加载把 Token 用掉。 */
+  isStartTokenValid(token: string | null | undefined): boolean {
+    return !!token && this.startToken !== null && safeEqual(token, this.startToken);
+  }
+
   /** 启动 Token 换会话 Token；成功后启动 Token 立即作废。失败返回 null。 */
   redeem(token: string | null | undefined): string | null {
     if (!token || this.startToken === null || !safeEqual(token, this.startToken)) return null;

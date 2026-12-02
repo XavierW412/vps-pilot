@@ -13,7 +13,12 @@ export interface UiCliOptions {
 
 /** 启动本地界面并等待 Ctrl+C。只监听 127.0.0.1。 */
 export async function runUi(env: Env, opts: UiCliOptions = {}): Promise<void> {
-  const ui = await startUiServer({ env, port: opts.port ?? 0 });
+  const ui = await startUiServer({
+    env,
+    port: opts.port ?? 0,
+    onLogin: () =>
+      p.log.info('浏览器已用一次性链接登录（如果不是你本人操作，请按 Ctrl+C 重新运行）'),
+  });
   p.log.success(`本地界面已启动：http://127.0.0.1:${ui.port}`);
   p.log.info(
     `用这个一次性链接登录（只能用一次，不要分享）：\n${pc.cyan(ui.url)}\n按 Ctrl+C 退出（会先中止正在进行的运行）`,

@@ -30,7 +30,9 @@ export const CSP =
 const SECURITY_HEADERS = {
   'Content-Security-Policy': CSP,
   'X-Content-Type-Options': 'nosniff',
-  'Referrer-Policy': 'no-referrer',
+  // same-origin：no-referrer 会让同源表单 POST（非 cors 模式）带 Origin: null，被 POST /auth 的来源检查拒绝；
+  // 前端 fetch（cors 模式）不受影响。same-origin 下同源请求带正确 Origin，外部站点仍拿不到来源。
+  'Referrer-Policy': 'same-origin',
 } as const;
 
 const MIME: Record<string, string> = {
@@ -63,6 +65,8 @@ export interface UiServerOptions {
   startToken?: string;
   /** 向导会话空闲时间（毫秒），默认 30 分钟 */
   wizardIdleMs?: number;
+  /** 浏览器用启动 Token 登录成功时调用（CLI 在终端提示，便于看出链接被哪次打开用掉） */
+  onLogin?: () => void;
   now?: () => number;
 }
 
@@ -149,6 +153,40 @@ const page = (title: string, text: string) =>
   `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${title}</title></head>` +
   `<body style="font-family:sans-serif;max-width:32em;margin:4em auto;padding:0 1em"><h1>${title}</h1><p>${text}</p></body></html>`;
 
+const EXPIRED_TEXT =
+  '链接已失效（一次性链接已被使用或服务已重启）。如果终端显示已自动打开浏览器，请切到那个浏览器窗口；' +
+  '想在别的浏览器打开，请按 Ctrl+C 后用 vps-pilot ui --no-open 重新运行，再粘贴新打印的链接。';
+
+/** “进入”页自动提交表单的脚本（CSP 不允许内联脚本，所以单独提供）。 */
+export const AUTH_SCRIPT_PATH = '/auth-enter.js';
+export const AUTH_SCRIPT = `(function () {
+  var f = document.getElementById('enter');
+  if (!f) return;
+  var sent = false;
+  var go = function () {
+    if (sent) return;
+    sent = true;
+    var b = f.querySelector('button');
+    if (b) b.disabled = true;
+    f.submit();
+  };
+  // 浏览器预渲染时先不提交，等用户真正打开页面
+  if (document.prerendering) document.addEventListener('prerenderingchange', go, { once: true });
+  else go();
+})();
+`;
+
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+
+/** GET /auth 返回的“进入”页：表单 POST 兑换 Token；脚本自动提交，失败时用户点按钮。 */
+const enterPage = (token: string) =>
+  `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>进入 vps-pilot</title>` +
+  `<meta name="robots" content="noindex"></head>` +
+  `<body style="font-family:sans-serif;max-width:32em;margin:4em auto;padding:0 1em"><h1>正在进入 vps-pilot…</h1>` +
+  `<form id="enter" method="post" action="/auth"><input type="hidden" name="token" value="${escapeHtml(token)}">` +
+  `<p>如果页面没有自动跳转，请点击：<button type="submit">进入</button></p></form>` +
+  `<script src="${AUTH_SCRIPT_PATH}"></script></body></html>`;
+
 /** 读取请求体（上限 1 MB）。超出时停止累积并抛 413。 */
 function readBody(req: IncomingMessage): Promise<Buffer> {
   const declared = Number(req.headers['content-length']);
@@ -203,6 +241,19 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
   let port = 0;
   const allowedHosts = () => new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const allowedOrigins = () => new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
+  /** 303 回首页；带 session 时同时下发会话 cookie。 */
+  const redirectHome = (res: ServerResponse, session?: string) => {
+    res.writeHead(303, {
+      ...(session
+        ? {
+            'Set-Cookie': `${sessionCookieName(port)}=${session}; HttpOnly; SameSite=Strict; Path=/`,
+          }
+        : {}),
+      Location: '/',
+      'Cache-Control': 'no-store',
+    });
+    res.end();
+  };
 
   const serveStatic = (path: string, res: ServerResponse): void => {
     // 解码后规范化，且必须仍在 staticDir 内（防 ..、编码的 ..、绝对路径）
@@ -255,18 +306,54 @@ export async function startUiServer(opts: UiServerOptions): Promise<UiServer> {
       return;
     }
 
+    // 登录分两步：GET /auth 只显示“进入”页（不消耗 Token），页面自动 POST /auth 才兑换。
+    // 浏览器在地址栏粘贴网址时会预加载（只发 GET），一次性 Token 若在 GET 上消耗，用户真正打开时就已作废。
     if (path === '/auth' && method === 'GET') {
-      const session = auth.redeem(url.searchParams.get('token'));
-      if (!session) {
-        sendHtml(res, 403, page('链接已失效', '链接已失效，请重新运行 vps-pilot ui'));
+      if (auth.isValidSession(parseCookie(req.headers.cookie, sessionCookieName(port)))) {
+        redirectHome(res);
         return;
       }
-      res.writeHead(302, {
-        'Set-Cookie': `${sessionCookieName(port)}=${session}; HttpOnly; SameSite=Strict; Path=/`,
-        Location: '/',
+      const token = url.searchParams.get('token');
+      if (!auth.isStartTokenValid(token)) {
+        sendHtml(res, 403, page('链接已失效', EXPIRED_TEXT));
+        return;
+      }
+      sendHtml(res, 200, enterPage(token as string));
+      return;
+    }
+    if (path === '/auth' && method === 'POST') {
+      // 同一浏览器重复提交（自动提交 + 手动点按钮、两个标签页）：已登录就直接回首页
+      if (auth.isValidSession(parseCookie(req.headers.cookie, sessionCookieName(port)))) {
+        redirectHome(res);
+        return;
+      }
+      const origin = req.headers.origin;
+      if (origin !== undefined && !allowedOrigins().has(origin.toLowerCase())) {
+        sendHtml(res, 403, page('拒绝访问', '请求来源不合法'));
+        return;
+      }
+      let token: string | null = null;
+      try {
+        token = new URLSearchParams((await readBody(req)).toString('utf8')).get('token');
+      } catch {
+        token = null;
+      }
+      const session = auth.redeem(token);
+      if (!session) {
+        sendHtml(res, 403, page('链接已失效', EXPIRED_TEXT));
+        return;
+      }
+      opts.onLogin?.();
+      redirectHome(res, session);
+      return;
+    }
+    if (path === AUTH_SCRIPT_PATH && method === 'GET') {
+      res.writeHead(200, {
+        'Content-Type': 'text/javascript; charset=utf-8',
+        'Content-Length': Buffer.byteLength(AUTH_SCRIPT),
         'Cache-Control': 'no-store',
       });
-      res.end();
+      res.end(AUTH_SCRIPT);
       return;
     }
 
