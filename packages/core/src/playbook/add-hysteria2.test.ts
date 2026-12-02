@@ -158,6 +158,65 @@ function inboundB64(password = 'pw-secret-1', port = PORT) {
   ).toString('base64');
 }
 
+/**
+ * 手写的“真实面板形态”入站（照3x-ui 3.12.0 的 GET /inbounds/list 返回写）：
+ * settings / streamSettings 是对象，不是我们自己提交的字符串。
+ * 不从提交数据反推，避免“提交什么就回什么”的循环论证。
+ */
+function panelInbound(password = 'pw-secret-1', port = PORT) {
+  return {
+    id: 7,
+    up: 0,
+    down: 0,
+    total: 0,
+    remark: 'r-hy2',
+    enable: true,
+    expiryTime: 0,
+    listen: '',
+    port,
+    protocol: 'hysteria',
+    tag: `vps-pilot-hy2-${port}`,
+    settings: {
+      version: 2,
+      clients: [
+        {
+          auth: password,
+          email: `vps-pilot-hy2-${port}`,
+          limitIp: 0,
+          totalGB: 0,
+          expiryTime: 0,
+          enable: true,
+          tgId: '',
+          subId: `vps-pilot-hy2-${port}`,
+          reset: 0,
+        },
+      ],
+    },
+    streamSettings: {
+      network: 'hysteria',
+      security: 'tls',
+      externalProxy: [],
+      tlsSettings: {
+        serverName: '',
+        alpn: ['h3'],
+        certificates: [
+          {
+            certificateFile: '/etc/x-ui/vps-pilot-hy2/server.crt',
+            keyFile: '/etc/x-ui/vps-pilot-hy2/server.key',
+            useFile: true,
+          },
+        ],
+      },
+      hysteriaSettings: {
+        version: 2,
+        udpIdleTimeout: 60,
+        masquerade: { type: 'proxy', url: `https://${TARGET}` },
+      },
+    },
+    sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'] },
+  };
+}
+
 let caseNo = 0;
 
 /** 一个用例：独立的目录与假命令状态；run 可以多次调用（共享状态）。 */
@@ -342,6 +401,27 @@ describe.skipIf(!hasTools)('add-hysteria2：check 与续跑', () => {
     expect(str.run('step_check', { STUB_PANEL_STRING_FORM: '1' }).status).toBe(0);
     expect(str.run(APPLY_VERIFY, { STUB_PANEL_STRING_FORM: '1' }).status).toBe(0);
     expect(str.lines('api.log')).toEqual(['add']);
+  });
+
+  it('手写的真实面板形态（对象）-> check 满足、不删重建；auth 不同才重建', () => {
+    // 面板返回的入站按 3.12.0 的真实结构手写（不是从我们提交的数据反推）
+    const c = makeCase({ listening: true });
+    expect(c.run(APPLY_VERIFY).status).toBe(0);
+    writeFileSync(join(c.stubDir, 'inbounds.json'), JSON.stringify([panelInbound()]));
+    expect(c.run('step_check').status).toBe(0);
+    expect(c.run(APPLY_VERIFY).status).toBe(0);
+    expect(c.lines('api.log')).toEqual(['add']); // 没有删重建
+
+    // 密码变了 -> 字段不一致 -> 删除重建
+    const changed = makeCase({ listening: true });
+    expect(changed.run(APPLY_VERIFY).status).toBe(0);
+    writeFileSync(
+      join(changed.stubDir, 'inbounds.json'),
+      JSON.stringify([panelInbound('pw-secret-2')]),
+    );
+    expect(changed.run('step_check').status).toBe(1);
+    expect(changed.run('step_apply').status).toBe(0);
+    expect(changed.lines('api.log')).toEqual(['add', 'del 7', 'add']);
   });
 
   it('续跑：入站在但 UDP 放行规则丢了 -> 只补规则，不重建入站', () => {

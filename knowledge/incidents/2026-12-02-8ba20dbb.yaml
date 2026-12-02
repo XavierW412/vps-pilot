@@ -1,6 +1,6 @@
 schemaVersion: 1
 id: 2026-12-02-8ba20dbb
-status: verified
+status: absorbed
 createdAt: 2026-12-02T15:29:05.922Z
 updatedAt: 2026-12-02T15:30:27.016Z
 scheme:
@@ -69,4 +69,4 @@ fix:
     已修：single-3xui 0.9.1（PR playbook/fix-panel-json-form）。归一化过滤器放在 playbooks/lib/common.sh 的
     VP_JQ_ASOBJ，add-hysteria2.sh / add-cdn-inbound.sh / add-inbound.sh 三处统一引用。
 occurrences: 1
-absorbedIn: null
+absorbedIn: single-3xui@0.9.1, relay-landing@0.5.1

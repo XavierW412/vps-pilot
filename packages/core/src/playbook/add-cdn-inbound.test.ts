@@ -95,6 +95,62 @@ function inboundB64(path = '/PATHAAAAAAAAAAAA', port = PORT, uuid = UUID, host =
   ).toString('base64');
 }
 
+/**
+ * 手写的“真实面板形态”入站（照 3x-ui 3.12.0 的 GET /inbounds/list 返回写）：
+ * settings / streamSettings 是对象，不是我们自己提交的字符串。
+ */
+function panelInbound(path = '/PATHAAAAAAAAAAAA', port = PORT, uuid = UUID, host = HOST) {
+  return {
+    id: 9,
+    up: 0,
+    down: 0,
+    total: 0,
+    remark: 'r-cdn',
+    enable: true,
+    expiryTime: 0,
+    listen: '',
+    port,
+    protocol: 'vless',
+    tag: `vps-pilot-cdn-${port}`,
+    settings: {
+      clients: [
+        {
+          id: uuid,
+          flow: '',
+          email: `vps-pilot-cdn-${port}`,
+          limitIp: 0,
+          totalGB: 0,
+          expiryTime: 0,
+          enable: true,
+          tgId: '',
+          subId: `vps-pilot-cdn-${port}`,
+          reset: 0,
+        },
+      ],
+      decryption: 'none',
+      fallbacks: [],
+    },
+    streamSettings: {
+      network: 'xhttp',
+      security: 'tls',
+      externalProxy: [],
+      tlsSettings: {
+        serverName: host,
+        alpn: ['h2', 'http/1.1'],
+        certificates: [
+          {
+            certificateFile: `/etc/x-ui/cf-origin/${host}.crt`,
+            keyFile: `/etc/x-ui/cf-origin/${host}.key`,
+            useFile: true,
+          },
+        ],
+      },
+      xhttpSettings: { path, host, mode: 'packet-up' },
+    },
+    sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic', 'fakedns'] },
+  };
+}
+
 let caseNo = 0;
 
 function makeCase(opts: { listening?: boolean } = {}) {
@@ -229,6 +285,27 @@ describe.skipIf(!hasTools)('add-cdn-inbound：check 与续跑', () => {
     expect(str.run('step_check', { STUB_PANEL_STRING_FORM: '1' }).status).toBe(0);
     expect(str.run(APPLY_VERIFY, { STUB_PANEL_STRING_FORM: '1' }).status).toBe(0);
     expect(str.lines('api.log')).toEqual(['add']);
+  });
+
+  it('手写的真实面板形态（对象）-> check 满足、不删重建；路径变了才重建', () => {
+    // 面板返回的入站按 3.12.0 的真实结构手写（不是从我们提交的数据反推）
+    const c = makeCase({ listening: true });
+    expect(c.run(APPLY_VERIFY).status).toBe(0);
+    writeFileSync(join(c.stubDir, 'inbounds.json'), JSON.stringify([panelInbound()]));
+    expect(c.run('step_check').status).toBe(0);
+    expect(c.run(APPLY_VERIFY).status).toBe(0);
+    expect(c.lines('api.log')).toEqual(['add']); // 没有删重建
+
+    // 路径变了 -> 字段不一致 -> 删除重建
+    const changed = makeCase({ listening: true });
+    expect(changed.run(APPLY_VERIFY).status).toBe(0);
+    writeFileSync(
+      join(changed.stubDir, 'inbounds.json'),
+      JSON.stringify([panelInbound('/PATHBBBBBBBBBBBB')]),
+    );
+    expect(changed.run('step_check').status).toBe(1);
+    expect(changed.run('step_apply').status).toBe(0);
+    expect(changed.lines('api.log')).toEqual(['add', 'del 9', 'add']);
   });
 
   it('关键字段变了（路径 / UUID）-> 删除后重建', () => {

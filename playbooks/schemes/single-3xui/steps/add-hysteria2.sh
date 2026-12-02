@@ -88,7 +88,7 @@ hy2__inbound_matches() {
 # 面板返回的入站里 settings / streamSettings 的形态（排查不一致时用）
 hy2__ours_shape() {
   jq -r '"settings=\(.settings | type) streamSettings=\(.streamSettings | type)"' <<<"$1" 2>/dev/null ||
-    echo "面板返回的入站 JSON 无法解析"
+    echo "无法解析"
 }
 
 # 路径的权限恰好是给定的八进制模式（find -perm 在 GNU / BSD 上写法一致）
@@ -236,7 +236,9 @@ step_verify() {
   ours="$(hy2__ours)" || vp_fail E_XUI_API "面板 API 无法访问"
   [[ -n "$ours" ]] || vp_fail E_XUI_INBOUND_MISSING "面板里找不到入站 ${HY2_TAG}"
   [[ "$(jq -r '.enable' <<<"$ours")" == "true" ]] || vp_fail E_XUI_INBOUND_DISABLED "入站未启用"
-  hy2__inbound_matches "$ours" || vp_fail E_XUI_INBOUND_MISMATCH "面板里的 Hysteria2 入站配置与预期不一致（面板返回：$(hy2__ours_shape "$ours")）"
+  # 错误文案保持稳定（错题本按文案归一化匹配），形态信息写进日志
+  vp_log "面板返回的入站形态：$(hy2__ours_shape "$ours")"
+  hy2__inbound_matches "$ours" || vp_fail E_XUI_INBOUND_MISMATCH "面板里的 Hysteria2 入站配置与预期不一致"
   # 面板会在后台任务里重启 xray，最多等 90 秒
   if ! vp_wait_until 90 3 hy2__xray_listening; then
     vp_fail E_XRAY_NOT_LISTENING "xray 没有在 UDP ${HY2_PORT} 端口监听，查看日志：journalctl -u x-ui -n 100"
