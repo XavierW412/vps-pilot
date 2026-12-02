@@ -128,6 +128,8 @@
 - 中转 + 落地时，中转机提供 1、3 的入口；落地机直接提供 2、4（不经中转）。
 - 多个 IPv6：入口用一个固定的 v6 地址（不用临时 / 隐私地址）；需要时可以给不同设备分配不同的 v6 入口。
 - 客户端：每个出口一个**手动选择**组（`select`），入口按上表顺序排列，默认选中第 1 个；不做自动测速和自动切换（D41）。
+- **实现状态（P6，已做）**：客户端导出按“出口 → 入口”组织（`packages/core/src/export/client.ts`）：每个出口一个 `select` 组，`PROXY` 手动选出口，Mihomo 与 sing-box 都没有 url-test / urltest；
+  入口命名 `<基础名> · Reality / · Hysteria2 / · CDN 备用`，中转自有出口 `<基础名>-中转`；输出 `entries.json` 供 CLI（`show`）展示。IPv6 入口未做。
 
 ## 8. 域名规划（防止域名本身泄露信息）
 
@@ -175,6 +177,9 @@
 | Mihomo（Clash Verge Rev、FlClash 等） | MetaCubeX/meta-rules-dat（geosite / geoip，`.mrs`）                 | `geosite:cn`、`geoip:cn`、`private` 直连；可选 `category-ads-all` 拦截广告；其余 `MATCH` 代理 |
 | 备选                                  | Loyalsoldier/clash-rules                                            | 自带“白名单模式”说明，可作为第二来源                                                          |
 | Shadowrocket（小火箭）                | blackmatrix7/ios_rule_script 的 Shadowrocket 规则 + 内置 `GEOIP,CN` | 生成完整 `.conf`（含 [General] DNS、节点、策略组、规则）                                      |
+
+**实现状态（P6，已做）**：Mihomo 用 rule-providers（`.mrs`，`private` / `cn` 的 domain 与 ipcidr 共 4 个），固定到 `playbooks/versions.lock.yaml` 的 `client-rules.commit`，
+经 `testingcf.jsdelivr.net` 下载（国内可直连，所以没有加 `proxy: PROXY`）；已去掉 `geodata-mode` 与 GEOSITE / GEOIP 规则。DNS 段保持原样（`nameserver-policy` / `sniffer` / 广告拦截 / Shadowrocket 规则 / 浏览器说明尚未做）。
 
 **规则下载本身要走代理**：GitHub 在国内经常连不上，rule-providers 设置 `proxy: PROXY`（或用 jsDelivr 镜像），否则首次启动规则下载失败。
 

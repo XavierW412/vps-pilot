@@ -1,0 +1,306 @@
+/**
+ * 客户端导出 v2：出口 → 入口，全部手动选择（D37 / D41）。
+ * 每个出口一个 select 组，成员是该出口的入口（Reality → Hysteria2 → CDN，固定顺序）；
+ * 不生成任何 url-test / fallback / load-balance。
+ */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { stringify } from 'yaml';
+import {
+  type CdnNode,
+  MIHOMO_XHTTP_MIN_VERSION,
+  mihomoCdnProxy,
+  vlessXhttpShareLink,
+} from './cdn.js';
+import {
+  type Hysteria2Node,
+  hysteria2ShareLink,
+  mihomoHysteria2Proxy,
+  singBoxHysteria2Outbound,
+} from './hysteria2.js';
+import { mihomoProxy, type RealityNode, singBoxOutbound, vlessShareLink } from './reality.js';
+
+export type EntryKind = 'reality' | 'hysteria2' | 'cdn';
+
+export interface ClientEntry {
+  kind: EntryKind;
+  /** 客户端里显示的节点名（也是分享链接的 #备注） */
+  name: string;
+  /** 备用 / 慢速入口（CDN） */
+  backup: boolean;
+  shareLink: string;
+  mihomo: Record<string, unknown> & { name: string };
+  /** CDN（XHTTP）没有 sing-box 表示 */
+  singBox?: Record<string, unknown>;
+}
+
+export interface ClientExit {
+  /** 角色名：main（单机）/ landing（落地）/ relay（中转自有节点） */
+  id: string;
+  /** 出口组名 */
+  name: string;
+  entries: ClientEntry[];
+}
+
+/** 一个出口的原始节点参数；节点自带的 name 会被忽略，统一按出口名重新命名。 */
+export interface ExitSpec {
+  id: string;
+  name: string;
+  reality: RealityNode;
+  hysteria2?: Hysteria2Node;
+  cdn?: CdnNode;
+}
+
+export const ENTRY_LABELS: Record<EntryKind, string> = {
+  reality: 'Reality',
+  hysteria2: 'Hysteria2',
+  cdn: 'CDN 备用',
+};
+
+/** 入口名：`<出口名> · Reality` 等。名字里不含 IP，同一份计划多次导出保持不变。 */
+export const entryName = (exitName: string, kind: EntryKind) =>
+  `${exitName} · ${ENTRY_LABELS[kind]}`;
+
+/** 中转自有节点的出口名：`<基础名>-中转`。 */
+export const relayExitName = (baseName: string) => `${baseName}-中转`;
+
+function withFragment(link: string, name: string): string {
+  const i = link.indexOf('#');
+  return `${i < 0 ? link : link.slice(0, i)}#${encodeURIComponent(name)}`;
+}
+
+/** Mihomo 内置策略名、本工具的 PROXY 组和 sing-box 的 proxy selector：出口组不能与它们重名 */
+const RESERVED_GROUP_NAMES = new Set([
+  'proxy',
+  'direct',
+  'reject',
+  'reject-drop',
+  'pass',
+  'global',
+  'compatible',
+]);
+
+/** 出口组名与保留名冲突（不区分大小写）时加后缀“-节点”。 */
+export function safeExitName(name: string): string {
+  return RESERVED_GROUP_NAMES.has(name.trim().toLowerCase()) ? `${name}-节点` : name;
+}
+
+export function buildClientExits(input: ExitSpec[]): ClientExit[] {
+  const specs = input.map((s) => ({ ...s, name: safeExitName(s.name) }));
+  return specs.map((spec) => {
+    const entries: ClientEntry[] = [];
+    const rName = entryName(spec.name, 'reality');
+    const reality = { ...spec.reality, name: rName };
+    entries.push({
+      kind: 'reality',
+      name: rName,
+      backup: false,
+      shareLink: vlessShareLink(reality),
+      mihomo: mihomoProxy(reality) as ClientEntry['mihomo'],
+      singBox: singBoxOutbound(reality),
+    });
+    if (spec.hysteria2) {
+      const hName = entryName(spec.name, 'hysteria2');
+      const hy2 = { ...spec.hysteria2, name: hName };
+      entries.push({
+        kind: 'hysteria2',
+        name: hName,
+        backup: false,
+        shareLink: hysteria2ShareLink(hy2),
+        mihomo: mihomoHysteria2Proxy(hy2),
+        singBox: singBoxHysteria2Outbound(hy2),
+      });
+    }
+    if (spec.cdn) {
+      const cName = entryName(spec.name, 'cdn');
+      entries.push({
+        kind: 'cdn',
+        name: cName,
+        backup: true,
+        shareLink: withFragment(vlessXhttpShareLink(spec.cdn), cName),
+        mihomo: { ...mihomoCdnProxy(spec.cdn), name: cName },
+      });
+    }
+    return { id: spec.id, name: spec.name, entries };
+  });
+}
+
+/** 客户端规则集（MetaCubeX/meta-rules-dat，固定 commit），取自 playbooks/versions.lock.yaml。 */
+export interface ClientRules {
+  repo: string;
+  commit: string;
+  urlTemplate: string;
+}
+
+export const CLIENT_RULES_COMPONENT = 'client-rules';
+
+export function clientRulesFromLock(lock: {
+  components: Record<string, Record<string, string>>;
+}): ClientRules {
+  const c = lock.components[CLIENT_RULES_COMPONENT];
+  if (!c?.repo || !c.commit || !c.urlTemplate) {
+    throw new Error(
+      `versions.lock.yaml 缺少 components.${CLIENT_RULES_COMPONENT}（repo / commit / urlTemplate）`,
+    );
+  }
+  if (!/^[0-9a-f]{40}$/.test(c.commit)) {
+    throw new Error(`${CLIENT_RULES_COMPONENT}.commit 必须是 40 位 commit sha`);
+  }
+  return { repo: c.repo, commit: c.commit, urlTemplate: c.urlTemplate };
+}
+
+function ruleUrl(rules: ClientRules, path: string): string {
+  return rules.urlTemplate
+    .replaceAll('{repo}', rules.repo)
+    .replaceAll('{commit}', rules.commit)
+    .replaceAll('{path}', path);
+}
+
+/** 国内直连规则集：[名称, behavior, 仓库内路径] */
+const RULE_SETS: Array<[string, 'domain' | 'ipcidr', string]> = [
+  ['private_domain', 'domain', 'geo/geosite/private.mrs'],
+  ['private_ip', 'ipcidr', 'geo/geoip/private.mrs'],
+  ['cn_domain', 'domain', 'geo/geosite/cn.mrs'],
+  ['cn_ip', 'ipcidr', 'geo/geoip/cn.mrs'],
+];
+
+export interface MihomoOptions {
+  rules: ClientRules;
+  /** 追加到文件头的注释行 */
+  notes?: string[];
+}
+
+/** 完整的 Mihomo 配置：每个出口一个 select 组，PROXY 手动选出口，国内白名单（rule-providers）。 */
+export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string {
+  const hasCdn = exits.some((e) => e.entries.some((x) => x.kind === 'cdn'));
+  const config = {
+    'mixed-port': 7890,
+    'allow-lan': false,
+    mode: 'rule',
+    'log-level': 'info',
+    'unified-delay': true,
+    'tcp-concurrent': true,
+    dns: {
+      enable: true,
+      ipv6: false,
+      'enhanced-mode': 'fake-ip',
+      'fake-ip-range': '198.18.0.1/16',
+      'default-nameserver': ['223.5.5.5', '119.29.29.29'],
+      nameserver: ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
+      'proxy-server-nameserver': ['https://dns.alidns.com/dns-query'],
+    },
+    proxies: exits.flatMap((e) => e.entries.map((x) => x.mihomo)),
+    'proxy-groups': [
+      { name: 'PROXY', type: 'select', proxies: [...exits.map((e) => e.name), 'DIRECT'] },
+      ...exits.map((e) => ({
+        name: e.name,
+        type: 'select',
+        proxies: e.entries.map((x) => x.name),
+      })),
+    ],
+    'rule-providers': Object.fromEntries(
+      RULE_SETS.map(([name, behavior, path]) => [
+        name,
+        {
+          type: 'http',
+          format: 'mrs',
+          behavior,
+          url: ruleUrl(opts.rules, path),
+          interval: 86400,
+          path: `./rules/${name}.mrs`,
+        },
+      ]),
+    ),
+    rules: [
+      'RULE-SET,private_domain,DIRECT',
+      'RULE-SET,private_ip,DIRECT,no-resolve',
+      'RULE-SET,cn_domain,DIRECT',
+      'RULE-SET,cn_ip,DIRECT',
+      'MATCH,PROXY',
+    ],
+  };
+  const notes = [
+    ...(hasCdn
+      ? [`CDN 备用入口使用 XHTTP，需要 Mihomo ${MIHOMO_XHTTP_MIN_VERSION} 或更新；不影响其他入口`]
+      : []),
+    ...(opts.notes ?? []),
+  ]
+    .map((l) => `# ${l}\n`)
+    .join('');
+  return `# 由 vps-pilot 生成。适用于 Mihomo 内核（Clash Verge Rev、FlClash、Clash Meta for Android 等）\n# 节点全部手动选择：PROXY → 出口组 → 入口（不做自动测速 / 切换）\n${notes}${stringify(config)}`;
+}
+
+/**
+ * sing-box 出站片段数组：所有入口的出站 + 每个出口一个 selector + 一个 proxy selector。
+ * CDN（XHTTP）sing-box 不支持，不在其中。
+ */
+export function singBoxOutboundsV2(exits: ClientExit[]): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  const selectors: Record<string, unknown>[] = [];
+  for (const e of exits) {
+    const members = e.entries.filter((x) => x.singBox);
+    for (const x of members) out.push(x.singBox as Record<string, unknown>);
+    selectors.push({
+      type: 'selector',
+      tag: e.name,
+      outbounds: members.map((x) => x.name),
+      default: members[0]?.name,
+    });
+  }
+  return [
+    ...out,
+    ...selectors,
+    { type: 'selector', tag: 'proxy', outbounds: exits.map((e) => e.name) },
+  ];
+}
+
+export const ENTRIES_FILE = 'entries.json';
+
+export interface EntriesFile {
+  exits: Array<{
+    id: string;
+    name: string;
+    entries: Array<Pick<ClientEntry, 'kind' | 'name' | 'backup' | 'shareLink'>>;
+  }>;
+}
+
+/** entries.json 的内容（不含 mihomo / sing-box 字段）。 */
+export function entriesFileOf(exits: ClientExit[]): EntriesFile {
+  return {
+    exits: exits.map((e) => ({
+      id: e.id,
+      name: e.name,
+      entries: e.entries.map(({ kind, name, backup, shareLink }) => ({
+        kind,
+        name,
+        backup,
+        shareLink,
+      })),
+    })),
+  };
+}
+
+/** 读取输出目录里的 entries.json；不存在或格式不对返回 undefined（旧版输出目录）。 */
+export function readEntriesFile(outputsDir: string): EntriesFile | undefined {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(join(outputsDir, ENTRIES_FILE), 'utf8'));
+  } catch {
+    return undefined;
+  }
+  const exits = (raw as EntriesFile | undefined)?.exits;
+  if (!Array.isArray(exits)) return undefined;
+  const ok = exits.every(
+    (e) =>
+      typeof e?.id === 'string' &&
+      typeof e.name === 'string' &&
+      Array.isArray(e.entries) &&
+      e.entries.every(
+        (x) =>
+          typeof x?.name === 'string' &&
+          typeof x.shareLink === 'string' &&
+          typeof x.kind === 'string',
+      ),
+  );
+  return ok ? (raw as EntriesFile) : undefined;
+}

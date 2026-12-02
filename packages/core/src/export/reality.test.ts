@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { parse } from 'yaml';
 import { x25519KeyPair } from '../util/random.js';
 import {
   buildXuiRealityInbound,
-  mihomoConfig,
+  mihomoProxy,
   type RealityNode,
   singBoxOutbound,
   vlessShareLink,
@@ -51,19 +50,15 @@ describe('分享链接', () => {
   });
 });
 
-describe('Mihomo 配置', () => {
-  it('是合法 YAML，节点字段正确', () => {
-    const cfg = parse(mihomoConfig([node]));
-    const proxy = cfg.proxies[0];
-    expect(proxy).toMatchObject({
+describe('Mihomo 节点', () => {
+  it('字段正确', () => {
+    expect(mihomoProxy(node)).toMatchObject({
       type: 'vless',
       server: node.server,
       flow: 'xtls-rprx-vision',
       servername: node.sni,
       'reality-opts': { 'public-key': 'PUBKEY', 'short-id': 'abcd1234' },
     });
-    expect(cfg['proxy-groups'][0].proxies).toContain(node.name);
-    expect(cfg.rules.at(-1)).toBe('MATCH,PROXY');
   });
 });
 

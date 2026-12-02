@@ -1,38 +1,37 @@
 # 项目当前状态（机器可读）。`pnpm next` 读取它并打印“下一步提示”。
 # 每个开发会话结束前必须更新本文件（见 CLAUDE.md）。
 
-updatedAt: 2026-11-30
-milestone: M1 # 当前里程碑（M1…M6，见 docs/roadmap.md）
-milestoneTitle: 地基：部署计划 + 多主机并行引擎 + SSH 安全 + 链式向导
-phase: 真机验证 # 未开始 / 规划中 / 开发中 / 审查中 / 真机验证 / 已完成
+updatedAt: 2026-12-01
+milestone: M2 # 当前里程碑（本轮重排：M2 = 方案 + 中转 + 入口 + 安全出站，M3 = 界面 + 常驻服务 + 服务端，见 docs/roadmap.md）
+milestoneTitle: 核心方案：单机 / 中转 + 落地、自动入口（Reality + Hysteria2 + CDN）、安全出站、客户端导出、错题本
+phase: 开发中 # 未开始 / 规划中 / 开发中 / 审查中 / 真机验证 / 已完成
 
 done: # 当前里程碑里已完成的
-  - 前置讨论与设计（docs/specs/next-phase.md、perfection-checklist.md）
-  - 多模型编排配置（.claude/agents、docs/ai-workflow.md）
-  - PR1 部署计划模型 + 多主机方案语法
-  - PR2 多主机并行引擎（状态 v2、密钥按角色隔离）
-  - PR3 SSH 密钥登录 / 关闭密码 / 改 SSH 端口 / 导出私钥
-  - PR4 不重装的机器（只读预检、冲突检测、加强备份）
-  - PR5 链式向导 + 总览页 + plan 命令
-  - 5 个 PR 已合并进 main（#5–#9）
-  - P2 中转 + 落地接入引擎（分支 feat/relay-landing，待审查合并）：同名密钥按角色各一份、钩子按步骤来源方案、relay-landing 0.2.0、reset 撤销转发
-  - P3 Hysteria2 入口（分支 feat/hysteria2，叠在 feat/relay-landing 之上，待审查合并）：add-hysteria2 步骤、single-3xui 0.7.0、relay-landing 0.3.0、hysteria2:// / mihomo / sing-box 导出
-  - P4 Cloudflare CDN 备用入口（分支 feat/cdn-entry，叠在 feat/hysteria2 之上，待审查合并）：cloudflare 客户端 + CSR、cdn-prepare / cdn-probe 本地动作、add-cdn-inbound、common/cdn-allow、single-3xui 0.8.0、relay-landing 0.4.0、reset 0.7.0
+  - M1（PR #5–#12）：部署计划、多主机并行引擎、SSH 密钥 / 关密码 / 改端口、不重装模式、链式向导、lisa 真机修复、随机 SSH 端口
+  - P1 方案模型与端口（#13）：topology + features、计划 v2 迁移、entriesFor / 端口随机高位分配
+  - P5 安全出站与出口指纹（#14）：xray-hardening、exit-fingerprint
+  - P2 中转 + 落地接入引擎（#15）：TCP + UDP 转发、落地只放行中转、中转自有节点
+  - P3 Hysteria2 入口（#16）：3x-ui hysteria 入站、自签证书 + pinSHA256
+  - P4 Cloudflare CDN 备用入口（#17）：VLESS + XHTTP + TLS、Origin CA、回源端口只放行 CF
+  - P7 错题本导出 / 上报预览 / 多机排错串行（#18）
+  - P6 客户端导出 v2（feat/export-v2）：出口 → 入口手动选择组、去掉 AUTO、固定 commit 的规则集、每入口链接 + 二维码、show 按计划名
 
 next: # 接下来按顺序做的
-  - 维护者在 lisa 上真机验证 M1（清单见 docs/roadmap.md “待验证”）
-  - 根据测试记录修问题，M1 完成后进入 M2（完美单节点）
+  - P8 本地 Web 界面 `vps-pilot ui`：前端（packages/ui）开发中；后端（packages/cli/src/ui）待派；契约见 docs/specs/ui-api.md
+  - P9 常驻服务 `vps-pilot daemon`：入口定时检查、被墙判断、到期提醒、桌面通知、用户级服务
+  - P10 服务端后台 packages/server（Cloudflare Worker + D1）：脱敏错题 / 遥测上报、剧本版本清单
+  - 全部开发完后统一真机测试：新 VPS 单机（向导 + CDN + Hysteria2 + 安全出站）；新 VPS 作中转 + lisa 作落地（先 reset lisa）
 
-openPRs: [] # 等待维护者合并的 PR
+openPRs: [] # 等待合并的 PR（本轮由 Claude 审查 + CI 通过后直接合并）
 
 maintainerTodo: # 需要维护者在开发之外做的（未完成的）
-  - lisa 重装 Ubuntu 22.04 后用 vps-pilot new 真机验证 M1（清单见 docs/roadmap.md）
-  - Cloudflare：二次验证、SSL Full (strict)、关闭 Bot Fight Mode
-  - Cloudflare API Token（权限见 docs/roadmap.md “维护者待办”）
-  - 准备第二台 VPS（做到 M3 中转时需要）
+  - 准备一台能直连的新 VPS（单机测试，之后作中转机）
+  - Cloudflare：二次验证、域名 SSL Full (strict)、关闭 Bot Fight Mode
+  - Cloudflare API Token（只授权测试域名：Zone:Read、DNS:Edit、SSL and Certificates:Edit、Zone Settings:Read；不要发到聊天里，等工具提示时在本机输入）
+  - 更换曾在聊天里出现过的 VPS root 密码（lisa 现为仅密钥登录、SSH 端口 3333）
 
 # 继续开发时对 Claude 说的话（随状态更新）
 resumePrompt: >-
-  M1 代码已完成（PR #5–#9）。读 docs/test-reports/ 里最新的 M1 真机测试记录，按 docs/ai-workflow.md 修复发现的问题；
-  没有测试记录时，提醒我先在 lisa 上按 docs/roadmap.md 的“待验证”清单测试。
-recommendedModel: opusplan
+  按 docs/status.yaml 继续本轮核心开发：完成 P8 本地界面（前端 + 后端联调），再做 P9 常驻服务、P10 服务端；
+  每期审查 + 三平台 CI 通过后直接合并。全部完成后提醒我准备新 VPS 和 Cloudflare Token 做统一真机测试。
+recommendedModel: opus

@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { parse } from 'yaml';
 import {
   buildXuiCdnInbound,
   CDN_CERT_DIR,
@@ -7,7 +6,6 @@ import {
   mihomoCdnProxy,
   vlessXhttpShareLink,
 } from './cdn.js';
-import { mihomoConfig, type RealityNode } from './reality.js';
 
 const node: CdnNode = {
   name: 'my-node',
@@ -75,32 +73,5 @@ describe('CDN 导出', () => {
         mode: 'packet-up',
       },
     });
-  });
-
-  it('mihomoConfig：备用节点在 PROXY 选择组里、不在 AUTO 测速组里；注释写明版本要求', () => {
-    const reality: RealityNode = {
-      name: 'my-node',
-      server: '1.2.3.4',
-      port: 443,
-      uuid: node.uuid,
-      sni: 'www.example.com',
-      publicKey: 'pk',
-      shortId: 'sid',
-      fingerprint: 'chrome',
-    };
-    const yaml = mihomoConfig([reality], [], {
-      backupProxies: [mihomoCdnProxy(node)],
-      notes: ['需要 Mihomo v1.19.22 或更新'],
-    });
-    expect(yaml).toContain('# 需要 Mihomo v1.19.22 或更新');
-    const cfg = parse(yaml) as {
-      proxies: Array<{ name: string }>;
-      'proxy-groups': Array<{ name: string; proxies: string[] }>;
-    };
-    expect(cfg.proxies.map((p) => p.name)).toEqual(['my-node', 'my-node-cdn']);
-    expect(cfg['proxy-groups'].find((g) => g.name === 'PROXY')?.proxies).toContain('my-node-cdn');
-    expect(cfg['proxy-groups'].find((g) => g.name === 'AUTO')?.proxies).toEqual(['my-node']);
-    // 不传备用节点时与以前一致
-    expect((parse(mihomoConfig([reality])) as { proxies: unknown[] }).proxies).toHaveLength(1);
   });
 });

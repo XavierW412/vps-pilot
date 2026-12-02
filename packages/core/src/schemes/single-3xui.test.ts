@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -145,7 +145,7 @@ describe('single-3xui：Hysteria2', () => {
     expect(links).toHaveLength(2);
     expect(links[0]?.startsWith('vless://')).toBe(true);
     expect(links[1]).toBe(
-      `hysteria2://${password}@10.0.0.9:24680/?sni=www.microsoft.com&insecure=0&pinSHA256=${PIN}#vps-pilot-reality-hy2`,
+      `hysteria2://${password}@10.0.0.9:24680/?sni=www.microsoft.com&insecure=0&pinSHA256=${PIN}#${encodeURIComponent('vps-pilot-reality · Hysteria2')}`,
     );
     expect(readFileSync(join(res.outputsDir, 'share-link.txt'), 'utf8').trim()).toBe(links[0]);
 
@@ -153,8 +153,8 @@ describe('single-3xui：Hysteria2', () => {
       proxies: Array<Record<string, unknown>>;
     };
     expect(mihomo.proxies.map((p) => `${p.name}:${p.type}:${p.server}:${p.port}`)).toEqual([
-      'vps-pilot-reality:vless:10.0.0.9:24680',
-      'vps-pilot-reality-hy2:hysteria2:10.0.0.9:24680',
+      'vps-pilot-reality · Reality:vless:10.0.0.9:24680',
+      'vps-pilot-reality · Hysteria2:hysteria2:10.0.0.9:24680',
     ]);
     expect(mihomo.proxies[1]).toMatchObject({
       fingerprint: 'ab'.repeat(32),
@@ -164,7 +164,7 @@ describe('single-3xui：Hysteria2', () => {
     const outs = JSON.parse(
       readFileSync(join(res.outputsDir, 'sing-box-outbounds.json'), 'utf8'),
     ) as Array<{ type: string; tls: { certificate?: string } }>;
-    expect(outs.map((o) => o.type)).toEqual(['vless', 'hysteria2']);
+    expect(outs.map((o) => o.type)).toEqual(['vless', 'hysteria2', 'selector', 'selector']);
     expect(outs[1]?.tls.certificate).toBe(PEM);
     // 单节点文件仍只含 Reality
     expect(
@@ -172,12 +172,49 @@ describe('single-3xui：Hysteria2', () => {
     ).toBe('vless');
   });
 
+  it('导出文件齐全（0600），entries.json 按出口分组', async () => {
+    const h = await makeHarness({ root: playbooksDir(), hosts: { solo: '10.0.0.9' } });
+    h.net.rules['solo/common/probe/system'] = { out: ['::fact::os_family=apt', '::result::ok'] };
+    h.net.rules['solo/single-3xui/add-hysteria2'] = { out: hy2Facts };
+    const res = await h.orch.run(soloPlan());
+    expect(res.ok, res.message).toBe(true);
+    const files = [
+      'share-link.txt',
+      'share-links.txt',
+      'entries.json',
+      'mihomo.yaml',
+      'sing-box-outbounds.json',
+      'sing-box-outbound.json',
+    ];
+    for (const f of files) {
+      expect(existsSync(join(res.outputsDir, f)), f).toBe(true);
+      if (process.platform !== 'win32') {
+        expect(statSync(join(res.outputsDir, f)).mode & 0o777, f).toBe(0o600);
+      }
+    }
+    const entries = JSON.parse(readFileSync(join(res.outputsDir, 'entries.json'), 'utf8'));
+    expect(entries.exits).toHaveLength(1);
+    expect(entries.exits[0]).toMatchObject({ id: 'main', name: 'vps-pilot-reality' });
+    expect(
+      entries.exits[0].entries.map((e: { kind: string; backup: boolean }) => [e.kind, e.backup]),
+    ).toEqual([
+      ['reality', false],
+      ['hysteria2', false],
+    ]);
+    const mihomo = readFileSync(join(res.outputsDir, 'mihomo.yaml'), 'utf8');
+    expect(mihomo).toContain('RULE-SET,cn_domain,DIRECT');
+    expect(mihomo).toContain('@d937cf3145c4e086d941df59fe718ae4b583e2a8/geo/geosite/cn.mrs');
+    expect(mihomo).not.toContain('url-test');
+  });
+
   it('缺 Hysteria2 事实：只导出 Reality，并给出警告（不失败）', async () => {
     const h = await makeHarness({ root: playbooksDir(), hosts: { solo: '10.0.0.9' } });
     h.net.rules['solo/common/probe/system'] = { out: ['::fact::os_family=apt', '::result::ok'] };
     const res = await h.orch.run(soloPlan());
     expect(res.ok, res.message).toBe(true);
-    expect(existsSync(join(res.outputsDir, 'share-links.txt'))).toBe(false);
+    expect(
+      readFileSync(join(res.outputsDir, 'share-links.txt'), 'utf8').trim().split('\n'),
+    ).toHaveLength(1);
     const mihomo = parse(readFileSync(join(res.outputsDir, 'mihomo.yaml'), 'utf8')) as {
       proxies: unknown[];
     };

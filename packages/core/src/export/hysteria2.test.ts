@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { parse } from 'yaml';
 import {
   buildXuiHysteria2Inbound,
   HY2_CERT_FILE,
@@ -10,7 +9,6 @@ import {
   pinColonUpper,
   singBoxHysteria2Outbound,
 } from './hysteria2.js';
-import { mihomoConfig } from './reality.js';
 
 const PIN_HEX = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const PIN_COLON = (PIN_HEX.toUpperCase().match(/../g) as string[]).join(':');
@@ -141,35 +139,6 @@ describe('mihomoHysteria2Proxy', () => {
       fingerprint: PIN_HEX,
       alpn: ['h3'],
     });
-  });
-
-  it('mihomoConfig：额外节点排在 Reality 之后，并进入分组', () => {
-    const cfg = parse(
-      mihomoConfig(
-        [
-          {
-            name: 'r',
-            server: '1.1.1.1',
-            port: 1,
-            uuid: 'u',
-            sni: 's',
-            publicKey: 'p',
-            shortId: 'i',
-            fingerprint: 'chrome',
-          },
-        ],
-        [mihomoHysteria2Proxy(node)],
-      ),
-    ) as {
-      proxies: Array<{ name: string; type: string }>;
-      'proxy-groups': Array<{ name: string; proxies: string[] }>;
-    };
-    expect(cfg.proxies.map((p) => `${p.name}:${p.type}`)).toEqual([
-      'r:vless',
-      'vps-pilot-relay-hy2:hysteria2',
-    ]);
-    expect(cfg['proxy-groups'][0]?.proxies).toEqual(['r', 'vps-pilot-relay-hy2', 'DIRECT']);
-    expect(cfg['proxy-groups'][1]?.proxies).toEqual(['r', 'vps-pilot-relay-hy2']);
   });
 });
 
