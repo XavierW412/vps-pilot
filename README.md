@@ -42,7 +42,14 @@ vps-pilot deploy           # 快捷方式：单机推荐配置直接部署
 vps-pilot show <主机>      # 查看节点配置和二维码
 vps-pilot tunnel <主机>    # 通过 SSH 隧道打开 3x-ui 面板
 vps-pilot incidents        # 查看错题本
+vps-pilot daemon check     # 立即巡检一次所有入口（TCP / TLS / CDN；Hysteria2 的 UDP 无法从本机检测）
+vps-pilot daemon install   # 安装为用户级服务：入口疑似被墙 / VPS 到期时发桌面通知（uninstall / status / log / run）
+vps-pilot host set-expiry <主机> <YYYY-MM-DD|none>   # 记录 VPS 到期日，提前 7 / 3 / 1 天提醒
 ```
+
+> 巡检说明：本机开着全局代理 / TUN 模式时，探测走的可能是代理出口，结果不一定准确；
+> “疑似被墙”需要有 CDN 备用入口才能和“宕机”区分。常驻服务运行期间日常手动查看用 `daemon check` 即可；加 `--notify` 会与常驻进程共用历史和通知状态（可能多记一次历史或重复通知）。
+> 断网判定：一轮里所有目标都失败时，会再连几个与 VPS 无关的参照点（默认 `223.5.5.5:443`、`www.baidu.com:443`、`1.1.1.1:443`，可在 `daemon/config.json` 的 `referenceHosts` 里改）；任一可连就按 VPS 故障处理（记历史、通知），全不通才判为本机断网，本轮不记录、不通知。
 
 ## 文档
 

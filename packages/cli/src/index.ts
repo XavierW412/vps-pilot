@@ -3,6 +3,7 @@ import * as p from '@clack/prompts';
 import { APP_NAME, APP_VERSION, cachedNoticeLine, HostKeyMismatchError } from '@vps-pilot/core';
 import { Command } from 'commander';
 import pc from 'picocolors';
+import { registerDaemonCommands, runCheck } from './commands/daemon.js';
 import { deployInteractive, printOutputs, registerDeployCommands } from './commands/deploy.js';
 import { registerExecCommand } from './commands/exec.js';
 import { addHostInteractive, registerHostCommands } from './commands/host.js';
@@ -54,6 +55,7 @@ async function mainMenu(): Promise<void> {
     { value: 'deploy', label: '部署节点（快捷方式）' },
     { value: 'show', label: '查看节点配置' },
     { value: 'tunnel', label: '打开 3x-ui 面板（SSH 隧道）' },
+    { value: 'check', label: '入口巡检' },
     { value: 'host', label: '添加主机' },
     { value: 'provider', label: '添加模型供应商' },
     { value: 'quit', label: '退出' },
@@ -80,6 +82,9 @@ async function mainMenu(): Promise<void> {
       }
       break;
     }
+    case 'check':
+      await runCheck();
+      break;
     case 'host':
       await addHostInteractive(env);
       break;
@@ -106,6 +111,7 @@ registerIncidentCommands(program, getEnv);
 registerTelemetryCommands(program, getEnv);
 registerVersionCommand(program, getEnv);
 registerExecCommand(program, getEnv);
+registerDaemonCommands(program);
 
 program.parseAsync(process.argv).catch((err: unknown) => {
   if (err instanceof CancelledError) {
