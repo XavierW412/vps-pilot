@@ -366,8 +366,10 @@ async function exportMulti(ctx: RunContext, withParams: Record<string, string>) 
 }
 
 registerLocalAction('export-reality', async (ctx, _step, withParamsIn) => {
-  // 多出口（1 中转 + N 落地机）：按出口分组导出
-  if ((ctx.exits?.length ?? 0) > 1) {
+  // 计划里显式写了 exits（多出口格式，只有一个出口也算）：按出口分组导出
+  // 直连 / CDN / 经中转 这些入口按每个出口自己的开关决定
+  // 老格式的计划（没有 exits）走下面的老路径，命名保持不变
+  if (ctx.explicitExits && (ctx.exits?.length ?? 0) > 0) {
     return exportMulti(ctx, withParamsIn);
   }
   // 一个出口（老格式）：从中转机与出口补齐连接参数

@@ -36,6 +36,8 @@ export interface RunContext {
   relayRole?: string;
   /** 全部出口的清单："对外端口 落地机IP 落地机端口"（分号分隔），用于按计划裁剪转发规则 */
   exitList?: string;
+  /** 计划里是否显式写了 exits（老格式的计划没有，导出走老路径） */
+  explicitExits?: boolean;
   scheme: LoadedScheme;
   state: DeploymentState;
   /** 当前 SSH 连接。断线重连后会被替换，所以每次使用都要从 ctx 上取 */

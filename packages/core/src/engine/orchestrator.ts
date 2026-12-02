@@ -1050,6 +1050,7 @@ export class Orchestrator {
       exits: layout.exits,
       relayRole: layout.relayRole,
       // 全部出口的清单（转发步骤按它裁剪历史残留规则）
+      explicitExits: (plan.exits?.length ?? 0) > 0,
       exitList: layout.exits
         .map((e) => {
           const host = p.roleHosts[e.role];

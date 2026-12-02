@@ -136,6 +136,24 @@ describe('relay-landing 多出口（1 中转 + 2 落地机）', () => {
     expect(viaRelay.some((p) => p.port === 24002 && p.server === '10.0.0.1')).toBe(true);
   });
 
+  it('导出：只有一个出口时也按出口分组（直连 / CDN 不会被丢掉）', async () => {
+    const h = await setup();
+    const res = await h.orch.run(
+      multiPlan({
+        exits: [
+          { id: 'racknerd', host: 'h-rack', relayPort: '24001', direct: 'true', cdn: 'true' },
+        ],
+        systemState: { 'h-relay': 'fresh', 'h-rack': 'fresh' },
+      }),
+    );
+    expect(res.ok, res.message).toBe(true);
+    const entries = readEntriesFile(res.outputsDir);
+    const names = (entries?.exits ?? []).flatMap((e) => e.entries.map((x) => x.name));
+    expect(names.join(' ')).toContain('直连 Reality');
+    expect(names.join(' ')).toContain('CDN 备用');
+    expect(names.join(' ')).toContain('经中转 Reality');
+  });
+
   it('导出：每个出口一组，入口按 直连 / CDN / 经中转 分开', async () => {
     const h = await setup();
     const res = await h.orch.run(multiPlan());

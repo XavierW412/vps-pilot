@@ -25,6 +25,19 @@ relay__landing_ip() {
   fi
 }
 
+# 解析一个地址（IP 原样返回，域名解析成 IPv4）；解析不出来返回 1
+relay__resolve_ip() {
+  local a="$1" out
+  if [[ "$a" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    printf '%s' "$a"
+    return 0
+  fi
+  out="$(getent ahostsv4 "$a" | awk 'NR == 1 {print $1}')"
+  [[ -n "$out" ]] || return 1
+  printf '%s' "$out"
+  return 0
+}
+
 # FORWARD 放行方式：ufw 已开启（适配层）→ ufw；否则 iptables 的 FORWARD 默认 DROP（例如 Docker）→ iptables；否则 none。
 # nftables 里一个 base chain 的 accept 不能阻止其他链（ufw / Docker 的 iptables 规则）的 drop，
 # 所以不在本表里放行，而是在对方的防火墙里加规则。
@@ -48,19 +61,21 @@ relay__exits_read() {
 # WITH_EXITS 是本次计划的全部出口（"对外端口 落地机IP 落地机端口" 分号分隔）：
 # 文件里不在清单中的行会被丢弃，计划里删掉的出口不会留下残留转发规则。
 relay__exits_write() {
-  local ip="$1" tmp port lip lport
+  local ip="$1" tmp port lip lport resolved
   mkdir -p "$RELAY_DIR"
   # 临时文件放在同一个目录：mv 是原子替换
   tmp="$(mktemp "${RELAY_DIR}/.relay-exits.XXXXXX")"
   if [[ -n "${WITH_EXITS:-}" ]]; then
     # 本次计划的清单是权威：计划里删掉的出口不会留下残留规则
+    # 清单里的地址可能是域名：nft 规则只认 IP，这里逐条解析
     while read -r port lip lport; do
       [[ -n "$port" ]] || continue
       if [[ "$port" == "$WITH_LISTEN_PORT" ]]; then
-        printf '%s %s %s\n' "$port" "$ip" "$WITH_LANDING_PORT"
+        resolved="$ip"
       else
-        printf '%s %s %s\n' "$port" "$lip" "$lport"
+        resolved="$(relay__resolve_ip "$lip")" || vp_fail E_RELAY_RESOLVE "无法解析落地机地址：${lip}"
       fi
+      printf '%s %s %s\n' "$port" "$resolved" "$lport"
     done < <(printf '%s\n' "${WITH_EXITS//;/$'\n'}") | sort -n >"$tmp"
   else
     {
