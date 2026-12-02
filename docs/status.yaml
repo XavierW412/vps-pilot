@@ -1,7 +1,7 @@
 # 项目当前状态（机器可读）。`pnpm next` 读取它并打印“下一步提示”。
 # 每个开发会话结束前必须更新本文件（见 CLAUDE.md）。
 
-updatedAt: 2026-12-01
+updatedAt: 2026-12-02
 milestone: M3 # 当前里程碑（本轮重排：M2 = 方案 + 中转 + 入口 + 安全出站，M3 = 界面 + 常驻服务 + 服务端，见 docs/roadmap.md）
 milestoneTitle: 核心开发完成（M2 方案 / 入口 / 安全出站 / 导出 / 错题本 + M3 界面 / 常驻服务 / 服务端），等待统一真机测试
 phase: 真机验证 # 未开始 / 规划中 / 开发中 / 审查中 / 真机验证 / 已完成
@@ -18,23 +18,28 @@ done: # 当前里程碑里已完成的
   - P10 服务端后台（#20）：packages/server（Worker + D1）、telemetry upload / endpoint、update-check
   - P9 常驻服务（#21）：daemon run / check / install / status / log、host set-expiry、参照点断网判定、心跳锁
   - P8 本地 Web 界面（#22）：vps-pilot ui（127.0.0.1 + 一次性 Token + cookie、SSE 进度、向导 / 运行 / 客户端配置 / 主机 / 错题本）
+  -  #24 界面登录链接修复（已合并）：浏览器预加载不再作废一次性链接、重复提交进首页、失效页给指引
+  - 真机测试第 1 轮（单机）：Ubuntu 22.04 重装机上 41 步跑通（Reality + Hysteria2 + CDN）；发现并修复 add-hysteria2 / add-cdn-inbound 的面板 JSON 形态缺陷（single-3xui 0.9.1 / relay-landing 0.5.1，PR 待合并）；记录见 docs/test-reports/2026-12-02-lisa-single.md
 
 next: # 接下来按顺序做的
-  - 统一真机测试①：新 VPS 单机（向导 + CDN + Hysteria2 + 安全出站），客户端实际上网
-  - 统一真机测试②：新 VPS 作中转 + lisa 作落地（先 reset lisa；中转自有节点 + 落地 CDN）
-  - 统一真机测试③：`vps-pilot ui` 走完整流程；Windows / macOS 安装 daemon（见 roadmap 待验证清单）
+  - 合并剧本修复 PR（single-3xui 0.9.1：面板 JSON 形态）
+  - 维护者验证客户端实际上网（mihomo / 分享链接；Reality、Hysteria2、CDN 三个入口）
+  - 真机测试②：`vps-pilot reset lisa` 后重装（还原 + 幂等）
+  - 真机测试③：新 VPS 作中转 + lisa 作落地（先 reset lisa；中转自有节点 + 落地 CDN）
+  - 真机测试④：Windows / macOS 安装 daemon（见 roadmap 待验证清单）
   - 按 docs/test-feedback.md 记录结果，开发会话据此修复
 
 openPRs: [] # 等待合并的 PR（本轮由 Claude 审查 + CI 通过后直接合并）
 
 maintainerTodo: # 需要维护者在开发之外做的（未完成的）
-  - 准备一台能直连的新 VPS（单机测试，之后作中转机）
-  - Cloudflare：二次验证、域名 SSL Full (strict)、关闭 Bot Fight Mode
+  - 客户端导入 mihomo.yaml / 分享链接，验证 Reality、Hysteria2、CDN 三个入口实际上网
+  - 准备第二台 VPS（做中转机；单机用的 67.214.178.60 之后也可作中转）
+  - Cloudflare：二次验证、关闭 Bot Fight Mode（本 zone 未开启该功能；SSL 模式已改为 Full (strict)）
   - Cloudflare API Token（只授权测试域名：Zone:Read、DNS:Edit、SSL and Certificates:Edit、Zone Settings:Read；不要发到聊天里，等工具提示时在本机输入）
-  - 更换曾在聊天里出现过的 VPS root 密码（lisa 现为仅密钥登录、SSH 端口 3333）
+  - 更换曾在聊天里出现过的 VPS root 密码（lisa 现为仅密钥登录、SSH 端口 16498）
 
 # 继续开发时对 Claude 说的话（随状态更新）
 resumePrompt: >-
-  先读 AGENTS.md 和 docs/handoffs/next-agent-brief.md。核心开发（M2 + M3）已全部合并；
-  先把清理清单列给我确认，然后带我做统一真机测试第 1 轮（新 VPS 单机：向导 + CDN + Hysteria2 + 安全出站）。
+  先读 AGENTS.md 和 docs/handoffs/next-agent-brief.md。真机测试第 1 轮（单机）已完成，
+  发现的剧本缺陷已修（PR 待合并）；下一步：维护者验证客户端上网 -> reset 后重装 -> 中转 + 落地。
 recommendedModel: opus

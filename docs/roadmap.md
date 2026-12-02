@@ -50,11 +50,13 @@ M1 完成标志（维护者，记录到 docs/test-reports/，格式见 docs/test
 - [ ] Ubuntu 24.04（ssh.socket）上改端口
 
 - relay-landing（P2）：Docker 使用 nftables 后端时，`iptables -S FORWARD` 检测不到 FORWARD DROP（脚本会判为不需要放行，转发可能被拦）；`ufw route allow` 之后 `ufw status` 里 `ALLOW FWD` 行的输出格式需要真机确认（`fw_route_allows` 按 `IP 端口/协议 ALLOW FWD` 匹配）。
+- single-3xui（单机）：Ubuntu 22.04（重装）上 41 步跑通（Reality + Hysteria2 + CDN 备用入口）；Cloudflare Origin CA 证书与橙云 A 记录实测可用；`add-hysteria2` 的面板 JSON 形态缺陷已修（single-3xui 0.9.1 / relay-landing 0.5.1），见 docs/test-reports/2026-12-02-lisa-single.md。待验证：客户端实际上网、`reset` 后重装、Ubuntu 24.04 / Debian。
 - daemon（P9）：Windows 计划任务（UTF-16LE XML + VBS 无黑窗口、开机/登录自启与重启恢复）及 macOS LaunchAgent（bootstrap / bootout、KeepAlive 恢复与桌面通知）真机验证。
 - daemon（P9）：Windows 卸载 / 重装 daemon 服务后，任务管理器里没有残留的 node 进程（`schtasks /End` 只结束 wscript，需确认锁文件 pid 对应的 node 被 taskkill 结束）；常驻进程被杀后 VBS 循环 60 秒后重启。
 - daemon（P9）：休眠唤醒后 60 秒内手动执行 `daemon run`，确认原实例会退出（日志“锁已被其他实例接管”），不会两个实例并存。
-- ui（P8）：登录链接——Chrome / Edge 粘贴链接能进入；自动打开浏览器后再把链接贴到别的浏览器会显示“已失效”（预期，提示用 `--no-open`）；终端在登录成功时打印“浏览器已用一次性链接登录”。
+- ui（P8）：登录链接（#24 修复后）——浏览器预加载不会再作废一次性链接；已登录的浏览器再打开旧链接直接进首页，不报“已失效”；链接真的失效时页面提示切到自动打开的浏览器窗口，或用 `--no-open` 重新运行；终端在登录成功时打印“浏览器已用一次性链接登录”。
 - ui（P8）：首次添加主机先只取指纹、确认后才发送密码（真实 VPS 上确认）；`vps-pilot ui` 在 Windows / macOS / Linux 上自动打开浏览器；向导 → 部署 → 客户端配置 → 还原完整走一遍。
+  （✅ 2026-12-02 Linux 上：向导 → 部署（SSE 进度）→ 客户端配置已走通，见 docs/test-reports/2026-12-02-lisa-single.md；待验证：界面里的“添加主机”先取指纹再发密码、Windows / macOS 自动打开浏览器、界面里的“还原”）
 - server（P10）：首次部署前 `pnpm dlx wrangler dev` 本地验证 Worker 入口与 D1 迁移；部署后 `telemetry endpoint <url>` → `telemetry upload --dry-run` → 正式上传 → admin 接口能看到聚合。
 
 既有待验证项：
