@@ -62,6 +62,14 @@
 - [ ] CDN 备用入口在客户端是否可用（XHTTP，需 mihomo ≥ v1.19.22）
 - [ ] `vps-pilot reset lisa`（还原）后再部署能否跑通
 
+## 顺带验证的（同一台 VPS / 本机 Linux）
+
+- `vps-pilot daemon check`（一次性巡检）：Reality 握手成功（ALPN=h2）、CDN 备用握手成功（HTTP 404 = 已到达 xray）、SSH 16498 端口 TCP 通；Hysteria2（UDP）本机无法检测，跳过。
+- `vps-pilot daemon install`（Linux）：写成 systemd **用户**服务 `~/.config/systemd/user/vps-pilot-daemon.service`，
+  `systemctl --user enable --now` 后状态 `active (running)`，日志有“常驻巡检启动”“巡检完成：1 个出口，0 条通知”。
+  默认只在你登录期间运行；未登录也要跑需要自己执行 `loginctl enable-linger $USER`（需要权限）。
+- 部署后的 SSH：仅密钥登录、端口 16498。本机生成的私钥可用 `vps-pilot host export-key lisa` 导出（`~/vps-pilot-test1` 里的私钥别删）。
+
 ## 备注
 
 - 本轮只测了“全新重装的 Ubuntu 22.04 / apt 系 / root 密码登录”这一种环境。
