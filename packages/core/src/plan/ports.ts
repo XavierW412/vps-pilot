@@ -1,3 +1,4 @@
+import { exitRoleName } from '../engine/roles.js';
 import { resolveInputs } from '../playbook/inputs.js';
 import type { LoadedScheme } from '../playbook/types.js';
 import { randomPort } from '../util/random.js';
@@ -13,7 +14,7 @@ export const CDN_PORT_CHOICES = [2053, 2083, 2087, 2096, 8443];
 /** Cloudflare 能代理的 HTTPS 端口全集（用户自己填写 cdnPort 时的合法范围）。 */
 export const CLOUDFLARE_HTTPS_PORTS = [443, 2053, 2083, 2087, 2096, 8443];
 
-type PlanShape = Pick<Plan, 'topology' | 'features' | 'hosts'>;
+type PlanShape = Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'>;
 
 /** 方案里一个端口输入占用哪台机器的端口。 */
 export interface PortSlot {
@@ -42,15 +43,28 @@ export function portSlots(plan: PlanShape, scheme?: Pick<LoadedScheme, 'def'>): 
     role: string,
     applicable: boolean,
     cloudflareOnly = false,
+    hostId?: string,
   ): PortSlot => ({
     input,
     role,
-    hostId: plan.hosts[role],
+    hostId: hostId ?? plan.hosts[role],
     applicable,
     ...(cloudflareOnly ? { cloudflareOnly } : {}),
   });
   let slots: PortSlot[];
-  if (plan.topology === 'relay') {
+  const exits = plan.exits ?? [];
+  if (plan.topology === 'relay' && exits.length) {
+    // 多出口：每个落地机有自己的节点端口与（可选）CDN 回源端口；中转机上有各出口的转发端口
+    slots = [
+      slot('relayOwnPort', 'relay', plan.features.relayOwnNode),
+      ...exits.map((e) =>
+        slot('landingPort', exitRoleName(e.id, exits.length), true, false, e.host),
+      ),
+      ...exits
+        .filter((e) => e.cdn === 'true')
+        .map((e) => slot('cdnPort', exitRoleName(e.id, exits.length), true, true, e.host)),
+    ];
+  } else if (plan.topology === 'relay') {
     slots = [
       slot('relayPort', 'relay', true),
       slot('landingPort', 'landing', true),
@@ -63,7 +77,10 @@ export function portSlots(plan: PlanShape, scheme?: Pick<LoadedScheme, 'def'>): 
   }
   if (scheme) {
     const first = scheme.def.hosts[0] ?? mainRole(plan);
+    // 多出口时中转端口在每个出口里（exits[].relayPort），全局的 relayPort 用不到
+    const skip = new Set(plan.topology === 'relay' && exits.length ? ['relayPort'] : []);
     for (const [name, def] of Object.entries(scheme.def.inputs)) {
+      if (skip.has(name)) continue;
       if (def.type === 'port' && !slots.some((s) => s.input === name)) {
         slots.push(slot(name, first, true));
       }

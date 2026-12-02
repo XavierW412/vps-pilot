@@ -48,7 +48,27 @@ export interface ClientExit {
   entries: ClientEntry[];
 }
 
-/** 一个出口的原始节点参数；节点自带的 name 会被忽略，统一按出口名重新命名。 */
+/** 一个出口里的一个入口（客户端里的一条节点）。 */
+export interface ClientEntrySpec {
+  kind: EntryKind;
+  /** 入口标签后缀（默认用 kind 的中文名；例如“经中转 Reality”“直连 Hysteria2”） */
+  label?: string;
+  reality?: RealityNode;
+  hysteria2?: Hysteria2Node;
+  cdn?: CdnNode;
+}
+
+/** 一个出口（客户端里的一个选择组）的原始参数。 */
+export interface ClientExitSpec {
+  id: string;
+  name: string;
+  entries: ClientEntrySpec[];
+}
+
+/**
+ * 一个出口的原始节点参数（老结构：主入口 + 可选 Hysteria2 / CDN）。
+ * 节点自带的 name 会被忽略，统一按出口名重新命名。
+ */
 export interface ExitSpec {
   id: string;
   name: string;
@@ -91,44 +111,72 @@ export function safeExitName(name: string): string {
   return RESERVED_GROUP_NAMES.has(name.trim().toLowerCase()) ? `${name}-节点` : name;
 }
 
-export function buildClientExits(input: ExitSpec[]): ClientExit[] {
-  const specs = input.map((s) => ({ ...s, name: safeExitName(s.name) }));
-  return specs.map((spec) => {
+/** 入口名：`<出口名> · <标签>`。名字里不含 IP，同一份计划多次导出保持不变。 */
+export const entryLabel = (kind: EntryKind, label?: string): string => label ?? ENTRY_LABELS[kind];
+
+/** 出口 + 入口 → 客户端里的节点名。 */
+export const entryNameOf = (exitName: string, kind: EntryKind, label?: string): string =>
+  `${exitName} · ${entryLabel(kind, label)}`;
+
+/**
+ * 把出口定义变成客户端里的出口组（每组若干入口）。
+ * 一个出口可以有多个入口：直连、经中转、CDN 备用……
+ */
+export function buildClientExitsFrom(input: ClientExitSpec[]): ClientExit[] {
+  return input.map((spec) => {
+    const name = safeExitName(spec.name);
     const entries: ClientEntry[] = [];
-    const rName = entryName(spec.name, 'reality');
-    const reality = { ...spec.reality, name: rName };
-    entries.push({
-      kind: 'reality',
-      name: rName,
-      backup: false,
-      shareLink: vlessShareLink(reality),
-      mihomo: mihomoProxy(reality) as ClientEntry['mihomo'],
-      singBox: singBoxOutbound(reality),
-    });
-    if (spec.hysteria2) {
-      const hName = entryName(spec.name, 'hysteria2');
-      const hy2 = { ...spec.hysteria2, name: hName };
-      entries.push({
-        kind: 'hysteria2',
-        name: hName,
-        backup: false,
-        shareLink: hysteria2ShareLink(hy2),
-        mihomo: mihomoHysteria2Proxy(hy2),
-        singBox: singBoxHysteria2Outbound(hy2),
-      });
+    for (const e of spec.entries) {
+      if (e.reality) {
+        const n = entryNameOf(name, e.kind, e.label);
+        const reality = { ...e.reality, name: n };
+        entries.push({
+          kind: e.kind,
+          name: n,
+          backup: false,
+          shareLink: vlessShareLink(reality),
+          mihomo: mihomoProxy(reality) as ClientEntry['mihomo'],
+          singBox: singBoxOutbound(reality),
+        });
+      }
+      if (e.hysteria2) {
+        const n = entryNameOf(name, 'hysteria2', e.label ? `${e.label} Hysteria2` : undefined);
+        const hy2 = { ...e.hysteria2, name: n };
+        entries.push({
+          kind: 'hysteria2',
+          name: n,
+          backup: false,
+          shareLink: hysteria2ShareLink(hy2),
+          mihomo: mihomoHysteria2Proxy(hy2),
+          singBox: singBoxHysteria2Outbound(hy2),
+        });
+      }
+      if (e.cdn) {
+        const n = entryNameOf(name, 'cdn', e.label);
+        entries.push({
+          kind: 'cdn',
+          name: n,
+          backup: true,
+          shareLink: withFragment(vlessXhttpShareLink(e.cdn), n),
+          mihomo: { ...mihomoCdnProxy(e.cdn), name: n },
+        });
+      }
     }
-    if (spec.cdn) {
-      const cName = entryName(spec.name, 'cdn');
-      entries.push({
-        kind: 'cdn',
-        name: cName,
-        backup: true,
-        shareLink: withFragment(vlessXhttpShareLink(spec.cdn), cName),
-        mihomo: { ...mihomoCdnProxy(spec.cdn), name: cName },
-      });
-    }
-    return { id: spec.id, name: spec.name, entries };
+    return { id: spec.id, name, entries };
   });
+}
+
+/** 老结构（一个出口 = 主入口 + 可选 Hysteria2 / CDN）→ 新结构。 */
+export function buildClientExits(input: ExitSpec[]): ClientExit[] {
+  return buildClientExitsFrom(
+    input.map((s) => ({
+      id: s.id,
+      name: s.name,
+      entries: [
+        { kind: 'reality' as const, reality: s.reality, hysteria2: s.hysteria2, cdn: s.cdn },
+      ],
+    })),
+  );
 }
 
 /** 客户端规则集（MetaCubeX/meta-rules-dat，固定 commit），取自 playbooks/versions.lock.yaml。 */

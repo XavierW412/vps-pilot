@@ -6,6 +6,8 @@ import { registerLocalAction, registerSchemeHooks } from '../engine/runner.js';
 import { buildXuiCdnInbound, type CdnNode, MIHOMO_XHTTP_MIN_VERSION } from '../export/cdn.js';
 import {
   buildClientExits,
+  buildClientExitsFrom,
+  type ClientExitSpec,
   clientRulesFromLock,
   ENTRIES_FILE,
   type ExitSpec,
@@ -241,7 +243,145 @@ export function cdnNodeFor(
   return { name: baseName, hostname, port, uuid: sec.cdnClientUuid, path: `/${sec.cdnPath}` };
 }
 
-registerLocalAction('export-reality', async (ctx, _step, withParams) => {
+/**
+ * 多出口（1 中转 + N 落地机）的客户端配置：
+ * 每个出口一组，组里有「经中转」「直连」（允许时）「CDN 备用」（开了时）几个入口；
+ * 中转机自己的节点单独一组。
+ */
+export function multiExitSpecs(
+  ctx: RunContext,
+  withParams: Record<string, string>,
+): ClientExitSpec[] {
+  const exits = ctx.exits ?? [];
+  const relayRole = ctx.relayRole;
+  const relayHost = relayRole ? ctx.roleHosts[relayRole] : undefined;
+  const landingPort = Number(ctx.state.inputs.landingPort);
+  const specs: ClientExitSpec[] = [];
+
+  for (const ex of exits) {
+    const sec = secretsOfRole(ctx, ex.role);
+    const facts = ctx.state.facts[ex.role] ?? {};
+    const host = ctx.roleHosts[ex.role];
+    const entries: ClientExitSpec['entries'] = [];
+
+    // 经中转：连中转机的转发端口，出口 IP 是这台落地机
+    if (relayHost && sec.clientUuid && sec.realityPublicKey && sec.realityShortId) {
+      const reality = realityNode(
+        ctx,
+        {},
+        {
+          server: relayHost.address,
+          port: ex.spec.relayPort,
+          exitRole: ex.role,
+          name: ex.spec.id,
+        },
+      );
+      const hy2 = hysteria2NodeFor(ctx, reality, ex.role);
+      entries.push({ kind: 'reality', label: '经中转 Reality', reality, hysteria2: hy2 });
+    }
+
+    // 直连：连落地机自己的地址和节点端口
+    if (isTruthy(ex.spec.direct) && host && sec.clientUuid && sec.realityPublicKey) {
+      const reality = realityNode(
+        ctx,
+        {},
+        {
+          server: host.address,
+          port: String(landingPort),
+          exitRole: ex.role,
+          name: ex.spec.id,
+        },
+      );
+      const hy2 = hysteria2NodeFor(ctx, reality, ex.role);
+      entries.push({ kind: 'reality', label: '直连 Reality', reality, hysteria2: hy2 });
+    }
+
+    // CDN 备用：不经中转，直接回源到这台落地机
+    if (isTruthy(ex.spec.cdn)) {
+      const cdn = cdnNodeFor(
+        ctx,
+        { ...withParams, exitRole: ex.role, cdnEnabled: 'true' },
+        ex.spec.id,
+      );
+      if (cdn) entries.push({ kind: 'cdn', label: 'CDN 备用', cdn });
+    }
+
+    specs.push({ id: ex.spec.id, name: ex.spec.id, entries });
+  }
+
+  // 中转机自己的节点（出口 IP 是中转机）
+  if (isTruthy(withParams.ownEnabled ?? 'false') && relayRole && relayHost) {
+    const ownPort = Number(ctx.state.inputs[withParams.ownPortInput ?? 'relayOwnPort']);
+    const reality = realityNode(
+      ctx,
+      {},
+      {
+        server: relayHost.address,
+        port: String(ownPort),
+        exitRole: relayRole,
+        name: relayHost.id,
+      },
+    );
+    const hy2 = hysteria2NodeFor(ctx, reality, relayRole);
+    specs.push({
+      id: relayHost.id,
+      name: relayHost.id,
+      entries: [{ kind: 'reality', label: '直连 Reality', reality, hysteria2: hy2 }],
+    });
+  }
+  return specs;
+}
+
+/** 多出口的导出（写到输出目录，返回 ok）。 */
+async function exportMulti(ctx: RunContext, withParams: Record<string, string>) {
+  const specs = multiExitSpecs(ctx, withParams);
+  const exits = buildClientExitsFrom(specs);
+  const entries = exits.flatMap((e) => e.entries);
+  if (!entries.length) return failed('E_EXPORT', '没有可导出的入口');
+  const rules = clientRulesFromLock(ctx.scheme.lock);
+  mkdirSync(ctx.outputsDir, { recursive: true });
+  const json = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`;
+  const files: Record<string, string> = {
+    'share-link.txt': `${(entries[0] as (typeof entries)[number]).shareLink}\n`,
+    'share-links.txt': `${entries.map((x) => x.shareLink).join('\n')}\n`,
+    [ENTRIES_FILE]: json(entriesFileOf(exits)),
+    'mihomo.yaml': mihomoConfigV2(exits, { rules }),
+    'sing-box-outbounds.json': json(singBoxOutboundsV2(exits)),
+    'sing-box-outbound.json': json(
+      singBoxOutbound({
+        ...(specs[0]?.entries[0]?.reality as RealityNode),
+        name: entries[0]?.name ?? '',
+      }),
+    ),
+  };
+  for (const [name, content] of Object.entries(files)) {
+    writeFileSync(join(ctx.outputsDir, name), content, { mode: 0o600 });
+  }
+  const warnings: string[] = [];
+  for (const e of exits) {
+    const kinds = e.entries.map((x) => x.name).join('、');
+    warnings.push(`出口 ${e.name}：${kinds}`);
+  }
+  return outcome('ok', { facts: { exported_at: new Date().toISOString() }, warnings });
+}
+
+registerLocalAction('export-reality', async (ctx, _step, withParamsIn) => {
+  // 多出口（1 中转 + N 落地机）：按出口分组导出
+  if ((ctx.exits?.length ?? 0) > 1) {
+    return exportMulti(ctx, withParamsIn);
+  }
+  // 一个出口（老格式）：从中转机与出口补齐连接参数
+  let withParams = withParamsIn;
+  if (ctx.exits?.length === 1) {
+    const ex = ctx.exits[0] as NonNullable<typeof ctx.exits>[number];
+    const relayHost = ctx.relayRole ? ctx.roleHosts[ctx.relayRole] : undefined;
+    withParams = {
+      ...withParams,
+      server: withParams.server ?? relayHost?.address ?? '',
+      port: withParams.port || ex.spec.relayPort,
+      exitRole: withParams.exitRole ?? ex.role,
+    };
+  }
   const nodes = exportNodes(ctx, withParams);
   const primary = nodes[0] as RealityNode;
   if (nodes.some((n) => !n.sni || !Number.isInteger(n.port) || n.port <= 0)) {

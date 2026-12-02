@@ -1,7 +1,8 @@
 /**
- * 参数模板：${inputs.x}、${facts.x}、${lock.a.b.c}、${host.x}、${hosts.<角色>.x}、${security.x}、${features.x}；
+ * 参数模板：${inputs.x}、${facts.x}、${lock.a.b.c}、${host.x}、${hosts.<角色>.x}、${security.x}、${features.x}、${exit.x}；
  * ${facts.<角色>.x} 在第一段是角色名时取该角色的事实，否则整个路径是当前主机的事实键。
  * 事实路径末尾加 ? 表示可缺省：事实还不存在时取空串（例如 ${facts.relay.relay_egress_ip?}），不报错。
+ * ${exit.x} 取当前出口（落地机）的属性（多出口方案里每个落地机不同）。
  * 解析结果统一是字符串：数组用逗号连接；对象（值为数组）用 "k:v1,v2;k2:..." 表示。
  */
 export interface TemplateContext {
@@ -20,6 +21,8 @@ export interface TemplateContext {
   security?: Record<string, string>;
   /** 部署计划的可选配置（featuresTemplateValues 的结果：'true' / 'false'） */
   features?: Record<string, string>;
+  /** 当前出口（落地机）：id、host、address、relayPort、direct、cdn */
+  exit?: Record<string, string>;
 }
 
 function stringify(value: unknown): string {
@@ -84,6 +87,9 @@ export function resolveTemplate(template: string, ctx: TemplateContext): string 
           break;
         case 'lock':
           value = lookup(ctx.lock, parts);
+          break;
+        case 'exit':
+          value = ctx.exit?.[path];
           break;
         default:
           throw new Error(`未知的模板作用域：${whole}`);

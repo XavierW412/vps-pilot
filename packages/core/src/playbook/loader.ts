@@ -163,7 +163,16 @@ function resolveStage(stage: Stage, def: SchemeDef, root: string): ResolvedStage
     if (seen.has(s.key)) throw new Error(`步骤重复：${s.key}（stage ${stage.stage}）`);
     seen.add(s.key);
   }
-  return { id: stage.stage, on: isLocal ? 'local' : onList, whenRaw: stage.when, steps };
+  if (stage.forEach !== undefined && !def.hosts.includes(stage.forEach)) {
+    throw new Error(`stage ${stage.stage} 的 forEach 引用了不存在的角色组：${stage.forEach}`);
+  }
+  return {
+    id: stage.stage,
+    on: isLocal ? 'local' : onList,
+    whenRaw: stage.when,
+    forEach: stage.forEach,
+    steps,
+  };
 }
 
 /** 读取方案并把 pipeline 展开成阶段和扁平的步骤列表。 */

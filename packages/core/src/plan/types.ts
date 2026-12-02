@@ -72,6 +72,26 @@ export const CdnSchema = z
   .strict();
 export type CdnConfig = z.infer<typeof CdnSchema>;
 
+/**
+ * 一个出口（落地机）。中转 + 落地方案支持多个出口：每台落地机有自己的节点端口、
+ * 在中转机上的转发端口，以及是否允许直连 / 是否开 CDN 备用入口。
+ */
+export const ExitSpecSchema = z
+  .object({
+    /** 出口 id（kebab-case），用于角色名、导出分组名 */
+    id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+    /** 落地机的主机 id */
+    host: z.string().min(1),
+    /** 中转机上对外的转发端口（TCP + UDP 同号），客户端连中转机的这个端口 */
+    relayPort: z.string().regex(/^\d+$/),
+    /** 落地机的节点端口是否允许直连（true = 直连 + 中转都允许；false = 只允许中转机连） */
+    direct: z.enum(['true', 'false']).default('false'),
+    /** 是否给这个出口开 Cloudflare CDN 备用入口（不经中转） */
+    cdn: z.enum(['true', 'false']).default('false'),
+  })
+  .strict();
+export type ExitSpec = z.infer<typeof ExitSpecSchema>;
+
 export const PlanSchema = z
   .object({
     schemaVersion: z.literal(2),
@@ -81,6 +101,11 @@ export const PlanSchema = z
     scheme: z.string(),
     /** 角色 → 主机 id */
     hosts: z.record(z.string(), z.string()),
+    /**
+     * 中转方案的出口列表（落地机）。有它时 hosts 里只写中转机（hosts.relay），
+     * 每个出口的落地机由 exits[].host 指定。没写时按老格式：hosts.landing 是唯一的落地机。
+     */
+    exits: z.array(ExitSpecSchema).max(8).optional(),
     /** 主机 id → 系统状态 */
     systemState: z.record(z.string(), SystemStateSchema).default({}),
     // zod 4 的 default 不会再解析默认值，用 prefault 才能得到内层的全部默认值

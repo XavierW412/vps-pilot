@@ -49,18 +49,31 @@ describe('旧写法', () => {
 describe('relay-landing 正式方案', () => {
   const s = loadScheme('relay-landing');
 
-  it('解析为 6 个 stage，on 正确', () => {
+  it('解析为 7 个 stage，on 正确', () => {
     expect(s.stages.map((x) => [x.id, x.on])).toEqual([
       ['prepare', ['relay', 'landing']],
       ['landing', ['landing']],
       ['relay-own', ['relay']],
       ['relay', ['relay']],
       ['lockdown', ['landing']],
+      ['finish-probe', 'local'],
       ['finish', 'local'],
     ]);
     expect(s.stages[2]?.whenRaw).toBe('${features.relayOwnNode}');
     expect(s.stages[4]?.whenRaw).toBeUndefined();
     expect(s.steps).toEqual(s.stages.flatMap((x) => x.steps));
+  });
+
+  it('多出口：relay / finish-probe 阶段对每个出口各跑一次', () => {
+    expect(s.stages[3]?.forEach).toBe('landing');
+    expect(s.stages[5]?.forEach).toBe('landing');
+    // 中转转发与探测的参数按出口取（${exit.*}）
+    const fwd = s.stages[3]?.steps.find((x) => x.key === 'relay-landing/relay-forward');
+    expect(fwd?.withRaw?.listenPort).toBe('${exit.relayPort}');
+    expect(fwd?.withRaw?.landingAddress).toBe('${exit.address}');
+    const probe = s.stages[5]?.steps.find((x) => x.key.endsWith('/client-probe'));
+    expect(probe?.withRaw?.port).toBe('${exit.relayPort}');
+    expect(probe?.withRaw?.exitRole).toBe('${exit.role}');
   });
 
   it('use 展开：key、脚本路径、with 合并、origin（落地机与中转自有节点各用自己的端口）', () => {

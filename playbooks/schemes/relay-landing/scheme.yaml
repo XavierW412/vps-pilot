@@ -1,11 +1,13 @@
 id: relay-landing
-version: 0.5.1
+version: 0.6.0
 title: 中转 + 落地（nftables 转发 + VLESS Reality）
 description: |
   落地机部署 3x-ui + VLESS Reality + Hysteria2（UDP）；中转机用 nftables 把端口（TCP + UDP）四层转发到落地机。
   客户端连接中转机，Reality 握手在客户端和落地机之间完成，中转机不解密、没有落地机的节点密钥。
   可选：落地机再加 Cloudflare CDN 备用入口（不经中转；回源端口只放行 Cloudflare 网段）。
   可选：中转机自己也部署 Reality + Hysteria2 节点（出口 IP 是中转机，使用中转机自己的密钥）。
+  支持多个落地机（出口）：每台落地机有自己的节点端口、在中转机上的转发端口，可以分别选择
+  “只允许中转连”或“直连 + 中转都允许”，也可以分别开 CDN 备用入口。
 hosts: [relay, landing]
 
 # 这个方案的剧本目前真正实现了什么；入口、向导选项、总览都按它过滤。
@@ -22,7 +24,7 @@ inputs:
   landingPort:
     type: port
     title: 落地机节点端口
-    description: 落地机上 Reality（TCP）与 Hysteria2（UDP）监听的端口。默认在 20000–29999 随机分配。
+    description: 落地机上 Reality（TCP）与 Hysteria2（UDP）监听的端口。默认在 20000–29999 随机分配。多个落地机用同一个端口号也没关系（在不同的机器上）。
     random: { min: 20000, max: 29999 }
   relayOwnPort:
     type: port
@@ -113,7 +115,7 @@ pipeline:
       - module: common/exit-fingerprint
       # CDN 回源端口先只放行 Cloudflare 网段（独立 nft 表，与 landing-allow-relay 互不影响），早于任何入站监听
       - module: common/cdn-allow
-        when: ${features.cdn}
+        when: ${exit.cdn}
         with:
           ports: ${inputs.cdnPort}
           cidrs: ${lock.components.cloudflare.ipv4}
@@ -129,9 +131,9 @@ pipeline:
           inboundPort: ${inputs.landingPort}
       # CDN 备用入口：local 步骤在 landing 阶段里照常执行（ctx 是落地机角色），证书 / 私钥只进落地机的脚本
       - use: single-3xui/cdn-prepare
-        when: ${features.cdn}
+        when: ${exit.cdn}
       - use: single-3xui/add-cdn-inbound
-        when: ${features.cdn}
+        when: ${exit.cdn}
         with:
           cdnPort: ${inputs.cdnPort}
           cdnHostname: ${facts.cdn_hostname}
@@ -162,6 +164,7 @@ pipeline:
   # 第 4 阶段：中转机把 relayPort（TCP + UDP）转发到落地机
   - stage: relay
     on: relay
+    forEach: landing
     steps:
       - step: relay-forward
         title: 配置 nftables 转发到落地机（TCP + UDP）
@@ -170,8 +173,8 @@ pipeline:
         timeoutSec: 300
         estimateSec: 15
         with:
-          listenPort: ${inputs.relayPort}
-          landingAddress: ${hosts.landing.address}
+          listenPort: ${exit.relayPort}
+          landingAddress: ${exit.address}
           landingPort: ${inputs.landingPort}
 
   # 第 5 阶段：落地机节点端口只接受中转机，放在转发配好之后，避免中转机连通性检查被拦
@@ -180,7 +183,7 @@ pipeline:
     on: landing
     steps:
       - step: landing-allow-relay
-        title: 节点端口只接受中转机连接（TCP + UDP）
+        title: 节点端口只接受中转机连接（TCP + UDP）；允许直连的出口不限制来源
         script: steps/landing-allow-relay.sh
         risk: normal
         timeoutSec: 120
@@ -192,10 +195,13 @@ pipeline:
           relayEgressIp: ${facts.relay.relay_egress_ip?}
           landingAddress: ${host.address}
           ports: ${inputs.landingPort}
+          # 出口允许直连（true）时不限制来源；否则只放行中转机
+          allowDirect: ${exit.direct}
 
   # 第 6 阶段：本机验证（经中转机）并导出。本地步骤的密钥取自 exitRole 对应的角色
-  - stage: finish
+  - stage: finish-probe
     on: local
+    forEach: landing
     steps:
       - step: client-probe
         title: 从本机经中转机验证连通性
@@ -205,8 +211,21 @@ pipeline:
         estimateSec: 3
         with:
           server: ${hosts.relay.address}
-          port: ${inputs.relayPort}
-          exitRole: landing
+          port: ${exit.relayPort}
+          exitRole: ${exit.role}
+      - step: cdn-probe
+        title: 从本机经 Cloudflare 验证落地机的 CDN 入口
+        local: cdn-probe
+        risk: safe
+        timeoutSec: 90
+        estimateSec: 5
+        when: ${exit.cdn}
+        with:
+          cdnPort: ${inputs.cdnPort}
+          exitRole: ${exit.role}
+  - stage: finish
+    on: local
+    steps:
       - step: client-probe-own
         title: 从本机验证中转机自己的节点
         local: client-probe
@@ -218,16 +237,6 @@ pipeline:
           server: ${hosts.relay.address}
           port: ${inputs.relayOwnPort}
           exitRole: relay
-      - step: cdn-probe
-        title: 从本机经 Cloudflare 验证落地机的 CDN 入口
-        local: cdn-probe
-        risk: safe
-        timeoutSec: 90
-        estimateSec: 5
-        when: ${features.cdn}
-        with:
-          cdnPort: ${inputs.cdnPort}
-          exitRole: landing
       - step: export
         title: 导出客户端配置（地址为中转机）
         local: export-reality
@@ -235,9 +244,8 @@ pipeline:
         timeoutSec: 30
         estimateSec: 3
         with:
+          # 连接地址与端口由导出动作按出口自己算（多出口时每个出口的中转端口不同）
           server: ${hosts.relay.address}
-          port: ${inputs.relayPort}
-          exitRole: landing
           ownEnabled: ${features.relayOwnNode}
           ownRole: relay
           ownPortInput: relayOwnPort

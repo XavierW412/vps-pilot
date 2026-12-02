@@ -21,7 +21,29 @@ function hostFields(h: HostRecord): Record<string, string> {
   return { id: h.id, address: h.address, sshPort: String(h.sshPort), username: h.username };
 }
 
-function templateCtx(ctx: RunContext): TemplateContext {
+/**
+ * 当前出口（落地机）的模板属性：id、host、address、relayPort、direct、cdn。
+ * 步骤自己带 exitRole（forEach 阶段）就用它，否则用当前角色的出口。
+ */
+function exitFields(ctx: RunContext, exitRole?: string): Record<string, string> | undefined {
+  const exits = ctx.exits ?? [];
+  if (!exits.length) return undefined;
+  const role = exitRole ?? ctx.role;
+  const found = exits.find((e) => e.role === role);
+  if (!found) return undefined;
+  const host = ctx.roleHosts[found.role];
+  return {
+    id: found.spec.id,
+    role: found.role,
+    host: found.spec.host,
+    address: host?.address ?? '',
+    relayPort: found.spec.relayPort,
+    direct: found.spec.direct,
+    cdn: found.spec.cdn,
+  };
+}
+
+function templateCtx(ctx: RunContext, step?: ResolvedStep): TemplateContext {
   return {
     inputs: ctx.state.inputs,
     facts: ctx.facts,
@@ -32,23 +54,28 @@ function templateCtx(ctx: RunContext): TemplateContext {
     roleFacts: ctx.state.facts,
     security: ctx.security,
     features: ctx.features,
+    exit: exitFields(ctx, step?.exitRole),
   };
 }
 
 /** 求值 when 条件（步骤或阶段的）；undefined 视为真。 */
-export function evalWhen(ctx: RunContext, whenRaw: string | undefined): boolean {
-  return whenRaw === undefined || isTruthy(resolveTemplate(whenRaw, templateCtx(ctx)));
+export function evalWhen(
+  ctx: RunContext,
+  whenRaw: string | undefined,
+  step?: ResolvedStep,
+): boolean {
+  return whenRaw === undefined || isTruthy(resolveTemplate(whenRaw, templateCtx(ctx, step)));
 }
 
 export function resolveWith(ctx: RunContext, step: ResolvedStep): Record<string, string> {
-  const tctx = templateCtx(ctx);
+  const tctx = templateCtx(ctx, step);
   return Object.fromEntries(
     Object.entries(step.withRaw).map(([k, v]) => [k, resolveTemplate(v, tctx)]),
   );
 }
 
 export function shouldRun(ctx: RunContext, step: ResolvedStep): boolean {
-  return evalWhen(ctx, step.whenRaw);
+  return evalWhen(ctx, step.whenRaw, step);
 }
 
 function remoteShell(ctx: RunContext): string {

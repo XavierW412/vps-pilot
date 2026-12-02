@@ -1,3 +1,4 @@
+import { layoutFor } from '../engine/roles.js';
 import type { LoadedScheme } from '../playbook/types.js';
 import type { HostStore } from '../store/hosts.js';
 import { CLOUDFLARE_HTTPS_PORTS, nodePortUses, resolvePlanInputs } from './ports.js';
@@ -15,23 +16,32 @@ export function validatePlan(
     errors.push(`计划的方案（${plan.scheme}）与加载的方案（${scheme.def.id}）不一致`);
   }
 
-  const roles = Object.keys(plan.hosts);
+  // 角色展开：单机 = main；中转 = relay + 每个出口（多出口时落地机各有角色）
+  const layout = layoutFor(plan);
+  const roles = Object.keys(layout.hosts);
   for (const r of scheme.def.hosts) {
-    if (!roles.includes(r)) errors.push(`缺少角色的主机：${r}`);
+    // 角色组（landing）在多出口时展开成多个具体角色，只要有一个出口就有主机
+    const group = layout.groups[r];
+    if (!group?.length) errors.push(`缺少角色的主机：${r}`);
   }
   for (const r of roles) {
-    if (!scheme.def.hosts.includes(r)) errors.push(`方案没有这个角色：${r}`);
+    // 角色是否被方案认可：方案直接声明的角色，或某个角色组展开出来的具体角色
+    const schemeRoles = new Set(scheme.def.hosts);
+    const fromGroup = Object.entries(layout.groups).some(
+      ([group, members]) => schemeRoles.has(group) && members.includes(r),
+    );
+    if (!schemeRoles.has(r) && !fromGroup) errors.push(`方案没有这个角色：${r}`);
   }
 
   const byHost = new Map<string, string>();
-  for (const [role, id] of Object.entries(plan.hosts)) {
+  for (const [role, id] of Object.entries(layout.hosts)) {
     if (!hosts.get(id)) errors.push(`找不到主机：${id}（角色 ${role}）`);
     const prev = byHost.get(id);
     if (prev !== undefined) errors.push(`主机 ${id} 不能同时担任两个角色：${prev}、${role}`);
     else byHost.set(id, role);
   }
 
-  const hostIds = new Set(Object.values(plan.hosts));
+  const hostIds = new Set(Object.values(layout.hosts));
   for (const id of hostIds) {
     if (!(id in plan.systemState)) errors.push(`缺少主机的系统状态（fresh / existing）：${id}`);
   }
@@ -45,6 +55,30 @@ export function validatePlan(
     errors.push(
       `拓扑 ${plan.topology} 需要 ${wantRoles} 台主机，但方案 ${scheme.def.id} 有 ${scheme.def.hosts.length} 个角色`,
     );
+  }
+  // 出口（中转方案的落地机）：id 不重复、主机不与中转机重复、转发端口不重复
+  if (plan.exits?.length) {
+    if (plan.topology !== 'relay') errors.push('只有中转方案才能有多个出口');
+    const seenId = new Set<string>();
+    const seenPort = new Map<string, string>();
+    for (const e of plan.exits) {
+      if (seenId.has(e.id)) errors.push(`出口 id 重复：${e.id}`);
+      seenId.add(e.id);
+      const port = Number(e.relayPort);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        errors.push(`出口 ${e.id} 的中转端口不合法：${e.relayPort}`);
+      }
+      const prev = seenPort.get(e.relayPort);
+      if (prev) errors.push(`出口 ${e.id} 和 ${prev} 用了同一个中转端口：${e.relayPort}`);
+      else seenPort.set(e.relayPort, e.id);
+      if (e.host === plan.hosts.relay) {
+        errors.push(`出口 ${e.id} 的落地机不能是中转机自己`);
+      }
+      if (!plan.systemState[e.host]) {
+        errors.push(`缺少主机的系统状态（fresh / existing）：${e.host}`);
+      }
+    }
+    if (plan.hosts.landing) errors.push('计划里同时写了 hosts.landing 和 exits，请只写一种');
   }
   if (
     Object.values(SCHEME_BY_TOPOLOGY).includes(plan.scheme) &&
