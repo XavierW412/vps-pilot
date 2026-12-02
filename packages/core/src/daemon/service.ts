@@ -8,10 +8,10 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { dirname, join, posix, resolve, win32 } from 'node:path';
+import { dirname, posix, resolve, win32 } from 'node:path';
 import { dataDir as defaultDataDir } from '../app.js';
 import { lockHeartbeatFresh, lockPath, pidAlive, readLockPid } from './lock.js';
-import { daemonDir, readState } from './state.js';
+import { readState } from './state.js';
 
 export const SERVICE_NAME = 'vps-pilot-daemon';
 export const LAUNCHD_LABEL = 'io.github.vps-pilot.daemon';
@@ -88,7 +88,7 @@ export function systemdUnit(spec: ServiceSpec): string {
 }
 
 export const systemdUnitPath = (home: string) =>
-  join(home, '.config', 'systemd', 'user', `${SERVICE_NAME}.service`);
+  posix.join(home, '.config', 'systemd', 'user', `${SERVICE_NAME}.service`);
 
 // ---- launchd ----
 
@@ -105,7 +105,7 @@ export function launchdPlist(spec: ServiceSpec): string {
   const args = [spec.node, spec.cli, ...runArgs(spec)]
     .map((a) => `    <string>${xmlEscape(a)}</string>`)
     .join('\n');
-  const log = xmlEscape(join(daemonDir(spec.dataDir), 'daemon.log'));
+  const log = xmlEscape(posix.join(spec.dataDir, 'daemon', 'daemon.log'));
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -135,7 +135,7 @@ export function launchdPlist(spec: ServiceSpec): string {
 }
 
 export const launchdPlistPath = (home: string) =>
-  join(home, 'Library', 'LaunchAgents', `${LAUNCHD_LABEL}.plist`);
+  posix.join(home, 'Library', 'LaunchAgents', `${LAUNCHD_LABEL}.plist`);
 
 // ---- Windows ----
 
