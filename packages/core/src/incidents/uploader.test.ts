@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -181,5 +181,36 @@ describe('normalizeEndpoint', () => {
     expect(() => normalizeEndpoint('ftp://x.y')).toThrow();
     expect(() => normalizeEndpoint('not a url')).toThrow();
     expect(() => normalizeEndpoint('https://u:p@srv.example.net')).toThrow('用户名');
+  });
+});
+
+describe('TelemetryStore 读取手动改过的地址', () => {
+  it('非 https 视为未配置，尾斜杠被去掉', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vp-up-'));
+    const store = new TelemetryStore(dir);
+    writeFileSync(
+      join(dir, 'telemetry.json'),
+      JSON.stringify({ enabled: true, endpoint: 'http://srv.example.net' }),
+    );
+    expect(store.get().endpoint).toBeUndefined();
+    writeFileSync(
+      join(dir, 'telemetry.json'),
+      JSON.stringify({ enabled: true, endpoint: 'https://srv.example.net/' }),
+    );
+    expect(store.get().endpoint).toBe('https://srv.example.net');
+  });
+
+  it('uploader 对 http 地址不发请求（no-endpoint）', async () => {
+    const { uploader, store, calls } = setup({ endpoint: 'https://srv.example.net' });
+    writeFileSync(
+      join(
+        (store as unknown as { path: string }).path.replace(/telemetry\.json$/, ''),
+        'telemetry.json',
+      ),
+      JSON.stringify({ enabled: true, endpoint: 'http://srv.example.net' }),
+    );
+    const r = await uploader.upload();
+    expect(r.status).toBe('no-endpoint');
+    expect(calls).toHaveLength(0);
   });
 });

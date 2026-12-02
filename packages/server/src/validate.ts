@@ -112,8 +112,10 @@ export function parseIncidentBundle(body: unknown): IncidentUpload {
       if (v === undefined || v === null) continue;
       env[k.slice(0, 32)] = str(v, `${p}.env.${k}`, 100);
     }
+    const id = str(x.id, `${p}.id`, 64);
+    if (!SAFE_ID.test(id)) throw bad(`${p}.id 格式不对`);
     return {
-      id: str(x.id, `${p}.id`, 100),
+      id,
       schemeId: str(scheme.id, `${p}.scheme.id`, 100),
       schemeVersion: str(scheme.version, `${p}.scheme.version`, 50),
       step: str(step.key, `${p}.step.key`, 200),

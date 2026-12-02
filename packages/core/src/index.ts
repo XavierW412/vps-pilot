@@ -50,6 +50,7 @@ export {
   normalizeEndpoint,
   type TelemetrySettings,
   TelemetryStore,
+  tryNormalizeEndpoint,
 } from './incidents/telemetry.js';
 export {
   type TelemetryUpload,
@@ -143,6 +144,7 @@ export {
 } from './store/providers.js';
 export {
   cachedNoticeLine,
+  clearManifestCache,
   compareVersions,
   loadManifest,
   noticesFor,

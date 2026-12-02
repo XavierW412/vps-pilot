@@ -1,11 +1,12 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { APP_TELEMETRY_ENDPOINT, APP_VERSION, dataDir } from '../app.js';
 import { collectPlaybookVersions } from '../incidents/export.js';
+import { TelemetryStore, tryNormalizeEndpoint } from '../incidents/telemetry.js';
 import { writeJson } from '../store/json-file.js';
 
-/** 服务端 GET /v1/manifest 的内容。只用来提示，从不自动更新任何东西（见 docs/design.md D55）。 */
+/** 服务端 GET /v1/manifest 的内容。只用来提示，从不自动更新任何东西（见 docs/design.md D57）。 */
 export const ManifestSchema = z.object({
   latestCli: z.string().max(50),
   minCli: z.string().max(50),
@@ -33,6 +34,8 @@ const CACHE_TTL_MS = 24 * 3600 * 1000;
 const cachePath = (dir: string) => join(dir, 'manifest.json');
 
 interface CacheFile {
+  /** 取这份 manifest 的服务地址；地址变了就当没有缓存 */
+  endpoint?: string;
   fetchedAt: string;
   manifest: UpdateManifest;
 }
@@ -45,14 +48,24 @@ export function sanitizeText(s: string): string {
     .trim();
 }
 
-/** 读缓存（不发网络请求）。没有或损坏时返回 undefined。 */
+/** 删除 manifest 缓存（例如清除上报地址时）。 */
+export function clearManifestCache(dir: string = dataDir()): void {
+  rmSync(cachePath(dir), { force: true });
+}
+
+/**
+ * 读缓存（不发网络请求）。没有、损坏、或与 endpoint 不一致（缓存没记录地址也算不一致）时返回 undefined。
+ * 不传 endpoint 时不检查地址。
+ */
 export function readCachedManifest(
   dir: string = dataDir(),
+  endpoint?: string,
 ): { manifest: UpdateManifest; fetchedAt: string } | undefined {
   const file = cachePath(dir);
   if (!existsSync(file)) return undefined;
   try {
     const raw = JSON.parse(readFileSync(file, 'utf8')) as CacheFile;
+    if (endpoint !== undefined && raw.endpoint !== endpoint) return undefined;
     const manifest = ManifestSchema.parse(raw.manifest);
     return { manifest, fetchedAt: String(raw.fetchedAt) };
   } catch {
@@ -77,11 +90,11 @@ export interface FetchManifestOptions {
 export async function loadManifest(
   opts: FetchManifestOptions = {},
 ): Promise<UpdateManifest | undefined> {
-  const endpoint = opts.endpoint ?? APP_TELEMETRY_ENDPOINT;
+  const endpoint = tryNormalizeEndpoint(opts.endpoint ?? APP_TELEMETRY_ENDPOINT);
   if (!endpoint) return undefined;
   const dir = opts.dir ?? dataDir();
   const now = (opts.now ?? (() => new Date()))();
-  const cached = readCachedManifest(dir);
+  const cached = readCachedManifest(dir, endpoint);
   if (
     cached &&
     !opts.force &&
@@ -91,20 +104,24 @@ export async function loadManifest(
     return cached.manifest;
   }
   try {
-    const res = await (opts.fetch ?? fetch)(`${endpoint.replace(/\/+$/, '')}/v1/manifest`, {
+    const res = await (opts.fetch ?? fetch)(`${endpoint}/v1/manifest`, {
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(opts.timeoutMs ?? 5000),
     });
     if (!res.ok) return cached?.manifest;
     const manifest = ManifestSchema.parse(await res.json());
-    writeJson(cachePath(dir), { fetchedAt: now.toISOString(), manifest } satisfies CacheFile);
+    writeJson(cachePath(dir), {
+      endpoint,
+      fetchedAt: now.toISOString(),
+      manifest,
+    } satisfies CacheFile);
     return manifest;
   } catch {
     return cached?.manifest;
   }
 }
 
-/** 比较 x.y.z 版本（忽略预发布后缀）。a<b 返回负数。 */
+/** 比较 x.y.z 版本。同号时正式版大于预发布版（1.0.0 > 1.0.0-beta）；预发布版之间不再细分。a<b 返回负数。 */
 export function compareVersions(a: string, b: string): number {
   const parse = (v: string) =>
     v
@@ -118,7 +135,8 @@ export function compareVersions(a: string, b: string): number {
     const d = (x[i] ?? 0) - (y[i] ?? 0);
     if (d !== 0) return d;
   }
-  return 0;
+  const pre = (v: string) => v.replace(/^v/, '').includes('-');
+  return Number(pre(b)) - Number(pre(a));
 }
 
 /** 与本地 CLI / 剧本版本比较，得到提示列表（最重要的在前）。 */
@@ -163,7 +181,10 @@ export function cachedNoticeLine(
   dir: string = dataDir(),
   local: Parameters<typeof noticesFor>[1] = {},
 ): string | undefined {
-  const cached = readCachedManifest(dir);
+  const endpoint =
+    new TelemetryStore(dir).get().endpoint ?? tryNormalizeEndpoint(APP_TELEMETRY_ENDPOINT);
+  if (!endpoint) return undefined;
+  const cached = readCachedManifest(dir, endpoint);
   if (!cached) return undefined;
   const list = noticesFor(cached.manifest, local);
   if (!list.length) return undefined;

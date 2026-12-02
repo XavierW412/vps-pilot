@@ -160,12 +160,20 @@ export function createHandler(opts: HandlerOptions = {}) {
       return row?.count ?? 1;
     };
     await db.prepare('DELETE FROM rate WHERE day < ?').bind(shiftDay(day, -7)).run();
-    // 全局上限防止有人批量伪造 installId 绕过按安装的限流
-    if ((await bump(`${kind}:*`)) > globalLimit) {
+    // 顺序：先只读检查全局是否已满（避免伪造 installId 无限插入新行）
+    // -> 再累加单安装并判断 -> 通过后才累加全局，单安装被拒的请求不消耗全局配额
+    const g = await db
+      .prepare('SELECT count FROM rate WHERE key = ? AND day = ?')
+      .bind(`${kind}:*`, day)
+      .first<{ count: number }>();
+    if ((g?.count ?? 0) >= globalLimit) {
       throw new ApiError(429, 'E_RATE_LIMIT', '服务端今天的接收量已满，请明天再试');
     }
     if ((await bump(`${kind}:${install}`)) > installLimit) {
       throw new ApiError(429, 'E_RATE_LIMIT', `每天最多上传 ${installLimit} 次，请明天再试`);
+    }
+    if ((await bump(`${kind}:*`)) > globalLimit) {
+      throw new ApiError(429, 'E_RATE_LIMIT', '服务端今天的接收量已满，请明天再试');
     }
   }
 
@@ -302,17 +310,27 @@ export function createHandler(opts: HandlerOptions = {}) {
       where.push('step = ?');
       args.push(step);
     }
-    const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 50) || 50, 1), 500);
+    const limit = Math.min(
+      Math.max(Math.trunc(Number(url.searchParams.get('limit') ?? 50)) || 50, 1),
+      500,
+    );
     const rs = await env.DB.prepare(
-      `SELECT step, error_code AS errorCode, signature,
-         SUM(occurrences) AS occurrences, COUNT(DISTINCT install_id) AS installs,
-         MAX(last_seen) AS lastSeen, MAX(root_cause) AS sampleRootCause,
-         MAX(fix_notes) AS sampleFix, MAX(fix_commands) AS sampleFixCommands
-       FROM incidents ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-       GROUP BY step, error_code, signature
-       ORDER BY occurrences DESC, lastSeen DESC LIMIT ?`,
+      `SELECT g.step AS step, g.error_code AS errorCode, g.signature AS signature,
+         g.occurrences AS occurrences, g.installs AS installs, g.lastSeen AS lastSeen,
+         b.root_cause AS sampleRootCause, b.fix_notes AS sampleFix, b.fix_commands AS sampleFixCommands
+       FROM (
+         SELECT step, error_code, signature, SUM(occurrences) AS occurrences,
+           COUNT(DISTINCT install_id) AS installs, MAX(last_seen) AS lastSeen,
+           (SELECT i2.rowid FROM incidents i2
+             WHERE i2.step = incidents.step AND i2.error_code = incidents.error_code
+               AND i2.signature = incidents.signature ${where.length ? `AND ${where.join(' AND ')}` : ''}
+             ORDER BY i2.resolved DESC, i2.last_seen DESC, i2.rowid DESC LIMIT 1) AS best_id
+         FROM incidents ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+         GROUP BY step, error_code, signature
+       ) g JOIN incidents b ON b.rowid = g.best_id
+       ORDER BY g.occurrences DESC, g.lastSeen DESC LIMIT ?`,
     )
-      .bind(...args, limit)
+      .bind(...args, ...args, limit)
       .all<Record<string, unknown>>();
     return json({
       groups: rs.results.map((r) => ({

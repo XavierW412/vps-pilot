@@ -198,8 +198,28 @@ describe('POST /v1/incidents', () => {
     expect((await call('POST', '/v1/incidents', as('aaaaaaaa-1'), {}, tight)).status).toBe(200);
     expect((await call('POST', '/v1/incidents', as('aaaaaaaa-1'), {}, tight)).status).toBe(429);
     expect((await call('POST', '/v1/incidents', as('bbbbbbbb-2'), {}, tight)).status).toBe(200);
-    const res = await call('POST', '/v1/incidents', as('cccccccc-3'), {}, tight);
+    expect((await call('POST', '/v1/incidents', as('cccccccc-3'), {}, tight)).status).toBe(200);
+    const res = await call('POST', '/v1/incidents', as('dddddddd-4'), {}, tight);
     expect(res.status).toBe(429);
+  });
+
+  it('单个 installId 超限后的请求不消耗全局配额', async () => {
+    const tight = createHandler({ now: () => NOW, installDailyLimit: 1, globalDailyLimit: 3 });
+    const as = (id: string) => bundle([incident()], { installId: id });
+    expect((await call('POST', '/v1/incidents', as('aaaaaaaa-1'), {}, tight)).status).toBe(200);
+    for (let i = 0; i < 10; i++) {
+      expect((await call('POST', '/v1/incidents', as('aaaaaaaa-1'), {}, tight)).status).toBe(429);
+    }
+    expect((await call('POST', '/v1/incidents', as('bbbbbbbb-2'), {}, tight)).status).toBe(200);
+    expect((await call('POST', '/v1/incidents', as('cccccccc-3'), {}, tight)).status).toBe(200);
+    expect((await call('POST', '/v1/incidents', as('dddddddd-4'), {}, tight)).status).toBe(429);
+  });
+
+  it('incidents[i].id 必须是安全 ID 格式', async () => {
+    for (const id of ['a@b.example.com', '1.2.3.4-1111', 'x y z w', 'ab']) {
+      const res = await call('POST', '/v1/incidents', bundle([incident({ id })]));
+      expect(res.status).toBe(400);
+    }
   });
 
   it('请求体超过 256 KB -> 413（声明的和实际的都检查）', async () => {
@@ -341,7 +361,18 @@ describe('维护者接口', () => {
     await call(
       'POST',
       '/v1/incidents',
-      bundle([incident({ occurrences: 3, resolved: false, rootCause: '' })], { installId: other }),
+      bundle(
+        [
+          incident({
+            occurrences: 3,
+            resolved: false,
+            rootCause: '',
+            fix: { commands: [], notes: '' },
+            updatedAt: '2026-12-02T01:00:00.000Z',
+          }),
+        ],
+        { installId: other },
+      ),
     );
     const res = await call('GET', '/v1/admin/incidents', undefined, admin);
     const { groups } = (await res.json()) as { groups: Array<Record<string, unknown>> };
@@ -355,6 +386,7 @@ describe('维护者接口', () => {
       sampleFix: 'wait then retry',
       sampleFixCommands: ['systemctl stop unattended-upgrades'],
     });
+    expect((await call('GET', '/v1/admin/incidents?limit=1.5', undefined, admin)).status).toBe(200);
     const f = await call('GET', '/v1/admin/incidents?errorCode=E_OTHER&limit=5', undefined, admin);
     expect(((await f.json()) as { groups: unknown[] }).groups).toHaveLength(1);
     const s = await call('GET', '/v1/admin/incidents?since=2027-01-01', undefined, admin);

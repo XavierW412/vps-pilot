@@ -87,8 +87,8 @@ export function buildRunSummary(
 
   const startedAt = new Map<string, string>();
   const steps: RunSummary['steps'] = [];
-  let failedStep: string | undefined;
-  let errorCode: string | undefined;
+  // 按步骤追踪最终状态：重连 / agent 修复后同一步骤再次结束为非 failed，则清掉之前的失败
+  const stillFailed = new Map<string, string | undefined>();
   for (const e of events) {
     const step = asStr(e.step);
     if (!step) continue;
@@ -109,12 +109,14 @@ export function buildRunSummary(
         ...(code ? { code } : {}),
         ...(durationSec !== undefined ? { durationSec } : {}),
       });
-      if (status === 'failed' && !failedStep) {
-        failedStep = safeKey;
-        errorCode = code;
-      }
+      if (status === 'failed') stillFailed.set(safeKey, code);
+      else stillFailed.delete(safeKey);
     }
   }
+  // 整次运行成功时不记失败归因；失败时取最终仍处于失败状态的第一个步骤
+  const firstFailed = end.ok === true ? undefined : [...stillFailed.entries()][0];
+  const failedStep = firstFailed?.[0];
+  const errorCode = firstFailed?.[1];
 
   const hosts = start.hosts;
   const roles =

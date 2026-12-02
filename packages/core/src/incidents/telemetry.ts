@@ -17,7 +17,11 @@ export class TelemetryStore {
 
   get(): TelemetrySettings {
     const raw = readJson<Partial<TelemetrySettings>>(this.path, {});
-    return { ...raw, enabled: raw.enabled === true };
+    // 配置文件可能被手动改过：地址不合规（非 https 等）视为未配置，并规范化末尾斜杠
+    const { endpoint: rawEndpoint, ...rest } = raw;
+    const endpoint =
+      typeof rawEndpoint === 'string' ? tryNormalizeEndpoint(rawEndpoint) : undefined;
+    return { ...rest, enabled: raw.enabled === true, ...(endpoint ? { endpoint } : {}) };
   }
 
   set(patch: Partial<TelemetrySettings>): TelemetrySettings {
@@ -40,4 +44,14 @@ export function normalizeEndpoint(raw: string): string {
   u.search = '';
   u.hash = '';
   return u.toString().replace(/\/+$/, '');
+}
+
+/** 同 normalizeEndpoint，但不合规时返回 undefined 而不是抛错。 */
+export function tryNormalizeEndpoint(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    return normalizeEndpoint(raw);
+  } catch {
+    return undefined;
+  }
 }

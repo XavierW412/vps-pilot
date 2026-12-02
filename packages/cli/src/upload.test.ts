@@ -8,8 +8,13 @@ import {
   PlanStore,
   TelemetryStore,
 } from '@vps-pilot/core';
-import { afterEach, describe, expect, it } from 'vitest';
-import { telemetryStatusText } from './commands/incidents.js';
+import { Command } from 'commander';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  registerVersionCommand,
+  telemetryStatusText,
+  uploadConfirmText,
+} from './commands/incidents.js';
 import { checkUpdates, makeUploader, uploadInBackground, uploadPlanJson } from './upload.js';
 
 function setup() {
@@ -129,6 +134,19 @@ describe('uploadInBackground', () => {
     expect(new TelemetryStore(env.dir).get().lastUploadAt).toBeUndefined();
   });
 
+  it('网络不通：不再请求 manifest', async () => {
+    const env = setup();
+    new TelemetryStore(env.dir).set({ enabled: true, endpoint: 'https://srv.example.net' });
+    const urls: string[] = [];
+    const f = (async (url: string) => {
+      urls.push(url);
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    await uploadInBackground(env, { fetch: f });
+    expect(urls).toHaveLength(1);
+    expect(urls.some((u) => u.endsWith('/v1/manifest'))).toBe(false);
+  });
+
   it('环境损坏（目录不存在）也不抛错', async () => {
     await expect(
       uploadInBackground({ ...setup(), dir: '/nonexistent/vp' } as never, {
@@ -173,5 +191,43 @@ describe('telemetryStatusText', () => {
     expect(
       telemetryStatusText({ enabled: true, endpoint: 'https://srv.example.net' }),
     ).not.toContain('尚未配置');
+  });
+});
+
+describe('手动上传确认摘要', () => {
+  it('包含条数和错题摘要，且不含主机地址', () => {
+    const env = setup();
+    new TelemetryStore(env.dir).set({ endpoint: 'https://srv.example.net' });
+    const plan = makeUploader(env).plan();
+    const text = uploadConfirmText(plan, plan.endpoint);
+    expect(text).toContain('将上传错题 1 条');
+    expect(text).toContain('E_PKG_UPDATE');
+    expect(text).toContain('--dry-run');
+    expect(text).not.toContain('vps.example.net');
+  });
+});
+
+describe('update-check 命令', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const run = async (name: string, env: ReturnType<typeof setup>) => {
+    const program = new Command().exitOverride();
+    registerVersionCommand(program, async () => env as never);
+    await program.parseAsync(['node', 'vps-pilot', name]);
+  };
+
+  it('update-check 默认就联网检查；version 不带 --check 不联网', async () => {
+    const env = setup();
+    new TelemetryStore(env.dir).set({ endpoint: 'https://srv.example.net' });
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ latestCli: '0.0.1', minCli: '0.0.1', playbooks: {} }), {
+          status: 200,
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    await run('version', env);
+    expect(fetchMock).not.toHaveBeenCalled();
+    await run('update-check', env);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

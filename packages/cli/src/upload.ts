@@ -50,7 +50,11 @@ function lookupContext(env: UploadEnv) {
   };
 }
 
-export function makeUploader(env: UploadEnv, fetchImpl?: typeof fetch): TelemetryUploader {
+export function makeUploader(
+  env: UploadEnv,
+  fetchImpl?: typeof fetch,
+  timeoutMs?: number,
+): TelemetryUploader {
   const literals = literalsFor(env);
   return new TelemetryUploader({
     store: new TelemetryStore(env.dir),
@@ -60,6 +64,7 @@ export function makeUploader(env: UploadEnv, fetchImpl?: typeof fetch): Telemetr
     collectRuns: (since) =>
       collectRunSummaries({ dir: env.dir, since, lookup: lookupContext(env) }),
     ...(fetchImpl ? { fetch: fetchImpl } : {}),
+    ...(timeoutMs ? { timeoutMs } : {}),
   });
 }
 
@@ -83,6 +88,8 @@ export function uploadResultText(r: UploadResult): string {
   return r.message;
 }
 
+const BACKGROUND_TIMEOUT_MS = 3000;
+
 /**
  * 部署 / 计划运行结束后在后台尝试上报：不阻塞、不抛错、不影响退出码；
  * 失败只在调试模式（VPS_PILOT_DEBUG）下提示。
@@ -95,15 +102,19 @@ export function uploadInBackground(
   return (async () => {
     try {
       if (!new TelemetryStore(env.dir).get().enabled) return;
-      const uploader = makeUploader(env, opts.fetch);
+      // 后台场景超时短一些：fetch 没结束时 Node 不会退出
+      const uploader = makeUploader(env, opts.fetch, BACKGROUND_TIMEOUT_MS);
       if (!uploader.endpoint) return;
       const r = await uploader.upload();
       if (r.status === 'rejected' || r.status === 'network-error')
         debug?.(`上报未完成：${r.message}`);
+      // 网络不通时不再请求 manifest（会再等一次超时）
+      if (r.status === 'network-error') return;
       // 顺便刷新更新提示的缓存（失败忽略）
       await loadManifest({
         endpoint: uploader.endpoint,
         dir: env.dir,
+        timeoutMs: BACKGROUND_TIMEOUT_MS,
         ...(opts.fetch ? { fetch: opts.fetch } : {}),
       });
     } catch (e) {

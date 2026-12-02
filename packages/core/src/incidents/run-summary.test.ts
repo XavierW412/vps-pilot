@@ -83,6 +83,48 @@ describe('buildRunSummary', () => {
     expect(buildRunSummary(events)?.runId).not.toContain('run-1');
   });
 
+  describe('步骤失败后恢复', () => {
+    const ev = (o: Record<string, unknown>, i: number) =>
+      ({ ts: `2026-12-01T00:00:${String(i).padStart(2, '0')}.000Z`, ...o }) as never;
+    const base = [
+      { type: 'run_start', runId: 'x1', scheme: 'single-3xui', schemeVersion: '0.1.0' },
+    ];
+    const end = (step: string, status: string, code?: string) => ({
+      type: 'step_end',
+      step,
+      role: 'main',
+      status,
+      ...(code ? { code } : {}),
+    });
+
+    it('失败后同一步骤恢复成功、整体成功：不带 failedStep / errorCode', () => {
+      const events = [
+        ...base,
+        end('a/one', 'failed', 'E_SSH_DISCONNECTED'),
+        end('a/one', 'ok'),
+        { type: 'run_end', ok: true },
+      ].map(ev);
+      const s = buildRunSummary(events);
+      expect(s?.ok).toBe(true);
+      expect(s?.failedStep).toBeUndefined();
+      expect(s?.errorCode).toBeUndefined();
+    });
+
+    it('前步恢复、后步失败：归因到最终失败的后一步', () => {
+      const events = [
+        ...base,
+        end('a/one', 'failed', 'E_APT_LOCK'),
+        end('a/one', 'ok'),
+        end('b/two', 'failed', 'E_DOWNLOAD'),
+        { type: 'run_end', ok: false },
+      ].map(ev);
+      const s = buildRunSummary(events);
+      expect(s?.ok).toBe(false);
+      expect(s?.failedStep).toBe('main:b/two');
+      expect(s?.errorCode).toBe('E_DOWNLOAD');
+    });
+  });
+
   it('没有 run_end（被中断）或不是运行事件：不生成', () => {
     const dir = mkdtempSync(join(tmpdir(), 'vp-rs-'));
     const r = record(dir, 'run-2', false, { unfinished: true });

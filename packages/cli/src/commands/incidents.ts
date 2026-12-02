@@ -5,6 +5,7 @@ import {
   APP_VERSION,
   type BundleOptions,
   buildIncidentBundle,
+  clearManifestCache,
   collectHostLiterals,
   type DeploymentRef,
   type DeploymentState,
@@ -15,6 +16,7 @@ import {
   previewBundle,
   type TelemetrySettings,
   TelemetryStore,
+  type UploadPlan,
   writeBundleFile,
 } from '@vps-pilot/core';
 import type { Command } from 'commander';
@@ -212,10 +214,7 @@ export function registerTelemetryCommands(program: Command, getEnv: () => Promis
       const enabled = store.get().enabled;
       if (!enabled) {
         // 从未开启过上报：先展示将要上传的内容并确认一次（只对这一次有效）
-        p.log.message(
-          `将上传错题 ${plan.incidentCount} 条、运行摘要 ${plan.runCount} 条到 ${uploader.endpoint}\n` +
-            '完整内容可用 vps-pilot telemetry upload --dry-run 查看。',
-        );
+        p.log.message(uploadConfirmText(plan, uploader.endpoint));
         if (!(await askConfirm('确认上传这一次？（不会开启自动上报）'))) {
           p.log.info('已取消');
           return;
@@ -237,6 +236,7 @@ export function registerTelemetryCommands(program: Command, getEnv: () => Promis
       const store = new TelemetryStore(env.dir);
       if (url === 'none') {
         store.set({ endpoint: undefined });
+        clearManifestCache(env.dir);
         p.log.success('已清除上报地址');
         return;
       }
@@ -246,29 +246,48 @@ export function registerTelemetryCommands(program: Command, getEnv: () => Promis
     });
 }
 
+/** 手动一次性上传确认前展示：条数、错题摘要（含二次脱敏提示）和查看完整内容的办法。 */
+export function uploadConfirmText(plan: UploadPlan, endpoint: string | undefined): string {
+  const parts = [
+    `将上传错题 ${plan.incidentCount} 条、运行摘要 ${plan.runCount} 条到 ${endpoint ?? '（未配置）'}`,
+  ];
+  for (const b of plan.incidentBundles) parts.push(previewBundle(b));
+  parts.push('完整内容可用 vps-pilot telemetry upload --dry-run 查看。');
+  return parts.join('\n');
+}
+
+async function runUpdateCheck(getEnv: () => Promise<Env>): Promise<void> {
+  const env = await getEnv();
+  const r = await checkUpdates(env);
+  if (!r.endpoint) {
+    p.log.info('上报服务尚未配置，无法检查更新');
+    return;
+  }
+  if (!r.fetched) {
+    p.log.warn('没有取到更新信息（网络不通或服务不可用），稍后再试');
+    return;
+  }
+  if (!r.notices.length) p.log.success('已是最新，没有公告');
+  for (const n of r.notices) {
+    const line = n.level === 'info' ? n.text : pc.yellow(n.text);
+    p.log.message(line);
+  }
+}
+
 export function registerVersionCommand(program: Command, getEnv: () => Promise<Env>): void {
   program
     .command('version')
-    .alias('update-check')
     .description('显示版本；加 --check 查看新版本、剧本更新和公告（需要已配置上报服务地址）')
     .option('--check', '联网检查（结果缓存 24 小时）')
     .action(async (flags: { check?: boolean }) => {
       process.stdout.write(`${APP_NAME} ${APP_VERSION}\n`);
-      if (!flags.check) return;
-      const env = await getEnv();
-      const r = await checkUpdates(env);
-      if (!r.endpoint) {
-        p.log.info('上报服务尚未配置，无法检查更新');
-        return;
-      }
-      if (!r.fetched) {
-        p.log.warn('没有取到更新信息（网络不通或服务不可用），稍后再试');
-        return;
-      }
-      if (!r.notices.length) p.log.success('已是最新，没有公告');
-      for (const n of r.notices) {
-        const line = n.level === 'info' ? n.text : pc.yellow(n.text);
-        p.log.message(line);
-      }
+      if (flags.check) await runUpdateCheck(getEnv);
+    });
+  program
+    .command('update-check')
+    .description('检查新版本、剧本更新和公告（等同 version --check；需要已配置上报服务地址）')
+    .action(async () => {
+      process.stdout.write(`${APP_NAME} ${APP_VERSION}\n`);
+      await runUpdateCheck(getEnv);
     });
 }

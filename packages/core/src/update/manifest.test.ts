@@ -2,8 +2,10 @@ import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { TelemetryStore } from '../incidents/telemetry.js';
 import {
   cachedNoticeLine,
+  clearManifestCache,
   compareVersions,
   loadManifest,
   noticesFor,
@@ -31,7 +33,10 @@ describe('compareVersions', () => {
     expect(compareVersions('0.1.0', '0.2.0')).toBeLessThan(0);
     expect(compareVersions('0.10.0', '0.9.9')).toBeGreaterThan(0);
     expect(compareVersions('v1.0', '1.0.0')).toBe(0);
-    expect(compareVersions('1.0.0-beta', '1.0.0')).toBe(0);
+    expect(compareVersions('1.0.0-beta', '1.0.0')).toBeLessThan(0);
+    expect(compareVersions('1.0.0', '1.0.0-beta')).toBeGreaterThan(0);
+    expect(compareVersions('1.0.0-beta', '1.0.0-rc.1')).toBe(0);
+    expect(compareVersions('1.0.1-beta', '1.0.0')).toBeGreaterThan(0);
   });
 });
 
@@ -151,12 +156,44 @@ describe('cachedNoticeLine', () => {
   it('只读缓存：没有缓存不报错也不发请求；有提示时合成一行', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'vp-m-'));
     expect(cachedNoticeLine(dir, { cliVersion: '0.1.0', playbooks: {} })).toBeUndefined();
+    new TelemetryStore(dir).set({ endpoint: 'https://s.example.net' });
     await loadManifest({ endpoint: 'https://s.example.net', dir, fetch: okFetch([]) });
     expect(readCachedManifest(dir)?.manifest.latestCli).toBe('0.3.0');
     const line = cachedNoticeLine(dir, { cliVersion: '0.1.0', playbooks: {} });
     expect(line).toContain('维护公告');
     expect(line).toContain('另有');
     expect(readFileSync(join(dir, 'manifest.json'), 'utf8')).toContain('latestCli');
+  });
+});
+
+describe('缓存绑定 endpoint', () => {
+  it('endpoint 变了视为未命中并重新拉取；只读缓存也不再返回旧地址的内容', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vp-m-'));
+    const calls: string[] = [];
+    const base = { dir, fetch: okFetch(calls) };
+    await loadManifest({ ...base, endpoint: 'https://a.example.net' });
+    await loadManifest({ ...base, endpoint: 'https://a.example.net/' });
+    expect(calls).toEqual(['https://a.example.net/v1/manifest']);
+    await loadManifest({ ...base, endpoint: 'https://b.example.net' });
+    expect(calls).toHaveLength(2);
+    expect(readCachedManifest(dir, 'https://a.example.net')).toBeUndefined();
+    expect(readCachedManifest(dir, 'https://b.example.net')).toBeDefined();
+    new TelemetryStore(dir).set({ endpoint: 'https://a.example.net' });
+    expect(cachedNoticeLine(dir, { cliVersion: '0.1.0', playbooks: {} })).toBeUndefined();
+  });
+
+  it('非 https 的 endpoint 不发请求；clearManifestCache 删除缓存', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vp-m-'));
+    const calls: string[] = [];
+    expect(
+      await loadManifest({ dir, endpoint: 'http://a.example.net', fetch: okFetch(calls) }),
+    ).toBeUndefined();
+    expect(calls).toHaveLength(0);
+    await loadManifest({ dir, endpoint: 'https://a.example.net', fetch: okFetch(calls) });
+    expect(existsSync(join(dir, 'manifest.json'))).toBe(true);
+    clearManifestCache(dir);
+    expect(existsSync(join(dir, 'manifest.json'))).toBe(false);
+    clearManifestCache(dir);
   });
 });
 

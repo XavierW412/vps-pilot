@@ -1,7 +1,7 @@
 import { APP_NAME, APP_TELEMETRY_ENDPOINT, APP_VERSION } from '../app.js';
 import type { IncidentBundle } from './export.js';
 import type { RunSummary } from './run-summary.js';
-import type { TelemetryStore } from './telemetry.js';
+import { type TelemetryStore, tryNormalizeEndpoint } from './telemetry.js';
 
 /** 运行摘要上报包（POST /v1/telemetry） */
 export interface TelemetryUpload {
@@ -77,7 +77,11 @@ export class TelemetryUploader {
   constructor(private readonly deps: UploaderDeps) {}
 
   get endpoint(): string | undefined {
-    return this.deps.store.get().endpoint ?? this.deps.defaultEndpoint ?? APP_TELEMETRY_ENDPOINT;
+    return (
+      this.deps.store.get().endpoint ??
+      tryNormalizeEndpoint(this.deps.defaultEndpoint) ??
+      tryNormalizeEndpoint(APP_TELEMETRY_ENDPOINT)
+    );
   }
 
   /** 收集上次上报之后的内容，分批；不发送任何数据。 */
