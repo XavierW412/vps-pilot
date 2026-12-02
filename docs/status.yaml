@@ -1,7 +1,7 @@
 # 项目当前状态（机器可读）。`pnpm next` 读取它并打印“下一步提示”。
 # 每个开发会话结束前必须更新本文件（见 CLAUDE.md）。
 
-updatedAt: 2026-12-01
+updatedAt: 2026-12-02
 milestone: M3 # 当前里程碑（本轮重排：M2 = 方案 + 中转 + 入口 + 安全出站，M3 = 界面 + 常驻服务 + 服务端，见 docs/roadmap.md）
 milestoneTitle: 核心开发完成（M2 方案 / 入口 / 安全出站 / 导出 / 错题本 + M3 界面 / 常驻服务 / 服务端），等待统一真机测试
 phase: 真机验证 # 未开始 / 规划中 / 开发中 / 审查中 / 真机验证 / 已完成
@@ -18,6 +18,7 @@ done: # 当前里程碑里已完成的
   - P10 服务端后台（#20）：packages/server（Worker + D1）、telemetry upload / endpoint、update-check
   - P9 常驻服务（#21）：daemon run / check / install / status / log、host set-expiry、参照点断网判定、心跳锁
   - P8 本地 Web 界面（#22）：vps-pilot ui（127.0.0.1 + 一次性 Token + cookie、SSE 进度、向导 / 运行 / 客户端配置 / 主机 / 错题本）
+  - #24 界面登录链接修复（已合并）：浏览器预加载不再作废一次性链接、重复提交进首页、失效页给指引
 
 next: # 接下来按顺序做的
   - 统一真机测试①：新 VPS 单机（向导 + CDN + Hysteria2 + 安全出站），客户端实际上网

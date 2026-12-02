@@ -53,7 +53,7 @@ M1 完成标志（维护者，记录到 docs/test-reports/，格式见 docs/test
 - daemon（P9）：Windows 计划任务（UTF-16LE XML + VBS 无黑窗口、开机/登录自启与重启恢复）及 macOS LaunchAgent（bootstrap / bootout、KeepAlive 恢复与桌面通知）真机验证。
 - daemon（P9）：Windows 卸载 / 重装 daemon 服务后，任务管理器里没有残留的 node 进程（`schtasks /End` 只结束 wscript，需确认锁文件 pid 对应的 node 被 taskkill 结束）；常驻进程被杀后 VBS 循环 60 秒后重启。
 - daemon（P9）：休眠唤醒后 60 秒内手动执行 `daemon run`，确认原实例会退出（日志“锁已被其他实例接管”），不会两个实例并存。
-- ui（P8）：登录链接——Chrome / Edge 粘贴链接能进入；自动打开浏览器后再把链接贴到别的浏览器会显示“已失效”（预期，提示用 `--no-open`）；终端在登录成功时打印“浏览器已用一次性链接登录”。
+- ui（P8）：登录链接（#24 修复后）——浏览器预加载不会再作废一次性链接；已登录的浏览器再打开旧链接直接进首页，不报“已失效”；链接真的失效时页面提示切到自动打开的浏览器窗口，或用 `--no-open` 重新运行；终端在登录成功时打印“浏览器已用一次性链接登录”。
 - ui（P8）：首次添加主机先只取指纹、确认后才发送密码（真实 VPS 上确认）；`vps-pilot ui` 在 Windows / macOS / Linux 上自动打开浏览器；向导 → 部署 → 客户端配置 → 还原完整走一遍。
 - server（P10）：首次部署前 `pnpm dlx wrangler dev` 本地验证 Worker 入口与 D1 迁移；部署后 `telemetry endpoint <url>` → `telemetry upload --dry-run` → 正式上传 → admin 接口能看到聚合。
 
