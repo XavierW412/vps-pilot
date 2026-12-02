@@ -2,14 +2,14 @@
 
 **每个开发会话开始时先读这里，结束时更新这里。**
 
-## 当前状态（2026-12-01，M2 核心方案开发中）
+## 当前状态（2026-12-01，M2 + M3 核心开发完成，等待统一真机测试）
 
-**本轮“先把核心做出来，最后统一真机测试”**（计划见 docs/specs/schemes.md 与 design.md D50–D54）：
+**本轮“先把核心做出来，最后统一真机测试”**（计划见 docs/specs/schemes.md 与 design.md D50–D57）：
 
-- 已合并：P1 方案模型与端口（#13）、P5 安全出站（#14）、P2 中转 + 落地（#15）、P3 Hysteria2（#16）、P4 CDN 备用入口（#17）、P7 错题本导出（#18）
-- 本 PR：P6 客户端导出 v2（出口 → 入口手动选择组、规则集固定 commit、每入口链接与二维码、`show <计划>`）
-- 进行中：P8 本地 Web 界面（前端 packages/ui + 后端 `vps-pilot ui`，契约 docs/specs/ui-api.md）
-- P9 常驻服务 `vps-pilot daemon` 已实现（待合并，见 D56）；之后：P10 服务端后台，然后统一真机测试（新 VPS 单机；新 VPS 中转 + lisa 落地）
+- 已合并（M2）：P1 方案模型与端口（#13）、P5 安全出站（#14）、P2 中转 + 落地（#15）、P3 Hysteria2（#16）、P4 CDN 备用入口（#17）、P7 错题本导出（#18）、P6 客户端导出 v2（#19）
+- 已合并（M3）：P10 服务端后台 + 主动上报 + 版本提示（#20，D57）、P9 常驻服务 `vps-pilot daemon`（#21，D56）、P8 本地 Web 界面 `vps-pilot ui`（本 PR，D55）
+- 交接记录：docs/handoffs/2026-12-01-m3-p8-p10.md（P8–P10 部分由 Antigravity 会话接力开发）
+- 下一步：统一真机测试（新 VPS 单机；新 VPS 中转 + lisa 落地；界面走完整流程；Windows / macOS 常驻服务）
 
 里程碑重排：**M2 = 方案 + 中转 + 入口 + 安全出站 + 客户端导出 + 错题本（P1–P7）**，**M3 = 界面 + 常驻服务 + 服务端（P8–P10）**；
 原 M3（中转 + 落地）并入 M2，原 M5（图形界面）并入 M3。M1 的真机验证项仍保留在下面。
@@ -52,6 +52,8 @@ M1 完成标志（维护者，记录到 docs/test-reports/，格式见 docs/test
 - daemon（P9）：Windows 计划任务（UTF-16LE XML + VBS 无黑窗口、开机/登录自启与重启恢复）及 macOS LaunchAgent（bootstrap / bootout、KeepAlive 恢复与桌面通知）真机验证。
 - daemon（P9）：Windows 卸载 / 重装 daemon 服务后，任务管理器里没有残留的 node 进程（`schtasks /End` 只结束 wscript，需确认锁文件 pid 对应的 node 被 taskkill 结束）；常驻进程被杀后 VBS 循环 60 秒后重启。
 - daemon（P9）：休眠唤醒后 60 秒内手动执行 `daemon run`，确认原实例会退出（日志“锁已被其他实例接管”），不会两个实例并存。
+- ui（P8）：首次添加主机先只取指纹、确认后才发送密码（真实 VPS 上确认）；`vps-pilot ui` 在 Windows / macOS / Linux 上自动打开浏览器；向导 → 部署 → 客户端配置 → 还原完整走一遍。
+- server（P10）：首次部署前 `pnpm dlx wrangler dev` 本地验证 Worker 入口与 D1 迁移；部署后 `telemetry endpoint <url>` → `telemetry upload --dry-run` → 正式上传 → admin 接口能看到聚合。
 
 既有待验证项：
 
