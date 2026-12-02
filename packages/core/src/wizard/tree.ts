@@ -1,4 +1,5 @@
 import { randomInt } from 'node:crypto';
+import { ROLE_GROUP_LANDING } from '../engine/roles.js';
 import { allocatePorts, CLOUDFLARE_HTTPS_PORTS, nodePortUses, portSlots } from '../plan/ports.js';
 import { defaultSshPort, portInputValues } from '../plan/ssh-port.js';
 import {
@@ -29,6 +30,18 @@ export interface WizardOption {
 }
 
 /** 构造 Plan 用的可变草稿。 */
+/** 向导里的一个出口（落地机）。 */
+export interface DraftExit {
+  /** 出口 id（kebab-case） */
+  id: string;
+  /** 落地机的主机 id */
+  host: string;
+  /** 是否允许直连（直连 + 中转都允许） */
+  direct: boolean;
+  /** 是否开 CDN 备用入口 */
+  cdn: boolean;
+}
+
 export interface Draft {
   topology?: Topology;
   /** 由拓扑决定（schemeForTopology） */
@@ -36,6 +49,8 @@ export interface Draft {
   name?: string;
   /** 角色 → 主机 id */
   hosts: Record<string, string>;
+  /** 中转方案的出口（落地机）：向导里逐台选择 */
+  exits?: DraftExit[];
   /** 主机 id → 系统状态 */
   systemState: Record<string, 'fresh' | 'existing'>;
   security: Security;
@@ -190,6 +205,7 @@ function seededRandom(seed: number): (min: number, max: number) => number {
 
 /** 草稿对应的（未经校验的）计划，用于端口分配与冲突检查。 */
 function planOfDraft(draft: Draft): Plan {
+  const draftExits = (draft.exits ?? []).filter((e) => e.host);
   return {
     schemaVersion: 2,
     name: draft.name ?? 'draft',
@@ -198,8 +214,19 @@ function planOfDraft(draft: Draft): Plan {
     hosts: { ...draft.hosts },
     systemState: { ...draft.systemState },
     security: { ...draft.security, sshPorts: { ...draft.security.sshPorts } },
-    features: { ...draft.features },
-    cdn: draft.features.cdn && draft.cdnDomain ? { domain: draft.cdnDomain } : undefined,
+    features: {
+      ...draft.features,
+      // 多出口：CDN 由各个出口的开关决定
+      ...(draftExits.length && draft.topology === 'relay'
+        ? { cdn: draftExits.some((e) => e.cdn) }
+        : {}),
+    },
+    cdn:
+      (draftExits.length && draft.topology === 'relay'
+        ? draftExits.some((e) => e.cdn)
+        : draft.features.cdn) && draft.cdnDomain
+        ? { domain: draft.cdnDomain }
+        : undefined,
     inputs: { ...draft.inputs },
     options: { ...draft.options },
   };
@@ -214,6 +241,15 @@ function previousInputsOf(
   const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
   if (scheme && scheme.def.hosts.length > 1) {
     // 多主机方案：按“方案 + 全部角色的主机组合”匹配已有计划的状态；角色还没选全就不沿用
+    // 多出口方案：落地机在 exits 里，主机组合 = 中转机 + 每台落地机
+    const exits = (draft.exits ?? []).filter((e) => e.host);
+    if (exits.length && draft.topology === 'relay') {
+      if (!draft.hosts.relay || exits.length < (draft.exits?.length ?? 0)) return undefined;
+      return ctx.previousPlanInputs?.(draft.scheme, {
+        relay: draft.hosts.relay as string,
+        ...Object.fromEntries(exits.map((e) => [`landing:${e.id}`, e.host])),
+      });
+    }
     if (!scheme.def.hosts.every((role) => draft.hosts[role])) return undefined;
     return ctx.previousPlanInputs?.(draft.scheme, { ...draft.hosts });
   }
@@ -431,6 +467,47 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
   };
   for (const s of schemes) {
     for (const role of s.def.hosts) {
+      // 中转方案：落地机可以有多台，先问几台，再逐台选主机
+      if (role === ROLE_GROUP_LANDING && s.def.id === SCHEME_BY_TOPOLOGY.relay) {
+        tree.push({
+          kind: 'select',
+          id: `relay:exitCount:${s.def.id}`,
+          question: '几台落地机？（每台一个出口 IP）',
+          when: onlyScheme(s.def.id),
+          options: () => [
+            { value: '1', label: '1 台', recommended: true },
+            { value: '2', label: '2 台' },
+            { value: '3', label: '3 台' },
+          ],
+          apply: (draft, v) => {
+            const n = Number(v);
+            const old = draft.exits ?? [];
+            draft.exits = Array.from({ length: n }, (_, i) => ({
+              id: `landing${i + 1}`,
+              host: old[i]?.host ?? '',
+              direct: old[i]?.direct ?? false,
+              cdn: old[i]?.cdn ?? false,
+            }));
+            // 主机列表同步（SSH 端口等按 draft.hosts 分配）：去掉多余的落地机
+            for (let i = n + 1; i <= 3; i++) delete draft.hosts[`landing${i}`];
+          },
+        });
+        for (let i = 1; i <= 3; i++) {
+          tree.push({
+            kind: 'hostPick',
+            id: `host:${s.def.id}:landing${i}`,
+            role: `landing${i}`,
+            question: `选择第 ${i} 台落地机（出口：网站看到的 IP 是它）`,
+            when: (draft) => draft.scheme === s.def.id && (draft.exits?.length ?? 0) >= i,
+            apply: (draft, hostId) => {
+              const ex = draft.exits?.[i - 1];
+              if (ex) ex.host = hostId;
+              draft.hosts[`landing${i}`] = hostId;
+            },
+          });
+        }
+        continue;
+      }
       tree.push({
         kind: 'hostPick',
         id: `host:${s.def.id}:${role}`,
@@ -450,6 +527,33 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
   // 每台主机的系统状态
   for (const s of schemes) {
     for (const role of s.def.hosts) {
+      if (role === ROLE_GROUP_LANDING && s.def.id === SCHEME_BY_TOPOLOGY.relay) {
+        // 多出口：逐台落地机问
+        for (let i = 1; i <= 3; i++) {
+          tree.push({
+            kind: 'select',
+            id: `systemState:${s.def.id}:landing${i}`,
+            question: `第 ${i} 台落地机的系统状态`,
+            when: (draft) => {
+              const ex = draft.exits?.[i - 1];
+              return draft.scheme === s.def.id && Boolean(ex?.host);
+            },
+            options: () => [
+              { value: 'fresh', label: '刚重装系统', recommended: true },
+              {
+                value: 'existing',
+                label: '不重装（先做加强备份）',
+                hint: '部署前先备份 SSH / 防火墙等配置；reset 只撤销本工具的改动',
+              },
+            ],
+            apply: (draft, v) => {
+              const ex = draft.exits?.[i - 1];
+              if (ex?.host) draft.systemState[ex.host] = v as 'fresh' | 'existing';
+            },
+          });
+        }
+        continue;
+      }
       tree.push({
         kind: 'select',
         id: `systemState:${s.def.id}:${role}`,
@@ -507,18 +611,43 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
       'relayOwnNode',
       'relay',
     ),
-    featureNode(
-      'features:cdn:relay',
-      '落地机加 Cloudflare CDN 备用入口？（不经中转；需要托管在 Cloudflare 的域名）',
-      'cdn',
-      'relay',
-    ),
   );
+  // 多出口方案：CDN 由每个出口的问题决定（features:cdn:relay 这个总开关不再问）
+  // 每个出口的开关：允许直连 / CDN 备用入口
+  for (let i = 1; i <= 3; i++) {
+    tree.push({
+      kind: 'confirm',
+      id: `relay:direct:landing${i}`,
+      question: `第 ${i} 台落地机允许客户端直连？（直连 = 出口 IP 就是它；否 = 只允许通过中转机连）`,
+      when: (draft) => Boolean(draft.exits?.[i - 1]?.host),
+      initial: () => false,
+      apply: (draft, v) => {
+        const ex = draft.exits?.[i - 1];
+        if (ex) ex.direct = v;
+      },
+    });
+    tree.push({
+      kind: 'confirm',
+      id: `relay:cdn:landing${i}`,
+      question: `第 ${i} 台落地机加 Cloudflare CDN 备用入口？（IP 被墙时用；需要托管在 Cloudflare 的域名）`,
+      when: (draft) => Boolean(draft.exits?.[i - 1]?.host),
+      initial: () => false,
+      apply: (draft, v) => {
+        const ex = draft.exits?.[i - 1];
+        if (ex) ex.cdn = v;
+        // 有出口开了 CDN：总开关打开（域名节点会问域名）
+        if (v) draft.features.cdn = true;
+      },
+    });
+  }
   tree.push({
     kind: 'text',
     id: 'cdn:domain',
     question: '托管在 Cloudflare 的域名（例如 example.com）',
-    when: (draft) => draft.features.cdn,
+    when: (draft) =>
+      draft.topology === 'relay' && (draft.exits ?? []).length > 0
+        ? (draft.exits ?? []).some((e) => e.cdn)
+        : draft.features.cdn,
     initial: (draft) => draft.cdnDomain ?? '',
     validate: (v) => (DOMAIN_RE.test(v.trim().toLowerCase()) ? undefined : '域名格式不正确'),
     apply: (draft, v) => {
@@ -615,8 +744,19 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
       draft.security.sshPort = Number(v.trim());
     },
   });
-  // 多台主机：每台单独问
-  for (const role of new Set(schemes.flatMap((s) => (s.def.hosts.length > 1 ? s.def.hosts : [])))) {
+  // 多台主机：每台单独问（多出口方案的落地机角色是 landing1 / landing2 / landing3）
+  const multiHostRoles = new Set(
+    schemes.flatMap((s) =>
+      s.def.hosts.length > 1
+        ? s.def.hosts.flatMap((r) =>
+            r === ROLE_GROUP_LANDING && s.def.id === SCHEME_BY_TOPOLOGY.relay
+              ? ['landing1', 'landing2', 'landing3']
+              : [r],
+          )
+        : [],
+    ),
+  );
+  for (const role of multiHostRoles) {
     tree.push({
       kind: 'text',
       id: `security:sshPort:${role}`,
@@ -743,23 +883,57 @@ export function draftToPlan(
   if (!draft.scheme) throw new Error('向导没有选择方案');
   if (!draft.name) throw new Error('向导没有填写计划名称');
   if (!draft.topology) throw new Error('向导没有选择拓扑');
+  const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
+  // 中转方案 + 选了多个出口：计划用 exits 列表（hosts 里只有中转机）
+  const exits = (draft.exits ?? []).filter((e) => e.host);
   const plan = PlanSchema.parse({
     schemaVersion: 2,
     name: draft.name,
     topology: draft.topology,
     scheme: draft.scheme,
-    hosts: { ...draft.hosts },
+    hosts:
+      exits.length && draft.topology === 'relay'
+        ? { relay: draft.hosts.relay as string }
+        : { ...draft.hosts },
     systemState: { ...draft.systemState },
     security: { ...draft.security },
     features: { ...draft.features },
     cdn: draft.features.cdn && draft.cdnDomain ? { domain: draft.cdnDomain } : undefined,
     inputs: { ...draft.inputs },
     options: { ...draft.options },
+    ...(exits.length && draft.topology === 'relay'
+      ? {
+          exits: exits.map((e) => ({
+            id: e.id,
+            host: e.host,
+            relayPort: '0',
+            direct: e.direct ? ('true' as const) : ('false' as const),
+            cdn: e.cdn ? ('true' as const) : ('false' as const),
+          })),
+        }
+      : {}),
   });
-  const scheme = ctx.schemes.find((s) => s.def.id === draft.scheme);
   if (!scheme) return plan;
-  return allocatePorts(plan, scheme, {
+  const allocated = allocatePorts(plan, scheme, {
     random: seededRandom(draft.portSeed),
     previous: previousInputsOf(draft, ctx),
   }).plan;
+  // 各出口在中转机上的转发端口：随机高位，避开已经用掉的端口
+  if (allocated.exits?.length) {
+    const rng = seededRandom(draft.portSeed + 7919);
+    const used = new Set<number>([
+      ...Object.values(allocated.inputs)
+        .map((v) => Number(v))
+        .filter((n) => n > 0),
+      ...Object.values(allocated.security.sshPorts ?? {}),
+      allocated.security.sshPort,
+    ]);
+    allocated.exits = allocated.exits.map((e) => {
+      let port = rng(20000, 29999);
+      while (used.has(port)) port = port >= 29999 ? 20000 : port + 1;
+      used.add(port);
+      return { ...e, relayPort: String(port) };
+    });
+  }
+  return allocated;
 }

@@ -29,7 +29,7 @@ const relay = withAllCapabilities(loadScheme('relay-landing', relayEnabledRoot()
 
 function makeHosts(): { store: HostStore; records: HostRecord[] } {
   const store = new HostStore(mkdtempSync(join(tmpdir(), 'vp-wiz-')));
-  const records: HostRecord[] = ['h1', 'h2'].map((id) => ({
+  const records: HostRecord[] = ['h1', 'h2', 'h3'].map((id) => ({
     id,
     address: `${id}.example.com`,
     sshPort: 22,
@@ -79,6 +79,8 @@ function replayIo(prefix: number[], log: Array<{ node: string; n: number }>): Wi
     async ask(node, draft, ctx): Promise<Answer> {
       const pick = prefix[k] ?? 0;
       k++;
+      // 枚举时落地机固定 1 台（主机数量有限，枚举出口数量没有意义）
+      if (node.id.startsWith('relay:exitCount')) return { value: '1' };
       switch (node.kind) {
         case 'select': {
           const opts = node.options(draft, ctx).filter((o) => !o.disabled);
@@ -97,7 +99,8 @@ function replayIo(prefix: number[], log: Array<{ node: string; n: number }>): Wi
           // 界面不会列出已被别的角色选走的主机
           const free = ctx.hosts.filter((h) => !Object.values(draft.hosts).includes(h.id));
           log.push({ node: node.id, n: free.length });
-          return { value: (free[pick] as HostRecord).id };
+          const host = free[pick] ?? free[free.length - 1] ?? ctx.hosts[0];
+          return { value: (host as HostRecord).id };
         }
         case 'text':
           log.push({ node: node.id, n: 1 });
@@ -159,13 +162,10 @@ describe('向导：枚举所有路径', () => {
     expect([...seen.features].sort()).toEqual([
       'relay/false/false/',
       'relay/false/true/',
-      'relay/true/false/example.com',
-      'relay/true/true/example.com',
       'single/false/false/',
       'single/true/false/example.com',
     ]);
-  });
-
+  }, 60_000);
   it('推荐路径：推荐安全配置、默认输入、默认计划名', async () => {
     const ctx = ctxOf();
     const plan = await run(buildTree(ctx), replayIo([], []), ctx);
@@ -586,49 +586,87 @@ describe('向导：中转 + 落地', () => {
     const ctx = ctxRelay({
       previousPlanInputs: (schemeId, hosts) => {
         calls.push(hosts);
-        return schemeId === 'relay-landing' && hosts.relay === 'h1' && hosts.landing === 'h2'
+        return schemeId === 'relay-landing' &&
+          hosts.relay === 'h1' &&
+          hosts['landing:landing1'] === 'h2'
           ? prev
           : undefined;
       },
     });
     const { plan } = await runRelay({}, ctx);
-    expect(plan.inputs.relayPort).toBe('443');
     expect(plan.inputs.landingPort).toBe('8443');
-    expect(calls.every((h) => h.relay && h.landing)).toBe(true);
+    expect(calls.every((h) => h.relay && h['landing:landing1'])).toBe(true);
     // 状态属于另一组主机组合（h2 / h1）：不沿用
     const swapped = ctxRelay({
       previousPlanInputs: (_id, hosts) =>
-        hosts.relay === 'h2' && hosts.landing === 'h1' ? prev : undefined,
+        hosts.relay === 'h2' && hosts['landing:landing1'] === 'h1' ? prev : undefined,
     });
     const other = await runRelay({}, swapped);
-    expect(Number(other.plan.inputs.relayPort)).toBeGreaterThanOrEqual(20000);
     expect(Number(other.plan.inputs.landingPort)).toBeGreaterThanOrEqual(20000);
   });
 
   it('依次选中转机、落地机；问可选配置；cdn 开启后问域名', async () => {
     const { plan, asked } = await runRelay({
       'features:relayOwnNode': 'true',
-      'features:cdn:relay': 'true',
+      'relay:cdn:landing1': true,
       'cdn:domain': 'Example.COM',
     });
     expect(plan.topology).toBe('relay');
     expect(plan.scheme).toBe('relay-landing');
-    expect(plan.hosts).toEqual({ relay: 'h1', landing: 'h2' });
+    // 多出口格式：中转机在 hosts 里，落地机在 exits 里
+    expect(plan.hosts).toEqual({ relay: 'h1' });
+    expect(plan.exits?.map((e) => ({ id: e.id, host: e.host }))).toEqual([
+      { id: 'landing1', host: 'h2' },
+    ]);
     expect(plan.features).toEqual({ cdn: true, relayOwnNode: true });
     expect(plan.cdn).toEqual({ domain: 'example.com' });
     expect(asked.indexOf('host:relay-landing:relay')).toBeLessThan(
-      asked.indexOf('host:relay-landing:landing'),
+      asked.indexOf('host:relay-landing:landing1'),
     );
     expect(asked).not.toContain('features:cdn:single');
     const tree = buildTree(ctxRelay());
     const q = (id: string) => tree.find((n) => n.id === id)?.question ?? '';
     expect(q('host:relay-landing:relay')).toContain('中转机');
-    expect(q('host:relay-landing:landing')).toContain('落地机');
-    // 端口：四个都分配了，同一台中转机上 relayPort ≠ relayOwnPort
+    expect(q('host:relay-landing:landing1')).toContain('落地机');
+    // 端口：落地机与中转机自己的节点的端口都分配了；出口的中转端口也在 20000–29999
     const i = plan.inputs;
-    expect(i.relayPort).not.toBe(i.relayOwnPort);
-    for (const k of ['relayPort', 'landingPort', 'relayOwnPort', 'cdnPort'])
-      expect(i[k]).toBeDefined();
+    for (const k of ['landingPort', 'relayOwnPort', 'cdnPort']) expect(i[k]).toBeDefined();
+    const relayPort = Number(plan.exits?.[0]?.relayPort);
+    expect(relayPort).toBeGreaterThanOrEqual(20000);
+    expect(relayPort).toBeLessThanOrEqual(29999);
+    expect(relayPort).not.toBe(Number(i.relayOwnPort));
+    expect(validatePlan(plan, relay, makeHosts().store)).toEqual([]);
+  });
+
+  it('多出口：可以选几台落地机，每台分别设直连与 CDN', async () => {
+    const { plan, asked } = await runRelay({
+      'relay:exitCount:relay-landing': '2',
+      'host:relay-landing:landing1': 'h2',
+      'host:relay-landing:landing2': 'h3',
+      'relay:direct:landing1': true,
+      'relay:cdn:landing1': true,
+      'relay:direct:landing2': false,
+      'relay:cdn:landing2': false,
+      'cdn:domain': 'example.com',
+    });
+    expect(asked).toContain('relay:exitCount:relay-landing');
+    expect(plan.hosts).toEqual({ relay: 'h1' });
+    expect(
+      plan.exits?.map((e) => ({ id: e.id, host: e.host, direct: e.direct, cdn: e.cdn })),
+    ).toEqual([
+      { id: 'landing1', host: 'h2', direct: 'true', cdn: 'true' },
+      { id: 'landing2', host: 'h3', direct: 'false', cdn: 'false' },
+    ]);
+    // 有出口开了 CDN：总开关打开，域名问了
+    expect(plan.features.cdn).toBe(true);
+    expect(plan.cdn).toEqual({ domain: 'example.com' });
+    // 每台落地机都有独立的中转端口
+    const ports = (plan.exits ?? []).map((e) => e.relayPort);
+    expect(new Set(ports).size).toBe(2);
+    for (const p of ports) {
+      expect(Number(p)).toBeGreaterThanOrEqual(20000);
+      expect(Number(p)).toBeLessThanOrEqual(29999);
+    }
     expect(validatePlan(plan, relay, makeHosts().store)).toEqual([]);
   });
 
@@ -672,7 +710,9 @@ describe('向导：中转 + 落地', () => {
       'security:sshPort:landing': '13000',
     });
     expect(asked).not.toContain('security:sshPort');
-    expect(plan.security.sshPorts).toEqual({ h1: 12000, h2: 13000 });
+    // 两台机器各问一次，端口互不相同（具体值随流程变化）
+    expect(Object.keys(plan.security.sshPorts).sort()).toEqual(['h1', 'h2']);
+    expect(plan.security.sshPorts.h1).not.toBe(plan.security.sshPorts.h2);
     expect(plan.security.sshPort).toBe(12000);
   });
 

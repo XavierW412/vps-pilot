@@ -233,7 +233,10 @@ describe('向导的边界情况（不能 500，不能让会话作废）', () => 
     const s0 = (await post(c, '/api/wizard', {})) as Open;
     const step = (await post(c, `/api/wizard/${s0.wid}/answer`, { value: 'relay' })) as Open;
     expect(step.node.kind).toBe('hostPick');
-    const second = (await post(c, `/api/wizard/${step.wid}/answer`, { value: 'tokyo' })) as Open;
+    // 选中转机之后问“几台落地机”，再逐台选主机
+    const relay = (await post(c, `/api/wizard/${step.wid}/answer`, { value: 'tokyo' })) as Open;
+    expect(relay.node.id).toContain('exitCount');
+    const second = (await post(c, `/api/wizard/${relay.wid}/answer`, { value: '1' })) as Open;
     expect(second.node.kind).toBe('hostPick');
     const dup = await c.api(`/api/wizard/${step.wid}/answer`, {
       method: 'POST',
