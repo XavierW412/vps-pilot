@@ -169,6 +169,8 @@ relay__unit_install() {
     RELAY_TMP_UNIT=""
     return 1
   fi
+  # unit 文件不含密钥，systemd 读取时要求其他用户可读（否则会打印 world-inaccessible 警告）
+  chmod 644 "$tmp" || true
   if ! mv -f "$tmp" "$RELAY_UNIT"; then
     rm -f "$tmp"
     RELAY_TMP_UNIT=""
@@ -446,23 +448,27 @@ relay__cleanup_backups() {
 
 # 恢复旧文件并重新拉起旧服务；转发确实恢复返回 0，否则返回 1（失败 = 转发仍然是断的）
 relay__restore_old() {
-  local had_old=0 ok=0
+  local had_old=0 ok=0 files_ok=1
   if [[ -n "$RELAY_OLD_NFT" || -n "$RELAY_OLD_UNIT" ]]; then
     had_old=1
   fi
   RELAY_RESTORE_HAD_OLD="$had_old"
+  # 文件回填失败也算恢复失败（否则会谎报“已恢复旧规则”）
   if [[ -n "$RELAY_OLD_NFT" && -f "$RELAY_OLD_NFT" ]]; then
-    cp -f "$RELAY_OLD_NFT" "$RELAY_NFT" || true
+    cp -f "$RELAY_OLD_NFT" "$RELAY_NFT" || files_ok=0
+    chmod 644 "$RELAY_NFT" 2>/dev/null || true
   else
     rm -f "$RELAY_NFT"
   fi
   if [[ -n "$RELAY_OLD_EXITS" && -f "$RELAY_OLD_EXITS" ]]; then
-    cp -f "$RELAY_OLD_EXITS" "$(relay__exits_file)" || true
+    cp -f "$RELAY_OLD_EXITS" "$(relay__exits_file)" || files_ok=0
+    chmod 600 "$(relay__exits_file)" 2>/dev/null || true
   else
     rm -f "$(relay__exits_file)"
   fi
   if [[ -n "$RELAY_OLD_UNIT" && -f "$RELAY_OLD_UNIT" ]]; then
-    cp -f "$RELAY_OLD_UNIT" "$RELAY_UNIT" || true
+    cp -f "$RELAY_OLD_UNIT" "$RELAY_UNIT" || files_ok=0
+    chmod 644 "$RELAY_UNIT" 2>/dev/null || true
   else
     rm -f "$RELAY_UNIT"
   fi
@@ -470,8 +476,8 @@ relay__restore_old() {
     vp_warn "恢复旧规则时 systemd 重新加载配置失败，请人工确认 vps-pilot-relay 的 unit 是否生效"
   fi
   if ((had_old)); then
-    # 只看转发是否真的回来：服务能起来 + 表已加载
-    if systemctl restart vps-pilot-relay >/dev/null 2>&1 &&
+    # 只看转发是否真的回来：旧文件已写回 + 服务能起来 + 表已加载
+    if ((files_ok)) && systemctl restart vps-pilot-relay >/dev/null 2>&1 &&
       nft list table ip vps_pilot_relay </dev/null >/dev/null 2>&1; then
       ok=1
     fi
@@ -480,7 +486,12 @@ relay__restore_old() {
     systemctl disable --now vps-pilot-relay >/dev/null 2>&1 || true
     ok=1
   fi
-  relay__cleanup_backups
+  if ((ok)); then
+    relay__cleanup_backups
+  else
+    # 恢复失败时旧规则备份是人工恢复的唯一副本，必须留着
+    vp_warn "旧规则备份保留在 ${RELAY_DIR}/.bak，可手工恢复"
+  fi
   return $((1 - ok))
 }
 
@@ -498,7 +509,7 @@ relay__replace_fail() {
     fi
     vp_fail "$code" "${msg}；此前没有转发规则，已清理未完成的安装"
   fi
-  vp_fail E_RELAY_RECOVER "${msg}；恢复旧规则后服务仍起不来，转发仍然中断，请人工检查 systemctl status vps-pilot-relay 与 /etc/vps-pilot/relay.nft"
+  vp_fail E_RELAY_RECOVER "${msg}；恢复旧规则后服务仍起不来，转发仍然中断，请人工检查 systemctl status vps-pilot-relay 与 /etc/vps-pilot/relay.nft（旧规则备份保留在 ${RELAY_DIR}/.bak）"
 }
 
 # 替换窗口被意外中断（未捕获的错误 / Ctrl+C / SIGTERM / SSH 断开）：恢复旧状态
@@ -511,11 +522,12 @@ relay__replace_exit() {
   vp_warn "转发规则替换被中断（退出码 ${rc}），正在恢复旧规则"
   if relay__restore_old; then
     vp_warn "已恢复旧规则（旧出口不受影响）"
+    printf '::error::E_RELAY_INTERRUPTED::转发规则替换被中断（退出码 %s），已恢复旧规则（旧出口不受影响）\n' "$rc"
     return 0
   fi
   # 恢复不成功：必须让上层看到（错误行会被解析器保留为最后一条）
-  vp_warn "恢复旧规则失败：转发仍然中断，请人工检查 systemctl status vps-pilot-relay 与 /etc/vps-pilot/relay.nft"
-  printf '::error::E_RELAY_RECOVER::转发规则替换被中断（退出码 %s）且恢复旧规则失败，转发仍然中断，请人工检查 systemctl status vps-pilot-relay 与 /etc/vps-pilot/relay.nft\n' "$rc"
+  vp_warn "恢复旧规则失败：转发仍然中断，请人工检查 systemctl status vps-pilot-relay 与 /etc/vps-pilot/relay.nft（旧规则备份保留在 ${RELAY_DIR}/.bak）"
+  printf '::error::E_RELAY_RECOVER::转发规则替换被中断（退出码 %s）且恢复旧规则失败，转发仍然中断，请人工检查 systemctl status vps-pilot-relay 与 /etc/vps-pilot/relay.nft（旧规则备份保留在 %s/.bak）\n' "$rc" "$RELAY_DIR"
   return 0
 }
 
@@ -551,9 +563,12 @@ step_apply() {
   # 旧的转发表、旧出口清单、旧服务都原封不动（新增落地机失败不会弄断已在用的出口）。
   relay__exits_compute "$ip" || vp_fail "$RELAY_EXITS_ERR_CODE" "$RELAY_EXITS_ERR_MSG"
   content="$RELAY_EXITS_CONTENT"
-  tmp_nft="$(mktemp "${RELAY_DIR}/.relay-nft.XXXXXX")"
+  tmp_nft="$(mktemp "${RELAY_DIR}/.relay-nft.XXXXXX")" ||
+    vp_fail E_RELAY_NFT "创建临时规则文件失败（现有转发规则未改动）"
   RELAY_TMP_NFT="$tmp_nft"
   relay__ruleset "$ip" "$content" >"$tmp_nft"
+  # 规则文件不含密钥，保持其他用户可读（与改动前一致）
+  chmod 644 "$tmp_nft" || true
   if ! nft_err="$(nft -c -f "$tmp_nft" 2>&1)"; then
     rm -f "$tmp_nft"
     vp_fail E_RELAY_NFT "nftables 规则校验失败（现有转发规则未改动）：${nft_err//$'\n'/ }"
@@ -647,7 +662,12 @@ step_verify() {
   if ! grep -E "dport[[:space:]]+(\{[[:space:]]*)?\"?${WITH_LISTEN_PORT}\"?([[:space:]]*\})?[[:space:]].*dnat([[:space:]]+ip)?[[:space:]]+to[[:space:]]+\"?${ip_re}\"?[[:space:]]*:[[:space:]]*\"?${WITH_LANDING_PORT}\"?([^0-9]|\$)" <<<"$table" >/dev/null; then
     vp_fail E_RELAY_NOT_LOADED "已加载的转发规则里缺少当前出口（${WITH_LISTEN_PORT} -> ${ip}:${WITH_LANDING_PORT}）的 DNAT 规则"
   fi
-  exits_lines="$(relay__exits_lines "$ip" || true)"
+  # 已安装的出口清单（以实际安装的为准，不重新解析域名，避免 DNS 抖动造成误报）
+  exits_lines="$(relay__exits_read)"
+  if [[ -z "$exits_lines" ]]; then
+    # 还没装过（例如单独跑 verify）：退回按计划解析
+    exits_lines="$(relay__exits_lines "$ip" || true)"
+  fi
   if [[ -z "$exits_lines" ]]; then
     exits_lines="${WITH_LISTEN_PORT} ${ip} ${WITH_LANDING_PORT}"
   fi

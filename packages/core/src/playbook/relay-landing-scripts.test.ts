@@ -694,6 +694,74 @@ step_apply`,
     expect(r.out).toContain('转发仍然中断');
   });
 
+  it('恢复时旧文件回填失败也算恢复失败（E_RELAY_RECOVER），旧规则备份保留在 .bak', () => {
+    commonStubs();
+    // 停旧服务之后 cp 开始失败（磁盘满 / 权限问题的模拟）
+    stub(
+      'cp',
+      `echo "cp $*" >>"$CASE/log"
+if [ -f "$CASE/cp-fail" ]; then exit 1; fi
+exec /bin/cp "$@"`,
+    );
+    stub(
+      'systemctl',
+      `echo "systemctl $*" >>"$CASE/log"
+if [ "$1" = stop ]; then touch "$CASE/cp-fail"; fi
+if [ "$1" = restart ] && [ ! -f "$CASE/restarted" ]; then touch "$CASE/restarted"; exit 1; fi
+exit 0`,
+    );
+    const r = run(
+      [RELAY],
+      `${setup()}
+${deployed}
+step_apply`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001;24002 10.0.0.3 25001' },
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RELAY_RECOVER');
+    expect(r.out).toContain('.bak');
+    // 恢复失败时旧规则备份不能被删（人工恢复的唯一副本）
+    expect(existsSync(join(r.dir, 'etc', '.bak'))).toBe(true);
+  });
+
+  it('替换窗口内被 SIGTERM 中断：恢复旧规则并报错 E_RELAY_INTERRUPTED', () => {
+    commonStubs();
+    // 停旧服务时收到 SIGTERM（模拟部署中途被终止）
+    stub(
+      'systemctl',
+      `echo "systemctl $*" >>"$CASE/log"
+if [ "$1" = stop ]; then kill -TERM $PPID; fi
+exit 0`,
+    );
+    const r = run(
+      [RELAY],
+      `${setup()}
+${deployed}
+step_apply`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001;24002 10.0.0.3 25001' },
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RELAY_INTERRUPTED');
+    expect(r.out).toContain('已恢复旧规则');
+    expect(nftFile(r.dir)).toBe('OLD RULES\n');
+    expect(exitsFile(r.dir)).toBe('24001 10.0.0.2 25001\n');
+  });
+
+  it('成功后没有残留文件（.bak 目录、临时文件都清掉了）', () => {
+    commonStubs();
+    const r = run(
+      [RELAY],
+      `${setup()}
+${deployed}
+step_apply`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001;24002 10.0.0.3 25001' },
+    );
+    expect(r.status, r.err).toBe(0);
+    expect(existsSync(join(r.dir, 'etc', '.bak'))).toBe(false);
+    expect(readdirSync(join(r.dir, 'etc')).filter((f) => f.startsWith('.relay-'))).toEqual([]);
+    expect(readdirSync(r.dir).filter((f) => f.startsWith('relay.service.'))).toEqual([]);
+  });
+
   it('ufw 放行失败报 E_RELAY_FWD_ALLOW；放行动作发生在新规则加载之后', () => {
     commonStubs();
     stub('iptables', 'echo "-P FORWARD ACCEPT"');
