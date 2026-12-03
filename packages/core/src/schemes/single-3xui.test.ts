@@ -186,7 +186,14 @@ describe('single-3xui：Hysteria2', () => {
     h.net.rules['solo/single-3xui/add-hysteria2'] = { out: hy2Facts };
     const res = await h.orch.run(soloPlan());
     expect(res.ok, res.message).toBe(true);
-    const files = ['share-links.txt', 'entries.json', 'mihomo.yaml', 'sing-box.json', 'README.md'];
+    const files = [
+      'share-links.txt',
+      'entries.json',
+      'mihomo.yaml',
+      'sing-box.json',
+      'shadowrocket.conf',
+      'README.md',
+    ];
     for (const f of files) {
       expect(existsSync(join(res.outputsDir, f)), f).toBe(true);
       if (process.platform !== 'win32') {

@@ -653,6 +653,11 @@ export function renderOutputsReadme(exits: ClientExit[], files: string[]): strin
       `- \`sing-box.json\`：**sing-box（${SING_BOX_MIN_VERSION}+，SFI / SFA / SFM 等官方客户端）** 完整配置，直接导入即可（不含 CDN XHTTP 入口）。`,
     );
   }
+  if (fileSet.has('shadowrocket.conf')) {
+    lines.push(
+      '- `shadowrocket.conf`：**Shadowrocket（小火箭）** 分流与 DNS 配置；先导入 `share-links.txt` 中的节点，再在「配置」页导入本文件。',
+    );
+  }
   if (fileSet.has('share-links.txt')) {
     lines.push(
       '- `share-links.txt`：**v2rayN / v2rayNG / Shadowrocket / NekoBox** 分享链接列表（每行一条），复制整行或扫码导入。',

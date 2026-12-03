@@ -139,6 +139,7 @@ export async function printOutputs(
     return;
   }
   const singBoxFull = join(outputsDir, 'sing-box.json');
+  const shadowrocketConf = join(outputsDir, 'shadowrocket.conf');
   const legacySingBox = join(
     outputsDir,
     hasMulti || entries ? 'sing-box-outbounds.json' : 'sing-box-outbound.json',
@@ -148,6 +149,9 @@ export async function printOutputs(
     existsSync(singBoxFull)
       ? `${pc.bold('sing-box 完整配置')}：${singBoxFull}`
       : `${pc.bold('sing-box 出站片段')}：${legacySingBox}`,
+    ...(existsSync(shadowrocketConf)
+      ? [`${pc.bold('Shadowrocket 配置')}：${shadowrocketConf}`]
+      : []),
     ...(hasMulti ? [`${pc.bold('分享链接文件')}：${multiFile}`] : []),
   ];
   if (!entries) {
