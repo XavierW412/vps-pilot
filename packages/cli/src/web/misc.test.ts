@@ -170,6 +170,95 @@ describe('WebUi', () => {
     expect(await c).toBe(true);
     expect(await a).toBe('bob');
   });
+
+  it('多出口 forEach 同名步骤：不同 exitRole 用独立步骤键与带出口标题，runEndOf.failedStep 口径一致', () => {
+    const s = new RunSession('r', 'multi');
+    const ui = new WebUi(s);
+    const stepRack = {
+      key: 'relay-landing/relay-forward',
+      title: '配置 nftables 转发到落地机（TCP + UDP）',
+      exitRole: 'landing:racknerd',
+    } as ResolvedStep;
+    const stepLisa = {
+      key: 'relay-landing/relay-forward',
+      title: '配置 nftables 转发到落地机（TCP + UDP）',
+      exitRole: 'landing:lisa',
+    } as ResolvedStep;
+    const probeRack = {
+      key: 'relay-landing/client-probe',
+      title: '从本机经中转机验证连通性',
+      exitRole: 'landing:racknerd',
+    } as ResolvedStep;
+
+    ui.beginRun({ roles: ['relay', 'landing:racknerd', 'landing:lisa'] });
+    ui.stepStart(stepRack, 0, 3, 'relay');
+    ui.stepLog(stepRack, 'forward rack', 'relay');
+    ui.stepEnd(stepRack, { status: 'ok', facts: {}, warnings: ['warn rack'], log: [] }, 'relay');
+    ui.stepStart(stepLisa, 1, 3, 'relay');
+    ui.stepLog(stepLisa, 'forward lisa', 'relay');
+    ui.stepEnd(
+      stepLisa,
+      {
+        status: 'failed',
+        facts: {},
+        warnings: ['warn lisa'],
+        error: { code: 'E_FWD', message: 'lisa failed' },
+        log: [],
+      },
+      'relay',
+    );
+    ui.stepStart(probeRack, 2, 3, 'relay');
+
+    const starts = s.events.filter((e) => e.t === 'step_start');
+    expect(starts).toMatchObject([
+      {
+        role: 'relay',
+        step: 'landing:racknerd:relay-landing/relay-forward',
+        title: '配置 nftables 转发到落地机（TCP + UDP） · racknerd',
+      },
+      {
+        role: 'relay',
+        step: 'landing:lisa:relay-landing/relay-forward',
+        title: '配置 nftables 转发到落地机（TCP + UDP） · lisa',
+      },
+      {
+        role: 'relay',
+        step: 'landing:racknerd:relay-landing/client-probe',
+        title: '从本机经中转机验证连通性（racknerd）',
+      },
+    ]);
+    const logs = s.events.filter((e) => e.t === 'step_log');
+    expect(logs.map((e) => [e.step, e.line])).toEqual([
+      ['landing:racknerd:relay-landing/relay-forward', 'forward rack'],
+      ['landing:lisa:relay-landing/relay-forward', 'forward lisa'],
+    ]);
+    const ends = s.events.filter((e) => e.t === 'step_end');
+    expect(ends).toMatchObject([
+      {
+        step: 'landing:racknerd:relay-landing/relay-forward',
+        status: 'ok',
+        warnings: ['warn rack'],
+      },
+      {
+        step: 'landing:lisa:relay-landing/relay-forward',
+        status: 'failed',
+        code: 'E_FWD',
+        warnings: ['warn lisa'],
+      },
+    ]);
+
+    const end = runEndOf(
+      {
+        ok: false,
+        failedRole: 'relay',
+        failedStep: stepLisa,
+        state: { schemeId: 'relay-landing', hosts: {} },
+        outputsDir: '/nonexistent',
+      } as never,
+      (x) => x,
+    );
+    expect(end.failedStep).toBe('landing:lisa:relay-landing/relay-forward');
+  });
 });
 
 describe('共享流程', () => {

@@ -627,7 +627,7 @@ export class Orchestrator {
       const matches = entries.filter(
         (e) =>
           (roleSel === undefined || e.role === roleSel) &&
-          (exitSel === undefined || e.exitRole === exitSel || e.role === exitSel) &&
+          (exitSel === undefined || e.exitRole === exitSel) &&
           (e.step.key === stepSel || e.step.key.endsWith(`/${stepSel}`)),
       );
       if (!matches.length) {

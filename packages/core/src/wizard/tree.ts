@@ -664,7 +664,14 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
       kind: 'confirm',
       id: `relay:cdn:landing${i}`,
       question: `第 ${i} 台落地机加 Cloudflare CDN 备用入口？（IP 被墙时用；需要托管在 Cloudflare 的域名）`,
-      when: (draft) => Boolean(draft.exits?.[i - 1]?.host),
+      when: (draft, c) =>
+        draft.topology === 'relay' &&
+        Boolean(draft.exits?.[i - 1]?.host) &&
+        Boolean(
+          c.schemes
+            .find((x) => x.def.id === draft.scheme)
+            ?.def.capabilities.features.includes('cdn'),
+        ),
       initial: () => false,
       apply: (draft, v) => {
         const ex = draft.exits?.[i - 1];

@@ -143,10 +143,39 @@ describe('多行密钥与 cdnKey 的脱敏 / 还原', () => {
   it('isRevealable：cdnKey（含带角色前缀的别名）不可还原，其他照常', () => {
     expect(isRevealable('cdnKey')).toBe(false);
     expect(isRevealable('landing.cdnKey')).toBe(false);
+    expect(isRevealable('landing:landing1.cdnKey')).toBe(false);
     expect(isRevealable('cdnPath')).toBe(true);
     expect(isRevealable('panelPassword')).toBe(true);
+    expect(isRevealable('landing:rack.panelPassword')).toBe(true);
     // 没登记进 revealer 的名字：占位符保持原样（不会被还原成私钥）
     const revealer = new Redactor();
     expect(revealer.reveal('echo {{secret:cdnKey}}')).toBe('echo {{secret:cdnKey}}');
+    expect(revealer.reveal('echo {{secret:landing:landing1.cdnKey}}')).toBe(
+      'echo {{secret:landing:landing1.cdnKey}}',
+    );
+  });
+
+  it('含冒号的多出口角色占位符：可还原项正常还原，不可还原项仍拒绝还原', () => {
+    const shared = new Redactor();
+    shared.add('landing:rack.panelPassword', 'Rack-Pass-9876');
+    addSecretValue(shared, 'landing:landing1.cdnKey', pem);
+    const line = 'pw=Rack-Pass-9876 key=MIGHAgEAMBMGByqGSM49AgEG';
+    const redacted = shared.redact(line);
+    expect(redacted).toBe(
+      'pw={{secret:landing:rack.panelPassword}} key={{secret:landing:landing1.cdnKey.line1}}',
+    );
+
+    const revealer = new Redactor();
+    for (const [k, v] of [
+      ['landing:rack.panelPassword', 'Rack-Pass-9876'],
+      ['landing:landing1.cdnKey', pem],
+    ] as const) {
+      if (isRevealable(k)) revealer.add(k, v);
+    }
+    expect(
+      revealer.reveal(
+        'curl -u admin:{{secret:landing:rack.panelPassword}} --key {{secret:landing:landing1.cdnKey}}',
+      ),
+    ).toBe('curl -u admin:Rack-Pass-9876 --key {{secret:landing:landing1.cdnKey}}');
   });
 });

@@ -58,7 +58,7 @@ export class Redactor {
 
   /** 还原占位符。未知名称保持原样（让命令失败，而不是静默替换成空串）。 */
   reveal(text: string): string {
-    return text.replace(/\{\{secret:([A-Za-z0-9_.-]+)\}\}/g, (whole, name: string) => {
+    return text.replace(/\{\{secret:([A-Za-z0-9_.:-]+)\}\}/g, (whole, name: string) => {
       return this.secrets.get(name) ?? whole;
     });
   }

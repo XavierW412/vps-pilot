@@ -81,7 +81,10 @@ function replayIo(prefix: number[], log: Array<{ node: string; n: number }>): Wi
       const pick = prefix[k] ?? 0;
       k++;
       // 枚举时落地机固定 1 台（主机数量有限，枚举出口数量没有意义）
-      if (node.id.startsWith('relay:exitCount')) return { value: '1' };
+      if (node.id.startsWith('relay:exitCount')) {
+        log.push({ node: node.id, n: 1 });
+        return { value: '1' };
+      }
       switch (node.kind) {
         case 'select': {
           const opts = node.options(draft, ctx).filter((o) => !o.disabled);
@@ -163,6 +166,8 @@ describe('向导：枚举所有路径', () => {
     expect([...seen.features].sort()).toEqual([
       'relay/false/false/',
       'relay/false/true/',
+      'relay/true/false/example.com',
+      'relay/true/true/example.com',
       'single/false/false/',
       'single/true/false/example.com',
     ]);
@@ -833,6 +838,36 @@ describe('向导：方案没实现的可选配置', () => {
     >;
     const draft = { ...newDraft(), topology: 'single' as const, scheme: 'single-3xui' };
     expect(node.options(draft, ctx).every((o) => o.disabled === undefined)).toBe(true);
+  });
+
+  it('中转方案未声明 cdn 能力：不问出口 CDN 也不问域名，生成的计划通过 validatePlan', async () => {
+    const noCdnRelay: LoadedScheme = {
+      ...relay,
+      def: {
+        ...relay.def,
+        capabilities: {
+          ...relay.def.capabilities,
+          features: relay.def.capabilities.features.filter((f) => f !== 'cdn'),
+        },
+      },
+    };
+    const { store, records } = makeHosts();
+    const ctx = ctxOf({ hosts: records, schemes: [single, noCdnRelay, reset] });
+    const asked: string[] = [];
+    const io: WizardIO = {
+      async ask(node, draft, c) {
+        asked.push(node.id);
+        if (node.id === 'topology') return { value: 'relay' };
+        if (node.id === 'relay:cdn:landing1') return { value: true };
+        return replayIo([], []).ask(node, draft, c);
+      },
+    };
+    const plan = await run(buildTree(ctx), io, ctx);
+    expect(asked).not.toContain('relay:cdn:landing1');
+    expect(asked).not.toContain('cdn:domain');
+    expect(plan.features.cdn).toBe(false);
+    expect(plan.exits?.every((e) => e.cdn === 'false')).toBe(true);
+    expect(validatePlan(plan, noCdnRelay, store)).toEqual([]);
   });
 });
 

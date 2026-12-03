@@ -50,7 +50,7 @@ function templateCtx(ctx: RunContext, step?: ResolvedStep): TemplateContext {
     lock: ctx.scheme.lock,
     host: hostFields(ctx.host),
     hosts: Object.fromEntries(Object.entries(ctx.roleHosts).map(([r, h]) => [r, hostFields(h)])),
-    roles: ctx.scheme.def.hosts,
+    roles: Object.keys(ctx.roleHosts),
     roleFacts: ctx.state.facts,
     security: ctx.security,
     features: ctx.features,

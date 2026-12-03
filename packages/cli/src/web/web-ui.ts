@@ -8,6 +8,25 @@ import {
 import type { RunMode, RunSession } from './runs.js';
 
 /**
+ * Web 事件用的步骤键：forEach 阶段（多出口）同一角色会对多个出口执行同名步骤，
+ * 带上 exitRole（与编排器 stateKey 口径一致），避免前端按 step 键查重时互相覆盖。
+ */
+export function webStepKey(step: Pick<ResolvedStep, 'key' | 'exitRole'>): string {
+  return step.exitRole ? `${step.exitRole}:${step.key}` : step.key;
+}
+
+/** 展示标题：forEach 步骤在标题里标明出口 id（landing:racknerd → racknerd），避免重复括号。 */
+export function webStepTitle(step: Pick<ResolvedStep, 'title' | 'exitRole'>): string {
+  if (!step.exitRole) return step.title;
+  const colon = step.exitRole.indexOf(':');
+  const exitId = colon >= 0 ? step.exitRole.slice(colon + 1) : step.exitRole;
+  if (!exitId) return step.title;
+  return step.title.endsWith('）') || step.title.endsWith(')')
+    ? `${step.title} · ${exitId}`
+    : `${step.title}（${exitId}）`;
+}
+
+/**
  * 实现 core 的 Ui 接口：把进度转成 UiEvent 推入运行的事件缓冲。
  * 编排器通过 bindRedactor 交来本次运行的脱敏器，推给前端的所有文本都再过一遍（含步骤日志）；
  * confirm / ask 等前端通过 /reply 回答。
@@ -41,8 +60,8 @@ export class WebUi implements Ui {
     this.session.push({
       t: 'step_start',
       ...(role ? { role } : {}),
-      step: step.key,
-      title: step.title,
+      step: webStepKey(step),
+      title: webStepTitle(step),
       index,
       total,
     });
@@ -54,7 +73,7 @@ export class WebUi implements Ui {
     this.session.push({
       t: 'step_log',
       ...(role ? { role } : {}),
-      step: step.key,
+      step: webStepKey(step),
       line: this.redact(line),
     });
   }
@@ -63,7 +82,7 @@ export class WebUi implements Ui {
     this.session.push({
       t: 'step_end',
       ...(role ? { role } : {}),
-      step: step.key,
+      step: webStepKey(step),
       status: outcome.status,
       ...(outcome.error
         ? { code: outcome.error.code, message: this.redact(outcome.error.message) }

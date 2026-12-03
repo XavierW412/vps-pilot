@@ -221,6 +221,31 @@ describe('relay-landing 多出口（1 中转 + 2 落地机）', () => {
     );
   });
 
+  it('--only 出口选择器：把出口名误写成角色名（relay:relay:relay-forward）必须报错，正确指定出口才命中', async () => {
+    const h = await setup();
+    const first = await h.orch.run(multiPlan());
+    expect(first.ok, first.message).toBe(true);
+
+    // 出口名误写成角色名 relay：不能静默命中第一个出口，应直接报错
+    await expect(h.orch.run(multiPlan(), { only: 'relay:relay:relay-forward' })).rejects.toThrow(
+      /没有步骤/,
+    );
+    // 没写出口名时歧义报错
+    await expect(h.orch.run(multiPlan(), { only: 'relay:relay-forward' })).rejects.toThrow(
+      /个出口上都有/,
+    );
+    // 正确写成 角色:出口:步骤 时只跑对应出口
+    h.net.scripts.length = 0;
+    const onlyLisa = await h.orch.run(multiPlan(), {
+      only: 'relay:landing:lisa:relay-forward',
+    });
+    expect(onlyLisa.ok, onlyLisa.message).toBe(true);
+    const fwds = scriptOf(h, 'h-relay', 'relay-landing/relay-forward');
+    expect(fwds).toHaveLength(1);
+    expect(fwds[0]).toMatch(/export WITH_LISTEN_PORT=24002\n/);
+    expect(fwds[0]).toMatch(/export WITH_LANDING_ADDRESS=10\.0\.0\.3\n/);
+  });
+
   it('client-probe-direct 失败时只产生警告，不使部署失败', async () => {
     // 找一个当前未监听的本机端口（127.0.0.1 上会立即 ECONNREFUSED）
     const closedPort = await new Promise<number>((resolve, reject) => {
