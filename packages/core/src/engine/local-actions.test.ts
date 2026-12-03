@@ -540,3 +540,18 @@ describe('编排器：回滚计时中的失败不交给 agent', () => {
     expect(agentCalls).toBe(1);
   });
 });
+
+describe('SSH 私钥逐行打码', () => {
+  it('私钥的每一行单独出现时也会被脱敏', async () => {
+    const h = await unitHarness();
+    const ctx = fakeCtx(h);
+    await run(ctx, 'ssh-keygen');
+    const priv = (await h.vault.get(hostSecretKeys.sshPrivateKey('solo'))) as string;
+    const bodyLine = priv.split('\n')[1] as string;
+    expect(bodyLine.length).toBeGreaterThan(10);
+    expect(ctx.redactor.redact(`看到 ${bodyLine}`)).not.toContain(bodyLine);
+    expect(ctx.redactor.redact(`看到 ${bodyLine}`)).toContain(
+      '{{secret:sshPrivateKey.main.line1}}',
+    );
+  });
+});

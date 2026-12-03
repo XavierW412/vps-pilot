@@ -1,5 +1,6 @@
 import ssh2 from 'ssh2';
 import { deliveryDir, deliveryNameFor, exportKeyToBundle } from '../delivery/bundle.js';
+import { addSecretValue } from '../secrets/redact.js';
 import type { SshLike, SshTarget } from '../ssh/client.js';
 import { type HostRecord, hostSecretKeys, sshTargetFor } from '../store/hosts.js';
 import { failed, outcome, type RunContext, sleep } from './context.js';
@@ -91,7 +92,8 @@ function updateHost(ctx: RunContext, patch: Partial<HostRecord>): HostRecord {
 
 /** 让本角色的公钥可被占位符还原（公钥不是秘密，保持和其他密钥一致）；私钥只脱敏。 */
 function registerKeyPair(ctx: RunContext, privateKey: string, publicKey: string): void {
-  ctx.redactor.add(`sshPrivateKey.${ctx.role}`, privateKey);
+  // 私钥逐行登记：单独引用某一行时也要能打码
+  addSecretValue(ctx.redactor, `sshPrivateKey.${ctx.role}`, privateKey);
   ctx.secrets.sshPublicKey = publicKey;
   ctx.revealer.add('sshPublicKey', publicKey);
 }

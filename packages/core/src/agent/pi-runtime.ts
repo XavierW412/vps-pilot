@@ -78,6 +78,11 @@ export class PiRuntime implements AgentRuntime {
     private readonly apiKey: string,
   ) {}
 
+  /** 模型的 API Key 不能出现在日志、错题本或给模型的文本里。 */
+  redactValues(): string[] {
+    return [this.apiKey];
+  }
+
   async run(opts: AgentRunOptions): Promise<AgentRunResult> {
     if (opts.signal?.aborted) return { stopReason: 'aborted', turns: 0 };
     const { models, model } = buildPiModel(this.cfg, this.apiKey);
