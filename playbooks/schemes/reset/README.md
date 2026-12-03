@@ -40,7 +40,7 @@ vps-pilot reset <主机>
   - 四张 nftables 表都没了：`ip vps_pilot_relay`、`inet vps_pilot_landing`、`inet vps_pilot_cdn`、`inet vps_pilot_exit`（`E_RESET_NFT`）；
   - 四个服务既没在运行、也没处于开机自启状态（`E_RESET_UNIT`）——否则重启机器表又会回来；
   - FORWARD 链里带 `vps-pilot-relay` 标记的 iptables 规则没了（`E_RESET_FWD`）；
-  - 本次删掉的 ufw 规则真的没了（`E_RESET_FWD`）：转发放行规则（`route`）、节点端口放行（`allow`）、CDN 网段放行（`from`）——删过的条目会记在基线目录旁边的 `fw-rules.txt`，单独跑 verify 也查得到；
+  - 本次删掉的 ufw 规则真的没了（`E_RESET_FWD`）：转发放行规则（`route`）、节点端口放行（`allow`）、CDN 网段放行（`from`）——删过的条目会记在基线目录旁边的 `fw-rules.txt`，单独跑 verify 也查得到；**verify 通过后这个文件会被删掉**（否则下次会按上一轮的旧条目误报），verify 失败时保留，下一次继续查；
   - 内核参数恢复成基线值（`E_RESET_FILES`）：`net.ipv4.ip_forward`（基线 0 而当前 1 = 转发没关掉）、`net.ipv4.tcp_timestamps`（基线 1 而当前 0 = 没恢复）。
 - **错误码**：`E_RESET_XUI`、`E_RESET_FILES`、`E_RESET_NFT`（nftables 表删不掉）、`E_RESET_UNIT`（服务还在运行 / 开机自启）、`E_RESET_FWD`（放行规则残留）
 

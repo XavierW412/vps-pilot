@@ -246,9 +246,19 @@ reset__fw_rules_keep() {
   fi
   # 从来没有过条目时不建文件（不往机器上乱写东西）
   if [[ -n "$RESET_FW_RULES" || -f "$f" ]]; then
-    mkdir -p "$(dirname "$f")" 2>/dev/null || return 0
-    # 每次都重写（没有条目就写空）：否则上一次 reset 的旧条目会一直留着，下次误报残留
-    if ! printf '%s' "$RESET_FW_RULES" >"$f" 2>/dev/null; then
+    if ! mkdir -p "$(dirname "$f")" 2>/dev/null; then
+      vp_warn "无法创建记录目录（$(dirname "$f")），本次删掉的 ufw 规则无法在 verify 里复查"
+      return 0
+    fi
+    # 追加而不是覆盖：上一轮没确认完的条目要留着继续查
+    if ! { [[ -f "$f" ]] && cat "$f"; printf '%s' "$RESET_FW_RULES"; } 2>/dev/null |
+      sort -u >"${f}.tmp" 2>/dev/null; then
+      rm -f "${f}.tmp" 2>/dev/null
+      vp_warn "无法写入记录文件 ${f}（本次删掉的 ufw 规则无法在 verify 里复查）"
+      return 0
+    fi
+    if ! mv -f "${f}.tmp" "$f" 2>/dev/null; then
+      rm -f "${f}.tmp" 2>/dev/null
       vp_warn "无法写入记录文件 ${f}（本次删掉的 ufw 规则无法在 verify 里复查）"
     fi
   fi
@@ -652,8 +662,9 @@ step_verify() {
   fi
   ts_now="$(sysctl -n net.ipv4.tcp_timestamps 2>/dev/null </dev/null || true)"
   ts_want="$(reset__tcp_timestamps_baseline)"
-  # 只有基线里有记录时才判断（没有基线就不知道原值，不能乱报）
-  if [[ -f "${BASELINE_DIR}/sysctl.txt" && "$ts_now" == "0" && "$ts_want" == "1" ]]; then
+  # 只有基线里确实记了 tcp_timestamps 才判断（没记录就别乱报）
+  if grep -qE '^net\.ipv4\.tcp_timestamps[[:space:]]*=' "${BASELINE_DIR}/sysctl.txt" 2>/dev/null &&
+    [[ "$ts_now" == "0" && "$ts_want" == "1" ]]; then
     vp_fail E_RESET_FILES "net.ipv4.tcp_timestamps 没有恢复：当前 0，基线 1"
   fi
   # 记录用完了：删掉记录文件（否则下次会按旧条目误报残留）
