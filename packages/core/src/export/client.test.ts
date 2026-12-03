@@ -273,10 +273,26 @@ describe('mihomoConfigV2', () => {
     // 节点域名用国内 DoH 直连解析（CDN 备用入口是域名）
     expect(dns['proxy-server-nameserver']).toEqual(['https://dns.alidns.com/dns-query']);
     expect(dns['default-nameserver']).toEqual(['223.5.5.5', '119.29.29.29']);
+    // 直连出站用国内 DoH 解析：节点全断切直连模式时海外域名也能解析
+    expect(dns['direct-nameserver']).toEqual([
+      'https://dns.alidns.com/dns-query',
+      'https://doh.pub/dns-query',
+    ]);
     // 局域网与国内域名不用 fake-ip（拿真实 IP）
     expect(dns['fake-ip-filter']).toEqual(
       expect.arrayContaining(['rule-set:private_domain', 'rule-set:cn_domain', '+.lan']),
     );
+  });
+
+  it('规则集 URL 模板解析不出主机名时，nameserver-policy 只有两个规则集键', () => {
+    const yaml = mihomoConfigV2(buildClientExits(single(false)), {
+      rules: { ...rules, urlTemplate: '{path}' },
+    });
+    const dns = (parse(yaml) as { dns: Record<string, unknown> }).dns;
+    expect(Object.keys(dns['nameserver-policy'] as object)).toEqual([
+      'rule-set:cn_domain',
+      'rule-set:private_domain',
+    ]);
   });
 
   it('不写 external-controller（无密码的面板接口不安全，交给客户端自己开）；不开局域网与 IPv6', () => {

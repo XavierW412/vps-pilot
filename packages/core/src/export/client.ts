@@ -324,6 +324,9 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
       'nameserver-policy': domesticDnsPolicy(opts.rules),
       // 其余域名经所选节点解析（#PROXY = 用 PROXY 组当前选中的出口发 DNS 请求，避免污染与泄露）
       nameserver: ['https://1.1.1.1/dns-query#PROXY', 'https://8.8.8.8/dns-query#PROXY'],
+      // 直连出站自己解析域名时用国内 DoH：节点全断后切「直连」模式，海外域名也能解析
+      // （直连流量本来就经过本地网络，不算新增泄漏；规则模式下走 DIRECT 的只有国内 / 局域网域名）
+      'direct-nameserver': DOMESTIC_DOH,
     },
     // 嗅探：让域名规则对“直接连 IP”的流量也生效
     sniffer: {
@@ -387,7 +390,7 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
     `Reality 入口需要客户端支持 X25519MLKEM768 混合密钥交换，否则报“REALITY authentication failed”：Mihomo 需 ${MIHOMO_MLKEM_MIN_VERSION} 或更新（本文件已开启 support-x25519mlkem768；更早的 Mihomo 会忽略这个键）；sing-box 需 1.12 或更新（默认已开启）`,
     '分流：国内域名 / IP 直连，其余全部走代理；热门海外站点（AI、流媒体、代码托管等）由 overseas_domain / ai_domain 规则集固定走代理',
     'DNS：fake-ip；国内域名用国内 DoH 解析，其余域名经所选节点用 Cloudflare / Google DoH 解析（查询不落国内 DNS）',
-    'PROXY 组内没有 DIRECT：节点全断时海外站点直接打不开，不会退回本地 IP；需要临时全直连请在客户端切“全局 / 直连”模式',
+    'PROXY 组内没有 DIRECT：节点全断时海外站点直接打不开，不会退回本地 IP；需要临时全直连请在客户端切“直连”模式（此时 DNS 走国内 DoH）',
     '客户端设置（Clash Verge Rev）：「DNS 覆写」关、「IPv6」关、「局域网连接」关；要防 WebRTC / DNS 泄漏请开 TUN 模式（严格路由开）。详见 docs/guides/client-setup.md',
     ...(opts.notes ?? []),
   ]
