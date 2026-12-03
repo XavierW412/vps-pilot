@@ -30,8 +30,8 @@ description: >-
 2. **侦察（`vp-scout`，按需并行）**：查清现有接口签名、调用点或测试桩写法。
 3. **实现（`vp-implementer` / `vp-playbook-writer`）**：互不依赖的任务用 `Workspace: "share"` 或独立 git worktree 并行执行（**切勿动 `.claude/worktrees/`**）。
 4. **检查（`vp-checker`）**：验证 `pnpm check`、`pnpm build`、冒烟测试及关键单测连跑无偶发失败。
-5. **独立盲审（`vp-reviewer`）**：在全新子代理上下文中审查整个分支 diff；若发现高/中危缺陷，交回 `vp-implementer` 修复后再次复审，直至结论为“可以合并”。
-6. **提交与 PR（编排者）**：按 Conventional Commits 提交到短期特性分支，推送并创建 PR 触发三平台 CI，同步更新 `docs/status.yaml`、`docs/roadmap.md`。
+5. **独立盲审（`vp-reviewer`）**：在全新子代理上下文中审查整个分支 diff；若发现高/中危缺陷，交回 `vp-implementer` 只修被点名的问题后复审；**最多 3 轮**，复审只核对上轮问题与修复增量，低问题和范围外发现记进 `docs/review-backlog.md`（规则见 `AGENTS.md` 第 5 节）。
+6. **提交、PR 与合并（编排者）**：按 Conventional Commits 提交到短期特性分支，推送并创建 PR 触发三平台 CI；在同一分支把 `next-agent-brief.md` 队列里该项改成 `✅ #PR号`；三道门都过后自己 `gh pr merge --squash`，再领下一项。节点结束时更新 `docs/status.yaml`、`docs/roadmap.md`。
 
 ## 3. 派发给子代理的任务模板
 

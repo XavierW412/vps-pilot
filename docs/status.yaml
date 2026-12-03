@@ -32,16 +32,14 @@ done: # 当前里程碑里已完成的
   - 第 4 批可靠性 4.1（relay-forward 先校验后替换，PR #41）：apply 改成“先算后换”——解析出口清单 → 生成规则 → nft -c 校验通过后才停旧服务 / 换文件 / 重启；校验失败或清单解析失败时旧转发表、旧出口清单、旧服务原封不动（新增落地机不会弄断已在用的出口）；新规则加载失败自动恢复旧规则并重新拉起旧服务
   - 第 4 批可靠性 4.2（还原不再误报「还原完成」，PR #43）：reset 的 verify 现在真检查——四张 nftables 表（中转 / 落地 / CDN / 出口指纹）、四个服务（不在运行也不开机自启）、FORWARD 链里带标记的放行规则、ufw 的转发放行规则；删表失败不再被 || true 吞掉；服务无论 unit 文件在不在都停；补删 00-vps-pilot-pubkey.conf 和 fail2ban 的 SSH 端口 jail
 
-next: # 接下来按顺序做的
-  - 总计划见 docs/specs/remaining-plan.md（第 0–6 批），按顺序做
-  - 找回三台 VPS（QQG / RackNerd / 丽萨）的 SSH 登录：旧数据目录 ~/vps-pilot-3vps 的主密钥已随 WSL 重启丢失，旧私钥找不回；需要维护者用服务商控制台（VNC / 救援模式）加新公钥或重装，之后重新部署
-  - 第 1 批只剩：1.5 网页界面“服务器信息”页（端口表 / 指纹 / 一键下载 zip）
-  - 第 4 批可靠性：4.3 落地放行规则先校验后替换、4.4 防火墙 SSH 端口缺失、4.5 回滚定时器持久化、4.6 Reality 巡检假阳性、4.7 版本锁补 sha256（4.1、4.2 已完成）
-  - 第 2 批客户端：2.1 完整 sing-box 配置、2.2 小火箭配置、2.4 CDN 端口前后矛盾、2.5 CDN 入口补 client-fingerprint
-  - 维护者在 Windows / macOS / 手机端用 ~/客户端配置-vps-pilot/mihomo.yaml 实测
-  - 真机测试②：`vps-pilot reset <主机>` 后重装（还原 + 幂等）
-  - 真机测试④：Windows / macOS 安装 daemon（见 roadmap 待验证清单）
-  - 按 docs/test-feedback.md 记录结果，开发会话据此修复
+next: # 接下来按顺序做的（任务队列以 docs/handoffs/next-agent-brief.md 为准）
+  - 节点 N1 可靠性收尾：4.3 落地放行先校验后替换、4.4 SSH 端口不再默认 22、4.5 回滚定时器持久化、4.7 版本锁补 sha256、4.9 时区探测走 HTTPS
+  - 节点 N2 客户端导出：2.1 完整 sing-box、2.4 CDN 端口统一、2.5 CDN 指纹、2.7 空组 / 文件名、2.6 按用途分组、2.2 小火箭、2.3 兼容说明、2.8 / 2.9
+  - 节点 N3 界面与巡检：1.5 服务器信息页、4.6 巡检措辞、4.8 daemon 小项、损坏计划提示 + 还原入口
+  - 节点 N4 订阅：feat/cf-subscription 变基 + 收尾
+  - 每个节点结束：维护者叫 Claude 总审（清单见 docs/review-backlog.md）
+  - N5 / N6（完美清单剩余、运维与发布）：需要统帅先写规格
+  - 真机测试（计划第 5 批）：维护者找回 VPS 登录后，在节点做完时统一跑
 
 openPRs: []
 
@@ -55,8 +53,5 @@ maintainerTodo: # 需要维护者在开发之外做的（未完成的）
 
 # 继续开发时对 Claude 说的话（随状态更新）
 resumePrompt: >-
-  先读 AGENTS.md 和 docs/handoffs/next-agent-brief.md。真机测试第 1、2 轮（单机、三台 VPS 中转）已完成并合并，
-  客户端模板 v3 已合并（#33）；第 1 批密钥三件套已合并（#35 主密钥持久化、#36 自动交付包、#37 备份 / 恢复、
-  #38 脱敏补漏、#39 先指纹再发密码）；下一步：做 1.5 界面服务器信息页 -> 第 4 批可靠性 ->
-  维护者找回 VPS 登录并实测客户端 -> reset 后重装。
-recommendedModel: opus
+  继续开发（读 AGENTS.md，按 docs/handoffs/next-agent-brief.md 第 0 节领队列里的下一项）
+recommendedModel: 队列里标〔强〕的项用最强的模型；〔普通〕项 MiniMax Flash 也可以

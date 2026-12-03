@@ -8,7 +8,9 @@
 
 ## 1. 开始工作前（按顺序读）
 
-1. **`docs/handoffs/next-agent-brief.md`**：当前阶段要做什么、怎么做、不要做什么（“统帅指令”）。**先读这个。**
+> **维护者说「继续开发」**：读完本文件后，按 `docs/handoffs/next-agent-brief.md` 第 0 节领队列里的下一项，做完、合并、再领下一项，直到节点结束（⏸）或卡住再停下汇报。
+
+1. **`docs/handoffs/next-agent-brief.md`**：当前阶段要做什么、怎么做、不要做什么（“统帅指令”，含按节点排好的任务队列）。**先读这个。**
 2. `docs/status.yaml`：机器可读的当前状态；`pnpm next` 打印下一步提示。
 3. `docs/roadmap.md`：进度、待验证清单（真机测试按这里逐条做）。
 4. `docs/design.md`：设计决策 D1…（不要违反；要改决策先问维护者）。
@@ -38,7 +40,7 @@
 - 提交信息用英文（Conventional Commits），末尾加本工具要求的署名行（如有）。
 - 推送后开 PR（`gh pr create`），PR 描述用中文写：概要、审查情况、测试结果、需要真机验证的点。
 - **合并前三道门**：① `pnpm check` 与 `pnpm build` 本地通过；② **独立审查**结论为“可以合并”（见第 5 节）；③ GitHub 三平台 CI（ubuntu / windows / macos）全绿。
-- **谁来合并**：默认由维护者点合并。只有维护者在聊天里明确说“这轮你直接合并”时，agent 才可以在三道门都通过后自己 `gh pr merge --squash`；这个授权只对当轮有效。
+- **谁来合并**：按 `docs/handoffs/next-agent-brief.md` 队列做的项，三道门都通过后 agent **自己** `gh pr merge --squash`（维护者 2026-12-03 授权；节点做完由统帅 Claude 总审兜底）。队列以外的 PR（改规则、改设计决策、临时需求）默认仍由维护者点合并，除非他在当轮明确说“你直接合并”。
 - 不要 force push 到别人的分支；不要删除分支 / worktree / 文件，除非先列清单并得到维护者确认。
 - 多个 agent 同时工作时：**不要修改别的 agent 的 worktree**（`.claude/worktrees/`、Antigravity 的 worktree 等），需要接力时从对方的提交切新分支。
 
@@ -67,8 +69,12 @@ pnpm next           # 打印下一步提示
 3. **检查**：`pnpm check`、`pnpm build`；关键测试连跑 3 次无偶发失败；`git status` 里没有测试产生的多余文件。
 4. **独立审查**：必须由**没参与实现的新上下文**来审（新子代理或新会话），只读不改。
    审查标准见 `.agents/agents/vp-reviewer.md`（与 `.claude/agents/reviewer.md` 一致）：结论“可以合并 / 暂不能合并”，问题按高 / 中 / 低列出位置、后果、建议。
-   高、中问题修完后再审一轮，直到“可以合并”；低问题能顺手修就修。
-5. **PR**：见第 3 节。合并后更新 `docs/status.yaml` 与 `docs/roadmap.md`。
+   - **最多 3 轮**（第 1 轮全面审；第 2、3 轮只核对上一轮的问题修好没有、修复本身有没有引入新问题，不重新全面审）。
+   - **只审本项范围**：本项任务说明以外、或改动之前就存在的问题，审查者列为「范围外发现」，不影响结论；由实现方追加进 `docs/review-backlog.md`。
+   - **修问题时不扩大范围**：只改审查点名的地方；一个修复需要动到本项范围以外，就记 backlog，不要修。
+   - 结论规则：没有「高」、「中」都已修好或已记进 backlog → “可以合并”。低问题记 backlog 即可，不为它们再审一轮。
+   - 第 3 轮后仍有「高」→ 不合并，按 `next-agent-brief.md` 第 0 节“卡住怎么办”处理。
+5. **PR**：见第 3 节。队列里的项：在同一个分支上把 `next-agent-brief.md` 队列里该项改成 `✅ #PR号` 再合并（不要再为状态更新单独开 PR）；`docs/status.yaml` 与 `docs/roadmap.md` 在节点结束时更新一次。
 
 各工具怎么落实“独立审查”：
 
