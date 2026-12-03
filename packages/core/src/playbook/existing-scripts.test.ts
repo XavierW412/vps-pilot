@@ -228,10 +228,12 @@ describe.skipIf(!hasBash)('install-3xui：安装标记', () => {
     const bin = join(dir, 'x-ui');
     writeFileSync(bin, '#!/bin/sh\necho v3.12.0\n');
     chmodSync(bin, 0o755);
-    const body = `XUI_BIN='${bin}'; XUI_MARK='${join(dir, 'state', 'xui-installed')}'; step_apply`;
+    const body = `XUI_BIN='${bin}'; XUI_MARK='${join(dir, 'state', 'xui-installed')}'; pkg_install() { :; }; step_apply`;
     const env = {
       VP_STATE_DIR: join(dir, 'state'),
-      WITH_INSTALL_SCRIPT_URL: 'http://x/install.sh',
+      FACT_ARCH: 'amd64',
+      WITH_TARBALL_AMD64_URL: 'https://x/x-ui-linux-amd64.tar.gz',
+      WITH_TARBALL_AMD64_SHA256: 'a'.repeat(64),
       SECRET_PANEL_PORT: '34567',
     };
     // 没有标记：外来 3x-ui
@@ -252,8 +254,14 @@ describe.skipIf(!hasBash)('install-3xui：安装标记', () => {
     mkdirSync(dir, { recursive: true });
     const r = run(
       script,
-      `XUI_BIN='${join(dir, 'none')}'; XUI_MARK='${join(state, 'xui-installed')}'; step_apply`,
-      { VP_STATE_DIR: state, WITH_INSTALL_SCRIPT_URL: 'http://x', SECRET_PANEL_PORT: '34567' },
+      `XUI_BIN='${join(dir, 'none')}'; XUI_MARK='${join(state, 'xui-installed')}'; pkg_install() { :; }; step_apply`,
+      {
+        VP_STATE_DIR: state,
+        FACT_ARCH: 'amd64',
+        WITH_TARBALL_AMD64_URL: 'https://x/x-ui-linux-amd64.tar.gz',
+        WITH_TARBALL_AMD64_SHA256: 'a'.repeat(64),
+        SECRET_PANEL_PORT: '34567',
+      },
     );
     expect(r.out).toContain('E_DOWNLOAD');
     expect(readFileSync(join(state, 'xui-installed'), 'utf8').trim()).toBe('pending');

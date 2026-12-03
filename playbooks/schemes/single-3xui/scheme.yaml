@@ -1,5 +1,5 @@
 id: single-3xui
-version: 0.9.1
+version: 0.9.2
 title: 单机 3x-ui（VLESS + Reality + Vision）
 description: |
   一台全新的 Ubuntu / Debian VPS：基线备份、系统更新与初始化、优化、fail2ban、安装 3x-ui，创建 VLESS + Reality + Vision 入站
@@ -103,8 +103,10 @@ pipeline:
     estimateSec: 20
     with:
       version: ${lock.components.3x-ui.version}
-      installScriptUrl: ${lock.components.3x-ui.installScriptUrl}
-      installScriptSha256: ${lock.components.3x-ui.installScriptSha256}
+      tarballAmd64Url: ${lock.components.3x-ui.tarballAmd64Url}
+      tarballAmd64Sha256: ${lock.components.3x-ui.tarballAmd64Sha256}
+      tarballArm64Url: ${lock.components.3x-ui.tarballArm64Url}
+      tarballArm64Sha256: ${lock.components.3x-ui.tarballArm64Sha256}
   - step: panel-lockdown
     title: 面板与订阅只监听 127.0.0.1
     script: steps/panel-lockdown.sh
