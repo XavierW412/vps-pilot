@@ -225,3 +225,24 @@ describe('recoverStep', () => {
     });
   });
 });
+
+describe('PiRuntime 的 API Key 登记进脱敏器', () => {
+  it('redactValues 返回 API Key，登记后日志里只会出现占位符', async () => {
+    const { PiRuntime } = await import('./pi-runtime.js');
+    const key = 'sk-live-abcdef123456';
+    const runtime = new PiRuntime(
+      {
+        id: 'p',
+        name: 'p',
+        kind: 'openai-compatible',
+        baseUrl: 'https://example.invalid/v1',
+        model: 'm',
+      },
+      key,
+    );
+    expect(runtime.redactValues?.()).toEqual([key]);
+    const r = new Redactor();
+    for (const v of runtime.redactValues?.() ?? []) r.add('agentApiKey', v);
+    expect(r.redact(`我的 key 是 ${key}`)).toBe('我的 key 是 {{secret:agentApiKey}}');
+  });
+});

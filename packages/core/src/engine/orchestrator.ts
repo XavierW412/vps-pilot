@@ -676,7 +676,9 @@ export class Orchestrator {
         await vault.get(hostSecretKeys.sshPassword(hostId)),
       );
       // 本工具管理的私钥：只注册到共享脱敏器（不进 revealer，agent 不能使用私钥）
-      redactor.add(
+      // 逐行登记：PEM 私钥被单独引用某一行时也要能打码
+      addSecretValue(
+        redactor,
         multi ? `sshPrivateKey.${role}` : 'sshPrivateKey',
         await vault.get(hostSecretKeys.sshPrivateKey(hostId)),
       );
@@ -1176,7 +1178,9 @@ export class Orchestrator {
         multi ? `sshPassword.${role}` : 'sshPassword',
         await vault.get(hostSecretKeys.sshPassword(hostId)),
       );
-      redactor.add(
+      // 私钥逐行登记
+      addSecretValue(
+        redactor,
         multi ? `sshPrivateKey.${role}` : 'sshPrivateKey',
         await vault.get(hostSecretKeys.sshPrivateKey(hostId)),
       );
@@ -1408,6 +1412,10 @@ export class Orchestrator {
     if (!runtime) {
       ctx.ui.warn(`${roleTag(ctx)}没有配置模型供应商，跳过自动排错（可用 \`provider add\` 配置）`);
       return null;
+    }
+    // 排错模型的 API Key 也要打码：agent 的输出会进日志和错题本
+    for (const v of runtime.redactValues?.() ?? []) {
+      addSecretValue(ctx.redactor, 'agentApiKey', v);
     }
     ctx.ui.info(`${roleTag(ctx)}步骤失败，启动排错 agent（${runtime.name}）…`);
     const known = this.deps.incidents.match(step.key, failure.error?.code ?? 'E_UNKNOWN');

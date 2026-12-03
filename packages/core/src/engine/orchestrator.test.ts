@@ -1118,3 +1118,43 @@ describe('界面接入点：runId 与 bindRedactor', () => {
     expect(ui.redactor?.redact(`x ${token} y`)).not.toContain(token);
   });
 });
+
+describe('排错模型的 API Key 也会被打码', () => {
+  const API_KEY = 'sk-live-1234567890abcdef';
+
+  it('agent 的输出里出现 API Key 时，UI 文本和日志里都是占位符', async () => {
+    class SpyUi extends SilentUi {
+      all: string[] = [];
+      stepLog(_s: unknown, line: string) {
+        this.all.push(line);
+      }
+      info(m: string) {
+        this.all.push(m);
+      }
+      warn(m: string) {
+        this.all.push(m);
+      }
+      agentEvent(e: AgentEvent) {
+        this.all.push(JSON.stringify(e));
+      }
+    }
+    const ui = new SpyUi();
+    const agent: AgentRuntime = {
+      name: 'fake',
+      redactValues: () => [API_KEY],
+      async run(opts) {
+        opts.onEvent?.({ type: 'text', text: `我的 key 是 ${API_KEY}` });
+        await opts.tools
+          .find((t) => t.name === 'give_up')
+          ?.execute({ category: 'needs_user', reason: 'r', user_action: 'u' });
+        return { stopReason: 'terminated', turns: 1 };
+      },
+    };
+    const h = await harness(async () => agent, ui);
+    h.net.rules['h-landing/duo/expose'] = { code: 1, out: ['::error::E_LEAK::bad'] };
+    await h.orch.run(duoPlan(), { noAgent: false });
+    expect(ui.all.length).toBeGreaterThan(0);
+    expect(ui.all.join('\n')).not.toContain(API_KEY);
+    expect(ui.all.join('\n')).toContain('{{secret:agentApiKey}}');
+  });
+});

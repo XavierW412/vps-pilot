@@ -43,4 +43,9 @@ export interface AgentRunResult {
 export interface AgentRuntime {
   readonly name: string;
   run(opts: AgentRunOptions): Promise<AgentRunResult>;
+  /**
+   * 这个运行时用到的敏感值（例如模型的 API Key）。
+   * 编排器会把它们登记进 Redactor，保证不会出现在日志、错题本或给模型的文本里。
+   */
+  redactValues?(): string[];
 }
