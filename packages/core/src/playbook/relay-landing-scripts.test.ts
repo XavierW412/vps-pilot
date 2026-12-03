@@ -1036,6 +1036,10 @@ printf 'net.ipv4.ip_forward = 0\\n' >"$BASELINE_DIR/sysctl.txt"`;
     );
     stub('sysctl', 'echo "sysctl $*" >>"$CASE/log"; if [ "$1" = -n ]; then echo 1; fi');
   };
+  // 不依赖宿主机的真实状态（开发机上可能装了 3x-ui）
+  const hermetic = () => `
+reset__xui_ours() { return 1; }
+reset__our_files_present() { return 1; }`;
   const logOf = (dir: string) =>
     existsSync(join(dir, 'log')) ? readFileSync(join(dir, 'log'), 'utf8') : '';
 
@@ -1054,7 +1058,7 @@ printf 'net.ipv4.ip_forward = 0\\n' >"$BASELINE_DIR/sysctl.txt"`;
   it('verify：中转 / 落地的表还在时报 E_RESET_NFT', () => {
     stubs();
     stub('nft', 'if [ "$1" = list ]; then echo "table ip vps_pilot_relay { }"; fi');
-    const r = run([RESET], `${setup()}\nstep_verify`);
+    const r = run([RESET], `${setup()}\n${hermetic()}\nstep_verify`);
     expect(r.status).not.toBe(0);
     expect(r.out).toContain('E_RESET_NFT');
   });
@@ -1066,7 +1070,7 @@ printf 'net.ipv4.ip_forward = 0\\n' >"$BASELINE_DIR/sysctl.txt"`;
       'iptables',
       'echo "-A FORWARD -d 10.0.0.2 -p tcp --dport 25001 -m comment --comment vps-pilot-relay -j ACCEPT"',
     );
-    const r = run([RESET], `${setup()}\nstep_verify`);
+    const r = run([RESET], `${setup()}\n${hermetic()}\nstep_verify`);
     expect(r.status).not.toBe(0);
     expect(r.out).toContain('E_RESET_FWD');
   });
@@ -1079,6 +1083,7 @@ printf 'net.ipv4.ip_forward = 0\\n' >"$BASELINE_DIR/sysctl.txt"`;
     const r = run(
       [RESET],
       `${setup()}
+${hermetic()}
 RESET_FW_ROUTE_ENTRIES="10.0.0.2 25001 tcp"
 step_verify`,
     );
@@ -1094,7 +1099,7 @@ step_verify`,
     stub('sysctl', 'if [ "$1" = -n ]; then echo 1; fi');
     stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
     stub('iptables', 'exit 1');
-    const r = run([RESET], `${setup()}\nstep_verify`);
+    const r = run([RESET], `${setup()}\n${hermetic()}\nstep_verify`);
     expect(r.status).not.toBe(0);
     expect(r.out).toContain('E_RESET_UNIT');
   });
@@ -1129,11 +1134,76 @@ exit 0`,
     );
   });
 
-  it('OUR_FILES 包含 ssh-key 的 drop-in 和 fail2ban 的端口 jail', () => {
+  it('OUR_FILES 包含 fail2ban 的端口 jail；ssh-key 的 drop-in 单独处理', () => {
     const r = run([RESET], 'printf "%s\\n" "${OUR_FILES[@]}"');
     expect(r.status, r.err).toBe(0);
-    expect(r.out).toContain('/etc/ssh/sshd_config.d/00-vps-pilot-pubkey.conf');
     expect(r.out).toContain('/etc/fail2ban/jail.d/vps-pilot-sshd-port.local');
+    // drop-in 不在 OUR_FILES 里（删它要先确认还有密码登录）
+    expect(r.out).not.toContain('/etc/ssh/sshd_config.d/00-vps-pilot-pubkey.conf');
+  });
+
+  it('ssh-key 的 drop-in：密码登录可用时才删，否则保留并提示', () => {
+    stubs();
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub('iptables', 'exit 1');
+    // 密码登录可用 → 删掉
+    stub('sshd', 'echo "passwordauthentication yes"');
+    const ok = run(
+      [RESET],
+      `${setup()}
+RESET_PUBKEY_CONF="$CASE/pubkey.conf"
+printf 'PubkeyAuthentication yes\\n' >"$RESET_PUBKEY_CONF"
+reset__pubkey_dropin
+[ -e "$RESET_PUBKEY_CONF" ] && echo STILL_THERE || echo GONE`,
+    );
+    expect(ok.status, ok.err).toBe(0);
+    expect(ok.out).toContain('GONE');
+    // 密码登录不可用 → 保留并警告（删了会失联）
+    stub('sshd', 'echo "passwordauthentication no"');
+    const keep = run(
+      [RESET],
+      `${setup()}
+RESET_PUBKEY_CONF="$CASE/pubkey.conf"
+printf 'PubkeyAuthentication yes\\n' >"$RESET_PUBKEY_CONF"
+reset__pubkey_dropin
+[ -e "$RESET_PUBKEY_CONF" ] && echo STILL_THERE || echo GONE`,
+    );
+    expect(keep.status, keep.err).toBe(0);
+    expect(keep.out).toContain('STILL_THERE');
+    expect(keep.out).toContain('::warn::');
+  });
+
+  it('残留的表 / 服务存在时 step_check 不为真（要走 apply 去清理）', () => {
+    stubs();
+    // 表还在 → 不能判“已满足”，否则 apply 永远不跑，残留清不掉
+    stub('nft', 'if [ "$1" = list ]; then echo "table ip vps_pilot_relay { }"; fi');
+    stub('iptables', 'exit 1');
+    const r = run(
+      [RESET],
+      `${setup()}
+reset__xui_ours() { return 1; }
+reset__our_files_present() { return 1; }
+if step_check; then echo CHECK_SATISFIED; else echo CHECK_NEEDS_WORK; fi`,
+    );
+    expect(r.status, r.err).toBe(0);
+    expect(r.out).toContain('CHECK_NEEDS_WORK');
+    expect(r.out).not.toContain('CHECK_SATISFIED');
+  });
+
+  it('服务还在跑时 step_check 也不为真', () => {
+    stub('systemctl', 'if [ "$1" = is-active ]; then exit 0; fi; exit 1');
+    stub('sysctl', 'if [ "$1" = -n ]; then echo 1; fi');
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub('iptables', 'exit 1');
+    const r = run(
+      [RESET],
+      `${setup()}
+reset__xui_ours() { return 1; }
+reset__our_files_present() { return 1; }
+if step_check; then echo CHECK_SATISFIED; else echo CHECK_NEEDS_WORK; fi`,
+    );
+    expect(r.status, r.err).toBe(0);
+    expect(r.out).toContain('CHECK_NEEDS_WORK');
   });
 });
 

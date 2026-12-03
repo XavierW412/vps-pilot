@@ -39,12 +39,13 @@ OUR_FILES=(
   # 注意：不删公钥（authorized_keys）和 ssh-port 改过的端口（00-vps-pilot-port.conf、
   # ssh.socket drop-in），否则 reset 后可能失联。
   /etc/ssh/sshd_config.d/01-vps-pilot.conf
-  # ssh-key：厂商镜像关闭了公钥登录时写的 drop-in（本工具写的，删掉即回到原状；
-  # authorized_keys 里的公钥保留，删了会让 reset 之后连不上）
-  /etc/ssh/sshd_config.d/00-vps-pilot-pubkey.conf
   # ssh-port：fail2ban 的 sshd 端口 jail（不影响 SSH 连通性，jail 本身已随上一条删除）
   /etc/fail2ban/jail.d/vps-pilot-sshd-port.local
 )
+
+# ssh-key 写的 drop-in（厂商镜像关闭了公钥登录时本工具写的）。
+# 不放在 OUR_FILES 里：只有在确认还有密码登录（删掉不会失联）时才删，否则保留并提示。
+RESET_PUBKEY_CONF=/etc/ssh/sshd_config.d/00-vps-pilot-pubkey.conf
 
 # 读基线 inventory.env 里的 FACT_INV_<键>（不 source，只按行解析）；没有记录时输出空
 reset__inv() {
@@ -183,11 +184,10 @@ reset__exit_fingerprint() {
   local unit=vps-pilot-exit-fingerprint
   if [[ -e "/etc/systemd/system/${unit}.service" ]]; then
     vp_log "撤销出口指纹：停止服务、删除 nftables 表、恢复 TCP 时间戳"
-    systemctl disable --now "$unit" >/dev/null 2>&1 || true
   fi
-  if vp_have nft; then
-    nft delete table inet vps_pilot_exit >/dev/null 2>&1 </dev/null || true
-  fi
+  # 无论 unit 文件在不在都停：文件可能已被删，但服务还在跑（表还在，开机还会加载）
+  systemctl disable --now "$unit" >/dev/null 2>&1 || true
+  reset__nft_delete inet vps_pilot_exit || vp_fail E_RESET_NFT "$RESET_NFT_ERR"
   if [[ -e /etc/sysctl.d/90-vps-pilot-exit.conf ]]; then
     sysctl -w "net.ipv4.tcp_timestamps=$(reset__tcp_timestamps_baseline)" >/dev/null 2>&1 || true
   fi
@@ -219,6 +219,27 @@ reset__fw_route() {
       RESET_FW_ROUTE_ENTRIES+="${ip} ${port} ${proto}"$'\n'
     fi
   done <"$f"
+  reset__fw_route_keep
+}
+
+# 把删过的条目记到基线目录旁边（/var/lib/vps-pilot 会被删掉，verify 要靠它确认规则真的没了）
+reset__fw_route_keep() {
+  local dir
+  dir="$(dirname "${BASELINE_DIR}")"
+  mkdir -p "$dir" 2>/dev/null || return 0
+  printf '%s' "$RESET_FW_ROUTE_ENTRIES" >"${dir}/fw-route-allow.txt" 2>/dev/null || return 0
+  return 0
+}
+
+# 读回删过的条目（文件优先，其次进程内的变量；单独跑 verify 时也能查）
+reset__fw_route_entries() {
+  local f
+  f="$(dirname "${BASELINE_DIR}")/fw-route-allow.txt"
+  if [[ -f "$f" ]]; then
+    cat "$f"
+    return 0
+  fi
+  printf '%s' "$RESET_FW_ROUTE_ENTRIES"
 }
 
 # 删除 nftables 表：表本来就不存在不算失败；删不掉（表还在）返回 1，原因写进 RESET_NFT_ERR
@@ -242,16 +263,22 @@ RESET_IPT_TAG=vps-pilot-relay
 # 清掉 FORWARD 链里带本工具标记的放行规则：服务正常停掉时由 unit 的 ExecStop 删除，
 # 服务文件已经不在时残留的规则要在这里清掉
 reset__ipt_forward_clean() {
-  local rules rule
+  local rules rule failed=0
   command -v iptables >/dev/null 2>&1 || return 0
   rules="$(iptables -S FORWARD 2>/dev/null </dev/null | grep -F -- "${RESET_IPT_TAG}" || true)"
   [[ -n "$rules" ]] || return 0
   while IFS= read -r rule; do
     [[ -n "$rule" ]] || continue
+    rule="${rule//\"/}" # 老版本 iptables -S 的注释带引号
     rule="${rule/-A /-D }"
     # shellcheck disable=SC2086  # 规则参数需要按空格拆开
-    iptables $rule </dev/null >/dev/null 2>&1 || true
+    if ! iptables $rule </dev/null >/dev/null 2>&1; then
+      failed=$((failed + 1))
+    fi
   done <<<"$rules"
+  if ((failed > 0)); then
+    vp_warn "有 ${failed} 条带 ${RESET_IPT_TAG} 标记的 FORWARD 规则删除失败，请手动检查 iptables -S FORWARD"
+  fi
   return 0
 }
 
@@ -259,6 +286,47 @@ reset__ipt_forward_clean() {
 reset__ipt_forward_left() {
   command -v iptables >/dev/null 2>&1 || return 0
   iptables -S FORWARD 2>/dev/null </dev/null | grep -F -- "${RESET_IPT_TAG}" >/dev/null
+}
+
+# 残留的 nftables 表（表还在 = 还没还原干净）
+reset__nft_tables_present() {
+  local family table
+  vp_have nft || return 1
+  for table in "ip vps_pilot_relay" "inet vps_pilot_landing" "inet vps_pilot_cdn" "inet vps_pilot_exit"; do
+    family="${table%% *}"
+    if nft list table "$family" "${table#* }" >/dev/null 2>&1 </dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# 残留的服务（还在运行或还开机自启 = 还没还原干净）
+reset__units_active() {
+  local unit
+  for unit in vps-pilot-relay vps-pilot-landing-allow vps-pilot-cdn-allow vps-pilot-exit-fingerprint; do
+    if systemctl is-active --quiet "$unit" >/dev/null 2>&1; then
+      return 0
+    fi
+    if systemctl is-enabled --quiet "$unit" >/dev/null 2>&1; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# 删掉 ssh-key 写的 drop-in：只有确认还有密码登录（删掉不会失联）时才删
+reset__pubkey_dropin() {
+  local eff
+  [[ -e "$RESET_PUBKEY_CONF" ]] || return 0
+  eff="$(sshd -T 2>/dev/null </dev/null || true)"
+  if grep -Fx 'passwordauthentication yes' <<<"$eff" >/dev/null; then
+    rm -f "$RESET_PUBKEY_CONF"
+    vp_log "已删除打开公钥登录的 sshd 配置（密码登录仍然可用）"
+    return 0
+  fi
+  vp_warn "sshd 仍然关闭了密码登录，保留 ${RESET_PUBKEY_CONF}（删掉会失联）；确认能用密码登录后可以手动删除"
+  return 0
 }
 
 # 撤销 relay-landing 的转发 / 放行：停止并禁用三个服务、删除三张 nft 表，ip_forward 恢复为基线值。
@@ -393,12 +461,15 @@ reset__purge_new_packages() {
 }
 
 step_check() {
-  ! reset__xui_ours && ! reset__our_files_present
+  # 残留的表 / 服务 / FORWARD 规则也算“没还原”：必须走 apply 去清理。
+  # 否则“已满足”短路会只跑 verify —— 旧版 reset 留下的残留（表还在、服务还在跑）永远清不掉。
+  ! reset__xui_ours && ! reset__our_files_present &&
+    ! reset__nft_tables_present && ! reset__units_active && ! reset__ipt_forward_left
 }
 
 step_apply() {
   [[ -f "${BASELINE_DIR}/complete" ]] || vp_warn "没有找到基线记录，只做基本清理"
-  local had_harden=0 had_pubkey=0 had_f2b=0 cdn_hosts host
+  local had_harden=0 had_f2b=0 cdn_hosts host
   # 先取 CDN 域名（卸载 3x-ui 会连证书目录一起删掉）
   cdn_hosts="$(reset__cdn_hosts)"
   if reset__xui_ours; then
@@ -427,18 +498,13 @@ step_apply() {
   if [[ -e /etc/ssh/sshd_config.d/01-vps-pilot.conf ]]; then
     had_harden=1
   fi
-  if [[ -e /etc/ssh/sshd_config.d/00-vps-pilot-pubkey.conf ]]; then
-    had_pubkey=1
-  fi
   rm -f ${OUR_FILES[@]+"${OUR_FILES[@]}"}
+  # 厂商镜像关了公钥登录时本工具写的 drop-in：确认还有密码登录才删（删了会失联）
+  reset__pubkey_dropin
   rmdir /etc/vps-pilot 2>/dev/null || true
   systemctl daemon-reload >/dev/null 2>&1 || true
-  if ((had_harden == 1 || had_pubkey == 1)); then
-    if ((had_harden == 1)); then
-      vp_log "已删除 SSH 加固配置，重载 sshd 以恢复密码登录"
-    else
-      vp_log "已删除打开公钥登录的 sshd 配置，重载 sshd"
-    fi
+  if ((had_harden == 1)); then
+    vp_log "已删除 SSH 加固配置，重载 sshd 以恢复密码登录"
     os_ssh_reload_config || vp_warn "sshd 重载失败，密码登录可能还没有恢复"
   fi
   reset__auto_upgrades
@@ -493,14 +559,8 @@ step_verify() {
     if fw_route_allows "$ip" "$port" "$proto"; then
       vp_fail E_RESET_FWD "ufw 里还有到 ${ip}:${port}/${proto} 的转发放行规则"
     fi
-  done <<<"$RESET_FW_ROUTE_ENTRIES"
-  # 出口指纹：表已删除；tcp_timestamps 已恢复（容器等改不了内核参数的环境，当前值读不到时不判失败）
-  if vp_have nft && nft list table inet vps_pilot_exit >/dev/null 2>&1 </dev/null; then
-    vp_fail E_RESET_FILES "nftables 表 inet vps_pilot_exit 仍然存在"
-  fi
-  if vp_have nft && nft list table inet vps_pilot_cdn >/dev/null 2>&1 </dev/null; then
-    vp_fail E_RESET_FILES "nftables 表 inet vps_pilot_cdn 仍然存在"
-  fi
+  done <<<"$(reset__fw_route_entries)"
+  # 出口指纹：tcp_timestamps 已恢复（容器等改不了内核参数的环境，当前值读不到时不判失败）
   local ts_now ts_want
   ts_now="$(sysctl -n net.ipv4.tcp_timestamps 2>/dev/null </dev/null || true)"
   ts_want="$(reset__tcp_timestamps_baseline)"
