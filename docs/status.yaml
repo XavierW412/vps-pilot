@@ -7,7 +7,7 @@ milestoneTitle: 核心开发完成（M2 方案 / 入口 / 安全出站 / 导出 
 phase: 真机验证 # 未开始 / 规划中 / 开发中 / 审查中 / 真机验证 / 已完成
 
 done: # 当前里程碑里已完成的
-  - M1（PR #5–#12）：部署计划、多主机并行引擎、SSH 密钥 / 关密码 / 改端口、不重装模式、链式向导、lisa 真机修复、随机 SSH 端口
+  - "M1（PR #5–#12）：部署计划、多主机并行引擎、SSH 密钥 / 关密码 / 改端口、不重装模式、链式向导、lisa 真机修复、随机 SSH 端口"
   - P1 方案模型与端口（#13）：topology + features、计划 v2 迁移、entriesFor / 端口随机高位分配
   - P5 安全出站与出口指纹（#14）：xray-hardening、exit-fingerprint
   - P2 中转 + 落地接入引擎（#15）：TCP + UDP 转发、落地只放行中转、中转自有节点
@@ -18,23 +18,27 @@ done: # 当前里程碑里已完成的
   - P10 服务端后台（#20）：packages/server（Worker + D1）、telemetry upload / endpoint、update-check
   - P9 常驻服务（#21）：daemon run / check / install / status / log、host set-expiry、参照点断网判定、心跳锁
   - P8 本地 Web 界面（#22）：vps-pilot ui（127.0.0.1 + 一次性 Token + cookie、SSE 进度、向导 / 运行 / 客户端配置 / 主机 / 错题本）
-  -  #24 界面登录链接修复（已合并）：浏览器预加载不再作废一次性链接、重复提交进首页、失效页给指引
-  - 真机测试第 2 轮（三台 VPS 中转）：1 台中转 + 2 台落地（QQG + RackNerd / 丽萨），9 条入口全部实测通；新增多出口能力（计划 exits、角色组 forEach、${exit.*}、落地机可直连、按出口分组的客户端导出），PR 待合并；记录见 docs/test-reports/2026-12-03-three-vps-relay.md
+  - "#24 界面登录链接修复（已合并）：浏览器预加载不再作废一次性链接、重复提交进首页、失效页给指引"
+  - 真机测试第 2 轮（三台 VPS 中转）：1 台中转 + 2 台落地（QQG + RackNerd / 丽萨），9 条入口全部实测通；新增多出口能力（计划 exits、角色组 forEach、${exit.*}、落地机可直连、按出口分组的客户端导出），已合并（#32）；记录见 docs/test-reports/2026-12-03-three-vps-relay.md
   - 真机测试第 1 轮（单机）：Ubuntu 22.04 重装机上 41 步跑通（Reality + Hysteria2 + CDN）；发现并修复 add-hysteria2 / add-cdn-inbound 的面板 JSON 形态缺陷（single-3xui 0.9.1 / relay-landing 0.5.1）
   - 客户端实测：mihomo v1.19.34 / sing-box v1.14.7 三个入口全部通（出口 IP 67.214.178.60）；修复导出的 mihomo 配置缺 support-x25519mlkem768 导致 Reality 连不上（新服务端 xray 26.x 要求客户端用 X25519MLKEM768 混合密钥交换）；记录见 docs/test-reports/2026-12-02-lisa-single.md
 
+  - 客户端配置模板 v3（#33，D59）：海外 / AI / Telegram 规则集前置代理、DNS 防泄漏（国内 DoH + 经节点的国外 DoH + 直连模式用国内 DoH）、去掉无密码面板接口、Verge 设置指引 docs/guides/client-setup.md
+
 next: # 接下来按顺序做的
-  - 合并多出口 PR（#32，`feature/multi-exit-relay`）
+  - 总计划见 docs/specs/remaining-plan.md（第 0–6 批），按顺序做
+  - 找回三台 VPS（QQG / RackNerd / 丽萨）的 SSH 登录：~/vps-pilot-3vps 的主密钥放在系统钥匙串，2026-12-02 检查时已读不到，私钥无法导出；需要维护者用服务商控制台（VNC / 救援模式）加新公钥或重装
+  - 修复：密钥库主密钥只存在钥匙串时会随钥匙串丢失（部署完提示备份 / 导出私钥，或检测钥匙串不持久时改用文件主密钥）
   - 维护者在 Windows / macOS / 手机端用 ~/客户端配置-vps-pilot/mihomo.yaml 实测
   - 真机测试②：`vps-pilot reset <主机>` 后重装（还原 + 幂等）
   - 真机测试④：Windows / macOS 安装 daemon（见 roadmap 待验证清单）
   - 按 docs/test-feedback.md 记录结果，开发会话据此修复
 
-openPRs:
-  - "#32 feat(relay): support one relay with several landing machines (feature/multi-exit-relay)"
+openPRs: []
 
 maintainerTodo: # 需要维护者在开发之外做的（未完成的）
-  - 客户端导入 mihomo.yaml / 分享链接，验证 Reality、Hysteria2、CDN 三个入口实际上网
+  - 客户端导入 mihomo.yaml / 分享链接，验证 Reality、Hysteria2、CDN 三个入口实际上网；按 docs/guides/client-setup.md 设置 Clash Verge Rev（DNS 覆写关、IPv6 关、局域网关、TUN + 严格路由开）
+  - 三台 VPS 的 SSH 私钥读不到了（见 next 第 1 条）：到服务商控制台确认能否用 VNC / 救援模式登录
   - 准备第二台 VPS（做中转机；单机用的 67.214.178.60 之后也可作中转）
   - Cloudflare：二次验证、关闭 Bot Fight Mode（本 zone 未开启该功能；SSL 模式已改为 Full (strict)）
   - Cloudflare API Token（只授权测试域名：Zone:Read、DNS:Edit、SSL and Certificates:Edit、Zone Settings:Read；不要发到聊天里，等工具提示时在本机输入）
@@ -42,6 +46,6 @@ maintainerTodo: # 需要维护者在开发之外做的（未完成的）
 
 # 继续开发时对 Claude 说的话（随状态更新）
 resumePrompt: >-
-  先读 AGENTS.md 和 docs/handoffs/next-agent-brief.md。真机测试第 1 轮（单机）已完成，
-  发现的剧本缺陷已修（PR 待合并）；下一步：维护者验证客户端上网 -> reset 后重装 -> 中转 + 落地。
+  先读 AGENTS.md 和 docs/handoffs/next-agent-brief.md。真机测试第 1、2 轮（单机、三台 VPS 中转）已完成并合并，
+  客户端模板 v3 已合并（#33）；下一步：修“主密钥只在钥匙串、会丢”的问题 -> 维护者找回 VPS 登录并实测客户端 -> reset 后重装。
 recommendedModel: opus
