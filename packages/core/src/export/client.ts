@@ -210,13 +210,54 @@ function ruleUrl(rules: ClientRules, path: string): string {
     .replaceAll('{path}', path);
 }
 
-/** 国内直连规则集：[名称, behavior, 仓库内路径] */
+/**
+ * 客户端规则集（全部来自同一固定 commit）：[名称, behavior, 仓库内路径]。
+ * - private_* / cn_*：局域网与国内直连
+ * - overseas_domain：geolocation-!cn（MetaCubeX 的“非中国域名”全集，约 2.7 万条，覆盖全部热门海外站点）
+ * - ai_domain：category-ai-!cn（AI 服务，含 claude.ai / openai.com / copilot 等）
+ * - telegram_ip：Telegram 的机房 IP 段（Telegram 客户端直接连 IP，不带域名）
+ */
 const RULE_SETS: Array<[string, 'domain' | 'ipcidr', string]> = [
   ['private_domain', 'domain', 'geo/geosite/private.mrs'],
   ['private_ip', 'ipcidr', 'geo/geoip/private.mrs'],
+  ['overseas_domain', 'domain', 'geo/geosite/geolocation-!cn.mrs'],
+  ['ai_domain', 'domain', 'geo/geosite/category-ai-!cn.mrs'],
+  ['telegram_ip', 'ipcidr', 'geo/geoip/telegram.mrs'],
   ['cn_domain', 'domain', 'geo/geosite/cn.mrs'],
   ['cn_ip', 'ipcidr', 'geo/geoip/cn.mrs'],
 ];
+
+/** 规则集里被当成“国内”的两个（供 DNS nameserver-policy 用）。 */
+const DOMESTIC_RULE_SETS = ['cn_domain', 'private_domain'] as const;
+
+/** 国内 DoH（直连解析）。 */
+const DOMESTIC_DOH = ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'];
+
+/**
+ * DNS nameserver-policy：
+ * - 国内域名（规则集）→ 国内 DoH 直连解析（就近 CDN，也不把国内查询暴露给境外）
+ * - 规则集下载域名 → 国内 DoH 直连解析（节点不通时也要能下到规则，否则整个分流失效）
+ *
+ * 注意：Mihomo 的 nameserver-policy 键只认 `rule-set:<名字>` 与纯域名两种，
+ * 写成 `domain:<域名>` 会被当成字面域名而永不匹配（已用 mihomo v1.19.34 实测）。
+ */
+function domesticDnsPolicy(rules: ClientRules): Record<string, string[]> {
+  const policy: Record<string, string[]> = Object.fromEntries(
+    DOMESTIC_RULE_SETS.map((name) => [`rule-set:${name}`, DOMESTIC_DOH]),
+  );
+  const host = ruleHost(rules);
+  if (host) policy[host] = DOMESTIC_DOH;
+  return policy;
+}
+
+/** 规则集 URL 模板里的主机名（如 testingcf.jsdelivr.net）；取不到时返回空。 */
+function ruleHost(rules: ClientRules): string {
+  try {
+    return new URL(rules.urlTemplate.replaceAll(/\{[^}]+\}/g, 'x')).hostname;
+  } catch {
+    return '';
+  }
+}
 
 export interface MihomoOptions {
   rules: ClientRules;
@@ -224,7 +265,12 @@ export interface MihomoOptions {
   notes?: string[];
 }
 
-/** 完整的 Mihomo 配置：每个出口一个 select 组，PROXY 手动选出口，国内白名单（rule-providers）。 */
+/**
+ * 完整的 Mihomo 配置（模板 v3）：
+ * - 每个出口一个 select 组，PROXY 手动选出口（组内没有 DIRECT：节点全断时海外站点直接打不开，不会退回本地 IP）
+ * - 分流：局域网与国内直连，其余全部走代理；海外域名规则集放在国内规则之前（热门海外站点一律走代理）
+ * - DNS：fake-ip；国内域名用国内 DoH 解析；其余域名经所选节点用 Cloudflare / Google DoH 解析（不落国内 DNS）
+ */
 export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string {
   const hasCdn = exits.some((e) => e.entries.some((x) => x.kind === 'cdn'));
   const config = {
@@ -234,18 +280,58 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
     'log-level': 'info',
     'unified-delay': true,
     'tcp-concurrent': true,
+    'keep-alive-interval': 30,
+    ipv6: false,
+    'external-controller': '127.0.0.1:9090',
+    profile: {
+      'store-selected': true,
+      'store-fake-ip': true,
+    },
     dns: {
       enable: true,
       ipv6: false,
       'enhanced-mode': 'fake-ip',
       'fake-ip-range': '198.18.0.1/16',
+      'use-hosts': true,
+      'use-system-hosts': true,
+      // 本地网络 / 系统探测 / NTP 等不走 fake-ip，避免内网与连通性检测异常
+      'fake-ip-filter': [
+        '+.lan',
+        '+.local',
+        '+.localhost',
+        '+.home.arpa',
+        '+.msftconnecttest.com',
+        '+.msftncsi.com',
+        'time.*.com',
+        'ntp.*.com',
+        '+.pool.ntp.org',
+        '+.stun.*.*',
+        '+.stun.*.*.*',
+      ],
+      // 只用来解析下面这些 DoH 服务器自身的域名
       'default-nameserver': ['223.5.5.5', '119.29.29.29'],
-      nameserver: ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
+      // 解析代理节点自身的域名（CDN 备用入口用域名）
       'proxy-server-nameserver': ['https://dns.alidns.com/dns-query'],
+      // 国内域名用国内 DoH 直连解析（就近 CDN，也避免把国内查询暴露给境外）
+      'nameserver-policy': domesticDnsPolicy(opts.rules),
+      // 其余域名经所选节点解析（#PROXY = 用 PROXY 组当前选中的出口发 DNS 请求，避免污染与泄露）
+      nameserver: ['https://1.1.1.1/dns-query#PROXY', 'https://8.8.8.8/dns-query#PROXY'],
+    },
+    // 嗅探：让域名规则对“直接连 IP”的流量也生效
+    sniffer: {
+      enable: true,
+      'force-dns-mapping': true,
+      'parse-pure-ip': true,
+      'override-destination': true,
+      sniff: {
+        HTTP: { ports: [80, '8080-8880'] },
+        TLS: { ports: [443, 8443] },
+        QUIC: { ports: [443, 8443] },
+      },
     },
     proxies: exits.flatMap((e) => e.entries.map((x) => x.mihomo)),
     'proxy-groups': [
-      { name: 'PROXY', type: 'select', proxies: [...exits.map((e) => e.name), 'DIRECT'] },
+      { name: 'PROXY', type: 'select', proxies: exits.map((e) => e.name) },
       ...exits.map((e) => ({
         name: e.name,
         type: 'select',
@@ -262,14 +348,25 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
           url: ruleUrl(opts.rules, path),
           interval: 86400,
           path: `./rules/${name}.mrs`,
+          // 规则集直连下载：节点不通时也要能拿到规则（国内可访问 jsDelivr 镜像）
+          proxy: 'DIRECT',
         },
       ]),
     ),
     rules: [
       'RULE-SET,private_domain,DIRECT',
       'RULE-SET,private_ip,DIRECT,no-resolve',
+      // WebRTC / STUN 端口固定走代理，避免把本地 IP 泄露给通话服务器
+      'DST-PORT,3478,PROXY',
+      'DST-PORT,5349,PROXY',
+      'DST-PORT,19302,PROXY',
+      // 热门海外站点固定走代理（放在国内规则之前）
+      'RULE-SET,ai_domain,PROXY',
+      'RULE-SET,overseas_domain,PROXY',
+      'RULE-SET,telegram_ip,PROXY,no-resolve',
+      // 国内白名单直连
       'RULE-SET,cn_domain,DIRECT',
-      'RULE-SET,cn_ip,DIRECT',
+      'RULE-SET,cn_ip,DIRECT,no-resolve',
       'MATCH,PROXY',
     ],
   };
@@ -278,6 +375,10 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
       ? [`CDN 备用入口使用 XHTTP，需要 Mihomo ${MIHOMO_XHTTP_MIN_VERSION} 或更新；不影响其他入口`]
       : []),
     `Reality 入口需要客户端支持 X25519MLKEM768 混合密钥交换，否则报“REALITY authentication failed”：Mihomo 需 ${MIHOMO_MLKEM_MIN_VERSION} 或更新（本文件已开启 support-x25519mlkem768；更早的 Mihomo 会忽略这个键）；sing-box 需 1.12 或更新（默认已开启）`,
+    '分流：国内域名 / IP 直连，其余全部走代理；热门海外站点（AI、流媒体、代码托管等）由 overseas_domain / ai_domain 规则集固定走代理',
+    'DNS：fake-ip；国内域名用国内 DoH 解析，其余域名经所选节点用 Cloudflare / Google DoH 解析（查询不落国内 DNS）',
+    'PROXY 组内没有 DIRECT：节点全断时海外站点直接打不开，不会退回本地 IP；需要临时全直连请在客户端切“全局 / 直连”模式',
+    'TUN / 系统代理 / 嗅探开关在客户端界面里设置；本文件已带 external-controller（面板 API，客户端可能用自己的设置覆盖）',
     ...(opts.notes ?? []),
   ]
     .map((l) => `# ${l}\n`)
