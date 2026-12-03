@@ -1,81 +1,108 @@
-# 剩余工作总计划（2026-12-02 整理）
+# Overall plan for remaining work (compiled 2026-12-02, commander: Claude Code)
 
-按批次做，**一批做完、合并、能验证了再开下一批**。每一项都是一个独立的分支 / PR，
-可以一项一项交给不同的 agent（Claude Code / pi / 反重力）；做的时候先读 `AGENTS.md`。
+Sources: a code audit by three read-only scouts (deployment delivery & key management, client export & web UI, reliability & cross-platform), the real-VPS test reports, and the maintainer's feedback.
+Locations are given as `file:line` (as of main at 9963674); **the implementing agent must open the code and confirm the issue before changing anything**.
 
-图例：🧑 = 维护者做；🤖 = 开发 agent 做；推荐模型写在括号里。
+## Rules for the agents doing the work (read first)
 
----
+1. **One item per session**: one branch, one PR. When it's merged, start a new session (pi uses `/new`; don't keep dragging one huge context along).
+   Measured pi + MiniMax M3.1 Flash numbers: each call took only 3–8 seconds, but one session made 827 calls and its context reached 700k tokens. The slowness comes from the context and from fragmented steps, not the model.
+2. Do the planning yourself before you start: read `AGENTS.md` and the files listed under the item, write down the changes and acceptance criteria, then edit.
+3. **At most 3 rounds of independent review**. If it still isn't "OK to merge" after 3 rounds, stop and hand the open questions to the maintainer / Claude (the subscription work went 9 rounds without converging).
+4. Model choice: items marked Opus involve security / keys / state machines and need a strong model. Items marked Sonnet / Flash are clear-cut changes that MiniMax Flash can handle.
+5. Merge gates are unchanged: `pnpm check` + `pnpm build`, independent review says "OK to merge", all green on CI across the three platforms. By default the maintainer clicks merge.
 
-## 第 0 批：马上做（不写代码）
-
-| #   | 谁  | 事情                                                                                                                                | 完成标志                      |
-| --- | --- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| 0.1 | 🧑  | 三台 VPS 的 SSH 私钥丢失（见下方“背景”）：到服务商控制台用 VNC / 救援模式登录，往 `/root/.ssh/authorized_keys` 加新公钥；或直接重装 | 能用新私钥 SSH 登录三台       |
-| 0.2 | 🧑  | 换掉在聊天里出现过的 Cloudflare Token、DNSHE Key、VPS root 密码                                                                     | 旧的全部作废                  |
-| 0.3 | 🧑  | Windows 桌面 `vps-pilot-客户端配置/mihomo.yaml`（模板 v3）导入 Clash Verge Rev，按 `docs/guides/client-setup.md` 设置并自查         | ip.sb / browserleaks 检查通过 |
-
-背景：密钥库主密钥默认放“系统钥匙串”。WSL / 无桌面 Linux 上没有 Secret Service，钥匙串库退回到
-**Linux 内核钥匙串（只在内存里）**，WSL 一重启就清空 → 密钥库再也解不开。`~/vps-pilot-3vps`、`~/vps-pilot-test1`、
-`~/.config/vps-pilot` 都是这样丢的。
-
-## 第 1 批：安全与“该给用户的文件”（最优先的代码工作）
-
-| #   | 谁           | 事情                                                                                                                                                                                                                                                    | 验收                                                                       |
-| --- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| 1.1 | 🤖（Opus）   | **主密钥不再会丢**：钥匙串写入后用新进程读回校验；Linux 上检测到只是内核钥匙串（keyutils）或无 Secret Service 时改用 `master.key` 文件；钥匙串条目按数据目录区分；`vault backup` 命令导出主密钥（提示存到密码管理器）                                   | WSL 重启后还能解开；单测覆盖“钥匙串读不回”                                 |
-| 1.2 | 🤖（Opus）   | **部署完自动“交付包”**：关闭密码登录**之前**先把 SSH 私钥导出到用户目录（`~/vps-pilot/<计划名>/`，三平台通用），同时写 `ssh_config`、`服务器信息.md`（IP、SSH 端口、开放端口表、面板访问方式）、客户端配置（mihomo / sing-box / 分享链接 / 二维码图片） | 部署结束终端打印交付包路径；文件权限 600；Windows / macOS / Linux 路径正确 |
-| 1.3 | 🤖（Sonnet） | **网页界面补“服务器信息”页**：每台机器的 IP、SSH 端口、对外端口及用途、面板访问方式；下载交付包（私钥下载需二次确认）                                                                                                                                   | 界面里能看到全部端口、能下载 ssh_config / 私钥 / 客户端配置                |
-| 1.4 | 🤖（Sonnet） | `vps-pilot show <计划>` 也打印端口表，加 `--export <目录>` 重新生成交付包（含新模板的 mihomo.yaml）                                                                                                                                                     | 老部署也能一条命令拿到 v3 配置                                             |
-| 1.5 | 🤖（Opus）   | **Reality 巡检假阳性**：daemon / client-probe 改成真实 Reality 客户端握手                                                                                                                                                                               | 错误公钥时巡检报失败                                                       |
-
-## 第 2 批：订阅（自动更新客户端配置，pi 做了一半）
-
-分支 `feat/cf-subscription`（worktree `~/workspace/wps_proxy-cf-sub`），10 个提交、约 4800 行，
-Cloudflare Worker + KV 托管配置；pi 在**第 9 轮审查**时额度用完，**没推送、没开 PR**，且基于旧 main。
-
-| #   | 谁         | 事情                                                                                       | 验收                                 |
-| --- | ---------- | ------------------------------------------------------------------------------------------ | ------------------------------------ |
-| 2.1 | 🤖（Opus） | 变基到最新 main（含多出口 #32、模板 v3 #33），解决冲突；订阅内容改用模板 v3                | `pnpm check` / `build` 通过          |
-| 2.2 | 🤖（Opus） | 新上下文独立审查，修到“可以合并”；推送、开 PR                                              | 三平台 CI 全绿                       |
-| 2.3 | 🧑         | 用 Cloudflare Token 真机试：生成订阅链接 → Clash Verge 用订阅导入 → 改节点后客户端自动更新 | 订阅更新生效；吊销旧设备后旧链接失效 |
-
-## 第 3 批：真机测试（维护者执行，agent 按反馈修）
-
-| #   | 事情                                                                    |
-| --- | ----------------------------------------------------------------------- |
-| 3.1 | `vps-pilot reset` 后重新部署（还原 + 幂等），顺便验证第 1 批的交付包    |
-| 3.2 | Ubuntu 24.04、Debian 12 / 13 各跑一遍单机方案                           |
-| 3.3 | Windows / macOS 上装 daemon（开机自启、被杀后恢复、休眠唤醒）           |
-| 3.4 | Windows / macOS / 手机客户端导入配置实际上网                            |
-| 3.5 | 网页界面完整流程：添加主机（先取指纹）→ 向导 → 部署 → 客户端配置 → 还原 |
-| 3.6 | 非 root + 免密 sudo 用户；部署中途 Ctrl+C 后 `--resume` 续跑            |
-| 3.7 | 打开内置 agent，人为制造故障，测排错能力                                |
-
-## 第 4 批：完美清单剩余项（`docs/specs/perfection-checklist.md`）
-
-| #   | 事情                                                       | 模型   |
-| --- | ---------------------------------------------------------- | ------ |
-| 4.1 | Hysteria2 端口跳跃（Mihomo 导出同步）                      | Opus   |
-| 4.2 | 密码 / UUID / 密钥轮换（含 Hysteria2 密码）                | Opus   |
-| 4.3 | IPv6 入口                                                  | Opus   |
-| 4.4 | 出口 TCP 指纹：窗口缩放（选项顺序需 eBPF，可放到最后）     | Opus   |
-| 4.5 | 流量额度记录与提醒                                         | Sonnet |
-| 4.6 | 小火箭（Shadowrocket）规则模板、广告拦截规则（可选开关）   | Sonnet |
-| 4.7 | daemon 参照点的 CLI 入口；界面加“还原”按钮；损坏计划的提示 | Sonnet |
-
-## 第 5 批：运维（M4）
-
-被墙检测与一键换入口、组件升级（xray / 3x-ui，按 versions.lock）、换 IP 后一键恢复、
-**加密备份导出 / 导入**（主机记录 + 密钥库 + 计划，换电脑能恢复）、凭据轮换。
-
-## 第 6 批：开源发布（M6）
-
-许可证、英文 README、打包（npm / 单文件可执行）、服务端是否部署（遥测默认关）、第一个公开版本。
+Legend: 🧑 = maintainer; 🤖 = development agent; 🔴 high / 🟠 medium / 🟢 low.
 
 ---
 
-## 建议顺序
+## Batch 0: right now (maintainer, no code)
 
-第 0 批（你）→ 1.1 → 1.2 → 1.4 → 1.3 → 2.1–2.3 → 第 3 批 → 1.5 → 第 4 批 → 第 5 批 → 第 6 批。
-1.1 和 1.2 是防止“私钥再丢一次”的关键，必须在下一次真机部署之前完成。
+| #   | Item                                                                                                                                                                          | Done when                                        |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| 0.1 | Recover SSH access to the three VPSes: follow `docs/guides/ssh-keys.md`, "Case B" (VNC console → temporarily allow password login → upload new public key → turn it back off) | Can log in to all three with the new private key |
+| 0.2 | Rotate the Cloudflare Token, DNSHE Key and VPS root passwords that appeared in chat                                                                                           | All old values revoked                           |
+| 0.3 | Import `vps-pilot-客户端配置/mihomo.yaml` from the Windows desktop into Clash Verge Rev, configure it per `docs/guides/client-setup.md`, and self-check                       | ip.sb / browserleaks pass                        |
+
+**Do not run another real-VPS deployment before 1.1 and 1.2 are merged** (otherwise private keys will get lost again).
+
+## Batch 1: keys can never be lost again + deliver everything the user should have (top priority)
+
+| #   | Level | Item                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Location                                                                                                        | Acceptance                                                                                                                 | Model  |
+| --- | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------ |
+| 1.1 | 🔴    | **Master key persistence**: on Linux, use the keychain only after confirming D-Bus has `org.freedesktop.secrets` (otherwise `@napi-rs/keyring` silently falls back to the in-memory kernel keyutils and loses the key on reboot); read it back with a fresh instance after writing; key the keychain entry by data directory (stay compatible with old entries); fail with recovery instructions when no key is found; set restrictive Windows ACLs (icacls) on `master.key`                                                                                                                       | `secrets/vault.ts:27,45-47,55-68,93-121`                                                                        | Survives a WSL restart; unit tests cover "keychain unavailable / can't read back / multiple directories"                   | Opus   |
+| 1.2 | 🔴    | **Back up and migrate**: `vps-pilot backup <file>` / `restore <file>`: package hosts, plans, deployments, the vault and the master key into one passphrase-encrypted file for moving to a new machine; `vault show-key` prints the master key for safekeeping in a password manager                                                                                                                                                                                                                                                                                                                | New command                                                                                                     | Restoring on another machine/directory decrypts all secrets                                                                | Opus   |
+| 1.3 | 🔴    | **Automatic hand-off bundle**: **before** password login is turned off, automatically export the private key and verify it parses; when deployment finishes, write `~/vps-pilot/<plan>/` (user-visible on all three platforms) containing: `private-key/`, `ssh_config` (includes port and HostKeyAlias), `known_hosts` (standard format), `服务器信息.md` (IP, SSH port, open-port table with purpose, panel access, host fingerprint in `SHA256:base64` format), client configs, QR code PNGs, and `README.md` (what each file is for and how to import it); the terminal prints the bundle path | `cli/commands/deploy.ts:576-640`, `playbooks/common/sshd-harden/disable-password.sh:42-44`, `ssh/export-key.ts` | When deployment ends the bundle is complete; it's regenerated when the port changes; Windows/macOS/Linux paths are correct | Opus   |
+| 1.4 | 🟠    | `vps-pilot show <plan>` prints the port table; `show --export <dir>` regenerates the bundle (old deployments can get the latest-template configs too); after a port change, `~/.ssh/vps-pilot/config` is refreshed                                                                                                                                                                                                                                                                                                                                                                                 | `cli/commands/deploy.ts:726-740`, `engine/local-actions.ts:272`                                                 | One command gives an old deployment the v3 config and the new port                                                         | Sonnet |
+| 1.5 | 🟠    | **Server info page in the web UI**: each machine's IP, SSH port, open ports with purpose, host fingerprint, panel access; "download everything (zip)"; private key download behind a second confirmation; file descriptions on the output page; the port table in the overview gets purpose labels                                                                                                                                                                                                                                                                                                 | `ui/pages/Outputs.tsx:97-115`, `ui/components/overview.tsx:84`, `cli/web/routes/state.ts:169-185`               | Every port is visible in the UI and the zip downloads                                                                      | Sonnet |
+| 1.6 | 🟠    | The CLI also does "fetch fingerprint first, confirm, then send password" (the web UI already works in two phases); `host trust` shows the fingerprint                                                                                                                                                                                                                                                                                                                                                                                                                                              | `ssh/client.ts:139-146`, `cli/commands/host.ts:51-57,165-172`                                                   | The password is never sent before fingerprint confirmation                                                                 | Sonnet |
+| 1.7 | 🟢    | Register the LLM API key with the Redactor; register private keys line by line (`addSecretValue`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `cli/env.ts:43`, `engine/orchestrator.ts:679-682,1179-1182`, `engine/local-actions.ts:93`                       | Unit tests: the key and any single PEM line are masked                                                                     | Flash  |
+
+## Batch 2: clients (fix every client, not just Clash)
+
+| #   | Level | Item                                                                                                                                                                                                                                                                                     | Location                                                                         | Acceptance                                                                                    | Model  |
+| --- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ------ |
+| 2.1 | 🔴    | **Full sing-box config**: currently only an outbound fragment, which won't import into SFA/SFI/SFM, Hiddify, Karing or NekoBox. Generate a full config (tun + mixed inbounds, DNS split equivalent to Mihomo v3, route rule_set, manual selector groups), with the minimum version noted | `export/client.ts:406-422`, `schemes/single-3xui.ts:423-429`                     | `sing-box check` passes; the official client imports it and gets online                       | Opus   |
+| 2.2 | 🟠    | **Shadowrocket config** (`.conf`: nodes + China whitelist routing + DNS), plus a support-check table for Stash / Loon / Quantumult X / Surge (Surge doesn't support VLESS: state that explicitly); a v2rayN / v2rayNG import guide                                                       | `export/` new                                                                    | Imports into Shadowrocket and goes online; `client-setup.md` has a client compatibility table | Sonnet |
+| 2.3 | 🟠    | **Client compatibility notes**: which clients support XHTTP, Hysteria2 `pinSHA256`, and X25519MLKEM768 respectively, and with what minimum version; written into the config file header, the web UI and the docs                                                                         | `export/reality.ts:96-110`, `hysteria2.ts`                                       | Docs + UI show the support matrix                                                             | Flash  |
+| 2.4 | 🟠    | **CDN port contradiction**: the export uses `cdnPort` (e.g. 2087/8443), but the overview and comments say the client connects to 443. Confirm which is correct (in real testing 2087 worked), then unify                                                                                 | `schemes/single-3xui.ts:280-283`, `wizard/overview.ts:232`, `plan/entries.ts:19` | UI, export and comments agree                                                                 | Sonnet |
+| 2.5 | 🟠    | Add `client-fingerprint: chrome` to the CDN entry (Mihomo) and `fp=chrome` (share link)                                                                                                                                                                                                  | `export/cdn.ts:93-128`                                                           | Unit tests assert it                                                                          | Flash  |
+| 2.6 | 🟠    | **Purpose-based groups** (checklist 5.2): AI, streaming, Telegram, etc. each pick their own exit manually (default follows PROXY)                                                                                                                                                        | `export/client.ts` groups and rules                                              | Generated groups and rules are correct; mihomo -t passes                                      | Sonnet |
+| 2.7 | 🟢    | Skip an exit that has no entries (don't generate an empty select / selector); output filenames are friendlier (`share-link.txt` vs `share-links.txt` is easy to mix up); add a README to the output directory                                                                            | `schemes/single-3xui.ts:414`, `client.ts:346-352`                                | Unit test: no empty groups                                                                    | Flash  |
+| 2.8 | 🟢    | Client rule sets: before each release, a script checks the four `.mrs` files return 200 at the pinned commit (the meta branch is force-pushed daily and old commits become unreachable); consider self-hosting a mirror                                                                  | `playbooks/versions.lock.yaml:24-30`, CI                                         | CI runs the check                                                                             | Flash  |
+| 2.9 | 🟢    | Optional ad-blocking rule set (`category-ads-all`); update the stale DNS status description in checklist §11                                                                                                                                                                             | `docs/specs/perfection-checklist.md:182`                                         | —                                                                                             | Flash  |
+
+## Batch 3: subscriptions (half done by pi)
+
+Branch `feat/cf-subscription` (worktree `~/workspace/wps_proxy-cf-sub`), 10 commits, about 4,800 lines, hosting client configs on a Cloudflare Worker + KV.
+pi ran out of quota in **review round 9**; **never pushed, no PR opened**, and based on an old main.
+
+| #   | Item                                                                                                                                                                                                   | Acceptance                                 | Model |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------ | ----- |
+| 3.1 | Rebase onto the latest main (includes #32 multi-exit and #33 template v3, plus the batch 2 client changes), resolve conflicts; subscription content uses the latest templates (Mihomo + full sing-box) | `pnpm check` / `build` pass                | Opus  |
+| 3.2 | Independent review (at most 3 rounds) → push → open PR                                                                                                                                                 | All green on CI across the three platforms | Opus  |
+| 3.3 | 🧑 Real test: generate a subscription link → import it into Clash Verge → change a node and the client updates automatically → revoke a device and its old link stops working                          | Pass                                       | —     |
+
+## Batch 4: reliability (a failure must not break machines that already work)
+
+| #    | Level | Item                                                                                                                                                                                                                                                                                                               | Location                                                               | Acceptance                                                                                                                                   | Model                                                          |
+| ---- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| 4.1  | 🔴    | **relay-forward stops first and validates later**: when adding a landing machine, if validation fails, forwarding for every exit is gone. Change to: resolve + generate + `nft -c` validate → then stop the old one / replace                                                                                      | `playbooks/schemes/relay-landing/steps/relay-forward.sh:383-390`       | Shell test: on validation failure the old table is still there                                                                               | Opus                                                           |
+| 4.2  | 🔴    | **reset falsely reports "restore complete"**: verify doesn't check `ip vps_pilot_relay`, `inet vps_pilot_landing`, or the FORWARD rules tagged with a comment; deleting a table with `                                                                                                                             |                                                                        | true`swallows errors; leftovers aren't cleaned up when the unit is gone;`00-vps-pilot-pubkey.conf` and the fail2ban port file aren't deleted | `playbooks/schemes/reset/steps/reset.sh:18-42,228-232,404-421` | verify covers every table and file; shell tests | Opus |
+| 4.3  | 🟠    | **Landing allow rules fail open**: the rule file is overwritten before validation, so a failed validation means the restriction table is lost after reboot and the node port is open to everyone. Change to validate a temp file first, then rename; when the relay uses a domain name, the daemon rechecks the IP | `playbooks/schemes/relay-landing/steps/landing-allow-relay.sh:170-171` | On validation failure the old file is kept                                                                                                   | Sonnet                                                         |
+| 4.4  | 🟠    | **The firewall's SSH port defaults to 22**: if the probe misses the real port, only 22 is opened → lockout until the 300-second rollback. Change to read every port from `sshd -T`, and refuse to proceed if the fact is missing                                                                                   | `playbooks/common/firewall/enable.sh:6`, `common/probe/system.sh:76`   | Test for the missing-fact path                                                                                                               | Sonnet                                                         |
+| 4.5  | 🟠    | **Rollback timers are transient**: if the VPS reboots during the window, nothing rolls back. Switch to a persistent timer unit, deleted after confirmation                                                                                                                                                         | `playbooks/lib/common.sh:108-118`                                      | The rollback still fires after a reboot                                                                                                      | Opus                                                           |
+| 4.6  | 🟠    | **Reality health-check false positive**: currently it only does a plain TLS handshake and reports success when the client actually can't connect. Short term: change the wording to "port + TLS reachable"; long term: do a real Reality client handshake                                                          | `core/daemon/inspect.ts:57-79`, client-probe                           | Health check reports failure with the wrong public key                                                                                       | Opus                                                           |
+| 4.7  | 🟠    | **Version pinning is incomplete**: only the 3x-ui install.sh is hashed; the panel package and Xray core it downloads are not. Pin versions + sha256 per AGENTS.md §6                                                                                                                                               | `playbooks/versions.lock.yaml:8-10`, `install-3xui.sh:34-46`           | Every download is checked against sha256                                                                                                     | Sonnet                                                         |
+| 4.8  | 🟢    | The daemon records the CLI path from `process.argv[1]`, which may be a temp directory (dlx); warn at install time. Add a CLI entry point for `referenceHosts`; warn when the config file is corrupt                                                                                                                | `cli/commands/daemon.ts:39-44`, `core/daemon/state.ts:173-181`         | —                                                                                                                                            | Flash                                                          |
+| 4.9  | 🟢    | Timezone detection uses plain HTTP; switch to HTTPS                                                                                                                                                                                                                                                                | `playbooks/common/init/timezone.sh:19`                                 | —                                                                                                                                            | Flash                                                          |
+| 4.10 | 🟢    | Fill test gaps: the `Vault.open` selection logic, relay-forward failure path, reset relay/landing verify, firewall missing-port path (fold into each item above)                                                                                                                                                   | —                                                                      | —                                                                                                                                            | —                                                              |
+
+## Batch 5: real-VPS testing (maintainer runs it, agents fix from the feedback)
+
+| #   | Item                                                                                                                                     |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 5.1 | After batch 1: run a fresh deployment; check the hand-off bundle is complete and that restoring from a backup on another directory works |
+| 5.2 | `reset` then redeploy (restore + idempotency), checking batch 4's 4.1/4.2                                                                |
+| 5.3 | Run the single-machine scheme on Ubuntu 24.04 and on Debian 12 / 13                                                                      |
+| 5.4 | Install the daemon on Windows / macOS (autostart at boot, recovery after kill, wake from sleep); Windows private-key permissions         |
+| 5.5 | Windows / macOS / phone: Clash Verge, Shadowrocket, the official sing-box client, v2rayN — import and go online                          |
+| 5.6 | Full web UI flow: add host → wizard → deploy → server info / downloads → restore                                                         |
+| 5.7 | Non-root user with passwordless sudo; Ctrl+C mid-deployment then `--resume`; turn on the agent and inject faults                         |
+
+## Batch 6: remaining perfection-checklist items
+
+Hysteria2 port hopping (Opus) · password / UUID / key rotation (Opus) · IPv6 entries (Opus) · exit TCP fingerprint window scaling (Opus) ·
+traffic quota tracking and alerts (Sonnet) · leftover handling for corrupt plans in the UI (Flash).
+
+## Batch 7: operations (M4) and open-source release (M6)
+
+Blocked-IP detection and one-click entry switching, component upgrades (per versions.lock), one-click recovery after an IP change;
+license, English README, packaging (npm / single-file executable), decide whether to deploy the server side (telemetry off by default), first public release.
+
+---
+
+## Suggested order
+
+Batch 0 (maintainer) → 1.1 → 1.3 → 1.2 → 4.1 → 4.2 → 2.1 → 1.4 → 1.5 → 2.4 → 3.1–3.3 → remaining batch 2/4 items → batch 5 → batch 6 → batch 7.
+Items with no file overlap can run in parallel by different agents (e.g. 1.1 and 4.1, 2.1 and 4.2); items that both touch `export/client.ts` (2.1, 2.6, 2.7) must go one after another.
