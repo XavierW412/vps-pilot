@@ -747,6 +747,24 @@ step_apply`,
     expect(exitsFile(r.dir)).toBe('24001 10.0.0.2 25001\n');
   });
 
+  it('上一次遗留的备份不会被下一次 apply 删掉（改名保留）', () => {
+    commonStubs();
+    const r = run(
+      [RELAY],
+      `${setup()}
+mkdir -p "$RELAY_DIR/.bak"
+printf 'OLD GOOD RULES\\n' >"$RELAY_DIR/.bak/nft.MANUAL"
+step_apply`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001' },
+    );
+    expect(r.status, r.err).toBe(0);
+    const kept = readdirSync(join(r.dir, 'etc')).filter((f) => f.startsWith('.bak.'));
+    expect(kept).toHaveLength(1);
+    expect(readFileSync(join(r.dir, 'etc', kept[0], 'nft.MANUAL'), 'utf8')).toBe(
+      'OLD GOOD RULES\n',
+    );
+  });
+
   it('成功后没有残留文件（.bak 目录、临时文件都清掉了）', () => {
     commonStubs();
     const r = run(

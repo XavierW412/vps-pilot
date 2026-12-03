@@ -404,12 +404,21 @@ RELAY_RESTORE_HAD_OLD=0
 RELAY_REPLACE_ACTIVE=0
 
 relay__backup_old() {
-  local tmp dir="${RELAY_DIR}/.bak"
+  local tmp dir="${RELAY_DIR}/.bak" stamp
+  local old=()
   RELAY_OLD_NFT=""
   RELAY_OLD_EXITS=""
   RELAY_OLD_UNIT=""
   RELAY_TMP_UNIT=""
-  # 清掉上次中断留下的备份
+  # 上一次恢复失败留下的备份是人工恢复的唯一副本，不能删：改名保留
+  shopt -s nullglob
+  old=("$dir"/*)
+  shopt -u nullglob
+  if ((${#old[@]} > 0)); then
+    stamp="$(date +%s)"
+    mv "$dir" "${dir}.${stamp}" || return 1
+    vp_warn "上一次遗留的旧规则备份保留在 ${dir}.${stamp}，可手工恢复"
+  fi
   rm -rf "$dir"
   mkdir -p "$dir" || return 1
   # 每一步都显式判错：备份失败必须让调用方知道（否则恢复时会以为“没有旧部署”）
@@ -649,7 +658,7 @@ relay__planned_ports() {
 }
 
 step_verify() {
-  local ip mode table ip_re exits_lines egress_list="" lip seen_lips="" e vport vlip vlport
+  local ip mode table exits_lines egress_list="" lip seen_lips="" e vport vlip vlport cur_lip cur_lport
   ip="$(relay__landing_ip || true)"
   [[ -n "$ip" ]] || vp_fail E_RELAY_RESOLVE "无法解析落地机地址：${WITH_LANDING_ADDRESS}"
   nft list table ip vps_pilot_relay </dev/null >/dev/null 2>&1 || vp_fail E_RELAY_NOT_LOADED "转发规则没有加载"
@@ -657,10 +666,6 @@ step_verify() {
   table="$(nft list table ip vps_pilot_relay 2>/dev/null </dev/null)"
   if ! grep -E 'l4proto \{ ?"?tcp"?, ?"?udp"? ?\}' <<<"$table" >/dev/null; then
     vp_fail E_RELAY_NOT_LOADED "已加载的转发规则里没有同时覆盖 TCP 和 UDP 的 DNAT 规则"
-  fi
-  ip_re="${ip//./\\.}"
-  if ! grep -E "dport[[:space:]]+(\{[[:space:]]*)?\"?${WITH_LISTEN_PORT}\"?([[:space:]]*\})?[[:space:]].*dnat([[:space:]]+ip)?[[:space:]]+to[[:space:]]+\"?${ip_re}\"?[[:space:]]*:[[:space:]]*\"?${WITH_LANDING_PORT}\"?([^0-9]|\$)" <<<"$table" >/dev/null; then
-    vp_fail E_RELAY_NOT_LOADED "已加载的转发规则里缺少当前出口（${WITH_LISTEN_PORT} -> ${ip}:${WITH_LANDING_PORT}）的 DNAT 规则"
   fi
   # 已安装的出口清单（以实际安装的为准，不重新解析域名，避免 DNS 抖动造成误报）
   exits_lines="$(relay__exits_read)"
@@ -671,13 +676,26 @@ step_verify() {
   if [[ -z "$exits_lines" ]]; then
     exits_lines="${WITH_LISTEN_PORT} ${ip} ${WITH_LANDING_PORT}"
   fi
-  # 已安装的出口清单逐条核对（IP 以实际安装的为准，不重新解析域名）
+  # 当前出口的地址以已安装的清单为准（清单里没有才用现场解析的，避免 DNS 抖动误报）
+  cur_lip="$ip"
+  cur_lport="$WITH_LANDING_PORT"
+  while read -r vport vlip vlport; do
+    if [[ "$vport" == "$WITH_LISTEN_PORT" ]]; then
+      cur_lip="$vlip"
+      cur_lport="$vlport"
+      break
+    fi
+  done <<<"$exits_lines"
+  if ! relay__table_has_dnat "$table" "$WITH_LISTEN_PORT" "$cur_lip" "$cur_lport"; then
+    vp_fail E_RELAY_NOT_LOADED "已加载的转发规则里缺少当前出口（${WITH_LISTEN_PORT} -> ${cur_lip}:${cur_lport}）的 DNAT 规则"
+  fi
+  # 每一个出口都要有对应的 DNAT 规则（加落地机时不能把旧出口挤掉）
   while read -r vport vlip vlport; do
     [[ -n "$vport" && -n "$vlip" && -n "$vlport" ]] || continue
     if ! relay__table_has_dnat "$table" "$vport" "$vlip" "$vlport"; then
       vp_fail E_RELAY_NOT_LOADED "已加载的转发规则里缺少出口（${vport} -> ${vlip}:${vlport}）的 DNAT 规则"
     fi
-  done <<<"$(relay__exits_read)"
+  done <<<"$exits_lines"
   # 计划里的每个对外端口都要有 DNAT 规则（加落地机时不能把旧出口挤掉）
   while read -r vport; do
     [[ -n "$vport" ]] || continue
