@@ -396,7 +396,7 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
   ]
     .map((l) => `# ${l}\n`)
     .join('');
-  return `# 由 vps-pilot 生成。适用于 Mihomo 内核（Clash Verge Rev、FlClash、Clash Meta for Android 等）\n# 节点全部手动选择：PROXY → 出口组 → 入口（不做自动测速 / 切换）\n${notes}${stringify(config)}`;
+  return `# 由 vps-pilot 生成。适用于 Mihomo 内核（Clash Verge Rev、FlClash、Clash Meta for Android 等）\n# 节点全部手动选择：PROXY → 出口组 → 入口（不做自动测速 / 切换）\n${notes}${stringify(config, { aliasDuplicateObjects: false })}`;
 }
 
 /**

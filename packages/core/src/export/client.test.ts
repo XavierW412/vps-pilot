@@ -295,6 +295,11 @@ describe('mihomoConfigV2', () => {
     ]);
   });
 
+  it('YAML 里没有锚点 / 别名（用户手改配置时看得懂）', () => {
+    const { yaml } = cfgOf(single(true));
+    expect(yaml).not.toMatch(/[&*]a\d+\b/);
+  });
+
   it('不写 external-controller（无密码的面板接口不安全，交给客户端自己开）；不开局域网与 IPv6', () => {
     const { cfg } = cfgOf(single(false)) as unknown as { cfg: Record<string, unknown> };
     expect(cfg).not.toHaveProperty('external-controller');
