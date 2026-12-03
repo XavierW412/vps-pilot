@@ -10,6 +10,8 @@
 - 已合并（M3）：P10 服务端后台 + 主动上报 + 版本提示（#20，D57）、P9 常驻服务 `vps-pilot daemon`（#21，D56）、P8 本地 Web 界面 `vps-pilot ui`（#22，D55）
 - 交接记录：docs/handoffs/2026-12-01-m3-p8-p10.md（P8–P10 部分由 Antigravity 会话接力开发）
 - **接手的 agent（Claude Code / Antigravity / pi）先读根目录 `AGENTS.md`，再读 `docs/handoffs/next-agent-brief.md`（当前任务）**
+- 已合并（真机测试后）：多出口中转（#32，D58）、客户端配置模板 v3（#33，D59：分流 + DNS 防泄漏，设置指引 docs/guides/client-setup.md）
+- 已知问题（2026-12-02）：`~/vps-pilot-3vps` 的密钥库主密钥只存在系统钥匙串，现已读不到，三台测试 VPS 的 SSH 私钥无法导出
 - 下一步：统一真机测试（新 VPS 单机；新 VPS 中转 + lisa 落地；界面走完整流程；Windows / macOS 常驻服务）
 
 里程碑重排：**M2 = 方案 + 中转 + 入口 + 安全出站 + 客户端导出 + 错题本（P1–P7）**，**M3 = 界面 + 常驻服务 + 服务端（P8–P10）**；
