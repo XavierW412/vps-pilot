@@ -6,6 +6,7 @@ import {
   buildOverview,
   type DeploymentState,
   type HostRecord,
+  layoutFor,
   type Plan,
   previewBundle,
   readEntriesFile,
@@ -55,12 +56,20 @@ function planView(deps: UiDeps, plan: Plan, activePlan: string | undefined) {
       updatedAt = new Date(0).toISOString();
     }
   }
+  let hosts: Record<string, string>;
+  try {
+    const layout = layoutFor(plan);
+    hosts = Object.fromEntries(layout.roles.map((r) => [r, layout.hosts[r] as string]));
+  } catch {
+    hosts = { ...plan.hosts };
+  }
   return {
     name: plan.name,
     topology: plan.topology,
     scheme: plan.scheme,
     features: { cdn: plan.features.cdn, relayOwnNode: plan.features.relayOwnNode },
-    hosts: plan.hosts,
+    // 角色 → 主机 id（多出口方案的落地机各有角色：landing:<id>）
+    hosts,
     status: planStatus(state, activePlan === plan.name),
     updatedAt,
   };

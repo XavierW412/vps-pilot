@@ -428,6 +428,33 @@ describe('openPorts', () => {
   it('缺值的端口被忽略', () => {
     expect(openPorts(singlePlan(), {}).main?.tcp).toEqual([22]);
   });
+
+  it('多出口格式且只有 1 个出口（开 direct + cdn）：openPorts 包含落地机节点端口与 CDN 回源端口', () => {
+    const p = PlanSchema.parse({
+      schemaVersion: 2,
+      name: 'single-exit-relay',
+      topology: 'relay',
+      scheme: 'relay-landing',
+      hosts: { relay: 'h1' },
+      exits: [{ id: 'rack', host: 'h2', relayPort: '24001', direct: 'true', cdn: 'true' }],
+      systemState: { h1: 'fresh', h2: 'fresh' },
+      security: { sshPort: 10001, sshPorts: { h1: 10001, h2: 10002 } },
+      features: { cdn: true, relayOwnNode: false },
+      cdn: { domain: 'example.com' },
+      inputs: { landingPort: '25001', cdnPort: '2087' },
+    });
+    const o = openPorts(p, p.inputs);
+    expect(o.relay).toEqual({
+      tcp: [10001, 24001],
+      udp: [24001],
+      cloudflareOnly: [],
+    });
+    expect(o['landing:rack']).toEqual({
+      tcp: [2087, 10002, 25001],
+      udp: [25001],
+      cloudflareOnly: [2087],
+    });
+  });
 });
 
 describe('allocatePorts', () => {
@@ -486,6 +513,46 @@ describe('allocatePorts', () => {
       relayOwnPort: '20501',
       cdnPort: '2083',
     });
+  });
+
+  it('多出口 relay：relayOwnPort 避开已有 exits[].relayPort；landingPort / cdnPort 避开全部落地机的 SSH 端口', () => {
+    const p = PlanSchema.parse({
+      schemaVersion: 2,
+      name: 'multi-alloc',
+      topology: 'relay',
+      scheme: 'relay-landing',
+      hosts: { relay: 'h1' },
+      exits: [
+        { id: 'rack', host: 'h2', relayPort: '24001', direct: 'false', cdn: 'true' },
+        { id: 'lisa', host: 'h3', relayPort: '24002', direct: 'false', cdn: 'true' },
+      ],
+      systemState: { h1: 'fresh', h2: 'fresh', h3: 'fresh' },
+      security: {
+        sshPort: 10001,
+        // 落地机 1 的 SSH 端口是 25000，落地机 2 的 SSH 端口是 25001（顺延后撞上）和 2053（CDN 候选首个）
+        sshPorts: { h1: 10001, h2: 25000, h3: 25001 },
+      },
+      features: { cdn: true, relayOwnNode: true },
+      cdn: { domain: 'example.com' },
+      inputs: {},
+    });
+    // 顺序：landingPort(随机 25000 → 撞 h2 的 25000、再撞 h3 的 25001 → 25002)，
+    // relayOwnPort(随机 24001 → 撞 exits[0] 24001、再撞 exits[1] 24002 → 24003)，cdnPort(下标 0 → 2053)
+    const r = allocatePorts(p, relay, { random: seq(25000, 24001, 0) });
+    expect(r.plan.inputs.landingPort).toBe('25002');
+    expect(r.plan.inputs.relayOwnPort).toBe('24003');
+    expect(r.plan.inputs.cdnPort).toBe('2053');
+    // 多出口不分配全局 relayPort
+    expect(r.plan.inputs.relayPort).toBeUndefined();
+
+    // 若落地机 2 的 SSH 端口恰好占用了 2053，cdnPort 也必须避开它
+    const p2 = PlanSchema.parse({
+      ...p,
+      security: { sshPort: 10001, sshPorts: { h1: 10001, h2: 10002, h3: 2053 } },
+      inputs: { landingPort: '25005', relayOwnPort: '26005' },
+    });
+    const r2 = allocatePorts(p2, relay, { random: seq(0) });
+    expect(r2.plan.inputs.cdnPort).toBe('2083');
   });
 
   it('CDN choices：全部候选都被占用时报错', () => {

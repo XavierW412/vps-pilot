@@ -22,6 +22,14 @@ export {
   type RunResult,
   resolveInputs,
 } from './engine/orchestrator.js';
+export {
+  type ExitRole,
+  exitsOf,
+  layoutFor,
+  ROLE_GROUP_LANDING,
+  ROLE_GROUP_RELAY,
+  type RoleLayout,
+} from './engine/roles.js';
 export { SilentUi, type Ui } from './engine/ui.js';
 export * from './export/client.js';
 export * from './export/reality.js';
@@ -92,6 +100,7 @@ export {
   type Plan,
   type PlanOptions,
   PlanSchema,
+  planHostIds,
   RANDOM_SSH_PORT_MAX,
   RANDOM_SSH_PORT_MIN,
   randomSshPort,

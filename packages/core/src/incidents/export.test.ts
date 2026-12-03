@@ -130,6 +130,21 @@ describe('buildIncidentBundle', () => {
     expect(rescrub('systemd-networkd-wait-online-service-name').count).toBe(0);
   });
 
+  it('含冒号的多出口密钥占位符（含长带数字出口名）：rescrub 保持不变且不产生 extraRedactions', () => {
+    const line =
+      'pw={{secret:landing:rack.panelPassword}} key={{secret:landing:landing1.cdnKey}} ' +
+      'long={{secret:landing:landing12345678901234567890.cdnKey}}';
+    const r = rescrub(line);
+    expect(r).toEqual({ text: line, count: 0 });
+
+    const { dir, book } = setup();
+    writeRaw(dir, { symptom: line, rootCause: '{{secret:landing:landing1.cdnKey}}' });
+    const bundle = buildIncidentBundle(book, { dir, playbooks: {} });
+    expect(bundle.extraRedactions).toBe(0);
+    expect(bundle.incidents[0]?.symptom).toBe(line);
+    expect(bundle.incidents[0]?.rootCause).toBe('{{secret:landing:landing1.cdnKey}}');
+  });
+
   it('不含日志全文、主机信息和密钥库内容', () => {
     const { dir, book } = setup();
     book.record({ ...base, resolved: false });

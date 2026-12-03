@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type EntriesFile, hostSecretKeys, loadScheme, refFor } from '@vps-pilot/core';
+import { type EntriesFile, hostSecretKeys, loadScheme, PlanSchema, refFor } from '@vps-pilot/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   duoPlan,
@@ -81,6 +81,31 @@ describe('GET /api/state', () => {
     expect(s.activeRun).toBeNull();
     expect(s.telemetry).toEqual({ enabled: false });
     expect(s.providers).toEqual({ active: null, names: [] });
+  });
+
+  it('含损坏的多出口计划（缺 hosts.relay）时 GET /api/state 仍返回 200', async () => {
+    const h = await runHarness();
+    clients.push(h.client);
+    const brokenMulti = PlanSchema.parse({
+      schemaVersion: 2,
+      name: 'broken-multi',
+      topology: 'relay',
+      scheme: 'relay-landing',
+      hosts: {},
+      exits: [{ id: 'rack', host: 'solo', relayPort: '24001', direct: 'false', cdn: 'false' }],
+      systemState: { solo: 'fresh' },
+      inputs: { landingPort: '25001' },
+    });
+    h.env.plans.save(brokenMulti);
+    const r = await h.client.api('/api/state');
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as {
+      plans: { name: string; hosts: Record<string, string>; status: string }[];
+    };
+    const found = body.plans.find((p) => p.name === 'broken-multi');
+    expect(found).toBeDefined();
+    expect(found?.hosts).toEqual({});
+    expect(found?.status).toBe('draft');
   });
 });
 

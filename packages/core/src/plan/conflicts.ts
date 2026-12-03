@@ -1,3 +1,4 @@
+import { layoutFor } from '../engine/roles.js';
 import type { LoadedScheme } from '../playbook/types.js';
 import { nodePortUses, resolvePlanInputs } from './ports.js';
 import { type Plan, sshPortFor } from './types.js';
@@ -57,9 +58,11 @@ export function detectConflicts(
     inputs = { ...plan.inputs };
   }
 
-  for (const role of scheme.def.hosts) {
+  // 角色展开：多出口方案的落地机各有角色（'landing:<id>'），事实键与之一致
+  const layout = layoutFor(plan as Plan);
+  for (const role of layout.roles) {
     const f = facts[role];
-    const hostId = plan.hosts[role];
+    const hostId = layout.hosts[role];
     if (!f || !hostId) continue;
     const add = (c: Omit<Conflict, 'role' | 'hostId'>) => out.push({ role, hostId, ...c });
     const ports = parsePorts(f.inv_tcp_ports);
@@ -186,8 +189,9 @@ export function otherSchemeConflicts(
   others: Record<string, string[]>,
 ): Conflict[] {
   const out: Conflict[] = [];
-  for (const role of scheme.def.hosts) {
-    const hostId = plan.hosts[role];
+  const layout = layoutFor(plan as Plan);
+  for (const role of layout.roles) {
+    const hostId = layout.hosts[role];
     const list = others[role] ?? [];
     if (!hostId || !list.length) continue;
     out.push({

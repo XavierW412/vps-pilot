@@ -142,6 +142,8 @@ camelCase 名称会转换成大写下划线：`inboundPort` → `IN_INBOUND_PORT
 | `${hosts.<角色>.address}` | 指定角色的主机，字段同上                                                                                                                                                                                    |
 | `${security.x}`           | 部署计划的安全选项：`sshKeyLogin` / `disablePassword` / `sshPort` / `fail2ban` / `firewall`，以及派生的 `sshPortChanged`；`sshPort` / `sshPortChanged` 按**当前主机**取值（`sshPorts[主机 id] ?? sshPort`） |
 | `${features.x}`           | 部署计划的可选配置：`cdn` / `relayOwnNode`，值为 `'true'` / `'false'`，例如 `when: ${features.cdn}`                                                                                                         |
+| `${exit.x}`               | 当前出口（落地机）的属性：`id` / `role` / `host` / `address` / `relayPort` / `direct` / `cdn`；多出口方案里每个落地机不同。没有出口的方案里没有这个作用域                                                   |
+| `${plan.exits}`           | 本次计划的全部出口清单（`对外端口 落地机IP 落地机端口`，分号分隔）；用于按计划裁剪历史残留的转发规则（中转机的转发规则以**当前计划**为准：同一台中转机跑另一个计划会覆盖它）                                |
 | `${lock.a.b}`             | `versions.lock.yaml`                                                                                                                                                                                        |
 
 ### 多主机方案（stage）
@@ -166,6 +168,16 @@ pipeline:
       - step: export
         title: 导出客户端配置
         local: export-reality
+  - stage: relay
+    on: relay
+    forEach: landing # 角色组里的每个角色各跑一次（多出口方案）；参数里用 ${exit.*} 取当前出口
+    steps:
+      - step: relay-forward
+        title: 配置转发
+        script: steps/relay-forward.sh
+        with:
+          listenPort: ${exit.relayPort}
+          landingAddress: ${exit.address}
 ```
 
 模板值不要写进流式映射（`{ a: ${x} }`），`${` 里的花括号会被 YAML 当成映射边界；用块状写法或加引号。

@@ -12,6 +12,14 @@ describe('looksSensitive', () => {
     expect(looksSensitive('connect to <ip> via <host> secret {{secret:sshPassword.relay}}')).toBe(
       false,
     );
+    expect(
+      looksSensitive(
+        'pw={{secret:landing:rack.panelPassword}} key={{secret:landing:landing1.cdnKey}} ' +
+          'long={{secret:landing:landing12345678901234567890.cdnKey}}',
+      ),
+    ).toBe(false);
+    // 占位符被剥离后，同一文本里夹带的真实敏感信息仍会被拦下
+    expect(looksSensitive('pw={{secret:landing:rack.panelPassword}} ip=203.0.113.7')).toBe(true);
     expect(looksSensitive('systemctl restart wg-quick@wg0.service')).toBe(false);
     expect(looksSensitive('pnpm 9.12.3 on x86_64-linux-gnu at 12:30:45')).toBe(false);
     expect(looksSensitive('/usr/lib/systemd/system/very-long-service-name-without-digits')).toBe(

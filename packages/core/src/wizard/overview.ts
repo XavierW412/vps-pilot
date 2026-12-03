@@ -1,3 +1,4 @@
+import { layoutFor } from '../engine/roles.js';
 import type { Conflict } from '../plan/conflicts.js';
 import { type Entry, entriesFor, openPorts } from '../plan/entries.js';
 import { resolvePlanInputs } from '../plan/ports.js';
@@ -84,9 +85,20 @@ export interface Overview {
   blocking: boolean;
 }
 
-/** 与引擎一致：on: local 的 stage 在第一个角色的主机上执行。 */
-function stageRoles(stage: ResolvedStage, scheme: LoadedScheme): string[] {
-  return stage.on === 'local' ? [scheme.def.hosts[0] as string] : stage.on;
+/** 与引擎一致：on: local 的 stage 在第一个角色的主机上执行；角色组展开成具体角色。 */
+function stageRoles(
+  stage: ResolvedStage,
+  scheme: LoadedScheme,
+  layout: { groups: Record<string, string[]> },
+): string[] {
+  if (stage.on === 'local') return [scheme.def.hosts[0] as string];
+  const out: string[] = [];
+  for (const r of stage.on) {
+    const group = layout.groups[r];
+    if (group) out.push(...group);
+    else out.push(r);
+  }
+  return out;
 }
 
 type Verdict = 'yes' | 'no' | 'maybe';
@@ -115,7 +127,8 @@ export function buildOverview(
   conflicts: Conflict[] = [],
   preflightFailures: PreflightFailure[] = [],
 ): Overview {
-  const roles = scheme.def.hosts;
+  const layout = layoutFor(plan);
+  const roles = layout.roles;
   let inputs: Record<string, string>;
   try {
     inputs = resolvePlanInputs(plan, scheme, plan.inputs);
@@ -123,12 +136,12 @@ export function buildOverview(
     inputs = { ...plan.inputs };
   }
   const hostInfo = (role: string): Record<string, string> => {
-    const h = hosts[plan.hosts[role] as string];
+    const h = hosts[layout.hosts[role] as string];
     return h
       ? { id: h.id, address: h.address, sshPort: String(h.sshPort), username: h.username }
       : {};
   };
-  const tctx = (role: string): TemplateContext => ({
+  const tctx = (role: string, exitRole?: string): TemplateContext => ({
     inputs,
     facts: {},
     lock: scheme.lock,
@@ -136,8 +149,9 @@ export function buildOverview(
     hosts: Object.fromEntries(roles.map((r) => [r, hostInfo(r)])),
     roles,
     roleFacts: {},
-    security: securityTemplateValues(plan.security, plan.hosts[role] as string),
+    security: securityTemplateValues(plan.security, layout.hosts[role] as string),
     features: featuresTemplateValues(plan.features),
+    exit: exitFieldsOf(layout, exitRole ?? role, hosts),
   });
 
   const perRole: Record<string, { steps: OverviewStep[]; estimateSec: number }> =
@@ -145,19 +159,24 @@ export function buildOverview(
   let total = 0;
   for (const stage of scheme.stages) {
     let stageMax = 0;
-    for (const role of stageRoles(stage, scheme)) {
-      const ctx = tctx(role);
-      const stageVerdict = evalStatic(stage.whenRaw, ctx);
-      if (stageVerdict === 'no') continue;
+    for (const role of stageRoles(stage, scheme, layout)) {
+      const iterations: Array<string | undefined> = stage.forEach
+        ? (layout.groups[stage.forEach] ?? [])
+        : [undefined];
       let roleSec = 0;
-      for (const step of stage.steps) {
-        const v = both(stageVerdict, evalStatic(step.whenRaw, ctx));
-        if (v === 'no') continue;
-        const entry = perRole[role] as { steps: OverviewStep[]; estimateSec: number };
-        entry.steps.push(toOverviewStep(step, v === 'maybe'));
-        const sec = step.estimateSec ?? DEFAULT_STEP_SEC;
-        entry.estimateSec += sec;
-        roleSec += sec;
+      for (const exitRole of iterations) {
+        const ctx = tctx(role, exitRole);
+        const stageVerdict = evalStatic(stage.whenRaw, ctx);
+        if (stageVerdict === 'no') continue;
+        for (const step of stage.steps) {
+          const v = both(stageVerdict, evalStatic(step.whenRaw, ctx));
+          if (v === 'no') continue;
+          const entry = perRole[role] as { steps: OverviewStep[]; estimateSec: number };
+          entry.steps.push(toOverviewStep(step, v === 'maybe'));
+          const sec = step.estimateSec ?? DEFAULT_STEP_SEC;
+          entry.estimateSec += sec;
+          roleSec += sec;
+        }
       }
       stageMax = Math.max(stageMax, roleSec);
     }
@@ -167,7 +186,7 @@ export function buildOverview(
   const userActions: string[] = [];
   const multiHost = roles.length > 1;
   for (const role of roles) {
-    const id = plan.hosts[role] as string;
+    const id = layout.hosts[role] as string;
     const port = sshPortFor(plan.security, id);
     if (port === 22) continue;
     const who = multiHost ? `${id}（${role}）` : '';
@@ -176,7 +195,7 @@ export function buildOverview(
       `部署完成后 SSH 登录${who ? ` ${who}` : ''}请使用新端口 ${port}（ssh -p ${port} ...）`,
     );
   }
-  const hostIds = roles.map((r) => plan.hosts[r] as string);
+  const hostIds = [...new Set(roles.map((r) => layout.hosts[r] as string))];
   if (plan.security.disablePassword) {
     for (const id of hostIds) {
       userActions.push(`部署后密码登录会关闭；自己登录请先运行 vps-pilot host export-key ${id}`);
@@ -197,7 +216,7 @@ export function buildOverview(
     );
   }
 
-  const addressOf = (role: string) => hosts[plan.hosts[role] as string]?.address ?? '';
+  const addressOf = (role: string) => hosts[layout.hosts[role] as string]?.address ?? '';
   const entries: OverviewEntry[] = entriesFor(plan, scheme.def.capabilities.protocols).map((e) => {
     const cdn = e.connectRole === 'cdn';
     return {
@@ -207,24 +226,24 @@ export function buildOverview(
       transport: e.transport,
       exitRole: e.exitRole,
       connectRole: e.connectRole,
-      connectHostId: cdn ? undefined : plan.hosts[e.connectRole],
+      connectHostId: cdn ? undefined : layout.hosts[e.connectRole],
       connectAddress: cdn ? (plan.cdn?.domain ?? '') : addressOf(e.connectRole),
       // 客户端连 CDN 域名的 443，回源端口是 cdnPort
-      port: cdn ? '443' : (inputs[e.portInput] ?? ''),
+      port: cdn ? '443' : (e.portValue ?? inputs[e.portInput] ?? ''),
       originPort: cdn ? inputs[e.portInput] : undefined,
     };
   });
   const open = openPorts(plan, inputs, scheme.def.capabilities.protocols);
   const openList: OverviewOpenPorts[] = roles.map((role) => ({
     role,
-    hostId: plan.hosts[role] as string,
+    hostId: layout.hosts[role] as string,
     address: addressOf(role),
     ...(open[role] ?? { tcp: [], udp: [], cloudflareOnly: [] }),
   }));
 
   return {
     hosts: roles.map((role) => {
-      const hostId = plan.hosts[role] as string;
+      const hostId = layout.hosts[role] as string;
       const entry = perRole[role] as { steps: OverviewStep[]; estimateSec: number };
       return {
         role,
@@ -242,6 +261,25 @@ export function buildOverview(
     preflightFailures,
     estimateSec: total,
     blocking: conflicts.some((c) => c.severity === 'error') || preflightFailures.length > 0,
+  };
+}
+
+/** 当前角色的出口属性（${exit.*} 用）。 */
+function exitFieldsOf(
+  layout: ReturnType<typeof layoutFor>,
+  role: string,
+  hosts: Record<string, HostRecord>,
+): Record<string, string> | undefined {
+  const found = layout.exits.find((e) => e.role === role);
+  if (!found) return undefined;
+  return {
+    id: found.spec.id,
+    role: found.role,
+    host: found.spec.host,
+    address: hosts[found.spec.host]?.address ?? '',
+    relayPort: found.spec.relayPort,
+    direct: found.spec.direct,
+    cdn: found.spec.cdn,
   };
 }
 

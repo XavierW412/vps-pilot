@@ -138,6 +138,11 @@ const StageSchema = z
   .object({
     stage: z.string().regex(kebab),
     on: z.union([z.string(), z.array(z.string()).min(1)]),
+    /**
+     * 阶段里的步骤对某个角色组里的每个角色各跑一次（多出口方案用）。
+     * 步骤参数里的 ${exit.*} 取当前出口的属性。
+     */
+    forEach: z.string().optional(),
     when: z.string().optional(),
     modules: z.array(PipelineModuleSchema).optional(),
     steps: z.array(z.union([PipelineStepSchema, PipelineUseSchema])).optional(),
@@ -210,15 +215,22 @@ export interface ResolvedStep {
   estimateSec?: number;
   /** 所属模块（或方案）及其版本，写入错题本 */
   origin: { id: string; version: string };
+  /**
+   * 当前步骤对应的出口角色（forEach 阶段展开时写入）。
+   * 参数模板里的 ${exit.*} 取这个出口的属性。
+   */
+  exitRole?: string;
 }
 
 /** 一个阶段：同一组主机上顺序执行的一批步骤。 */
 export interface ResolvedStage {
   id: string;
-  /** 角色列表；'local' = 本机 */
+  /** 角色列表；'local' = 本机。角色组名在展开时替换成具体角色。 */
   on: string[] | 'local';
   /** 阶段条件：与步骤自己的 when 都要满足 */
   whenRaw?: string;
+  /** 对某个角色组里的每个角色各跑一次（多出口方案用） */
+  forEach?: string;
   steps: ResolvedStep[];
 }
 

@@ -38,6 +38,7 @@ import {
 import { type HostRecord, type HostStore, hostSecretKeys, sshTargetFor } from '../store/hosts.js';
 import { randomHex, randomPort, randomToken, uuid, x25519KeyPair } from '../util/random.js';
 import { type RunContext, roleTag, sleep } from './context.js';
+import { layoutFor, type RoleLayout } from './roles.js';
 import { evalWhen, runStep, shouldRun } from './runner.js';
 import type { Ui } from './ui.js';
 import './local-actions.js';
@@ -294,15 +295,30 @@ function recordingUi(ui: Ui, rec: RunRecorder, redactor: Redactor, multi: boolea
 export async function ensureSchemeSecrets(
   vault: Vault,
   scheme: LoadedScheme,
-  roleHosts: Record<string, string>,
+  layoutOrHosts: RoleLayout | Record<string, string>,
 ): Promise<Record<string, Record<string, string>>> {
+  // 兼容只给“角色 → 主机 id”的老调用（没有角色组展开）
+  const isLayout = (x: RoleLayout | Record<string, string>): x is RoleLayout =>
+    'roles' in x && Array.isArray((x as RoleLayout).roles);
+  const layout: RoleLayout = isLayout(layoutOrHosts)
+    ? layoutOrHosts
+    : {
+        roles: Object.keys(layoutOrHosts),
+        groups: {},
+        hosts: layoutOrHosts as Record<string, string>,
+        exits: [],
+      };
+  const roleHosts = layout.hosts;
   const result: Record<string, Record<string, string>> = {};
-  for (const role of scheme.def.hosts) result[role] = {};
+  for (const role of layout.roles) result[role] = {};
   const toSave: Record<string, string> = {};
 
   for (const [name, def] of Object.entries(scheme.def.secrets) as Array<[string, SecretDef]>) {
-    // on 写成数组时每个角色各生成一份（名字相同、值不同、各存各的主机键）
-    const owners = secretRoles(def.on) ?? [scheme.def.hosts[0] as string];
+    // on 写成数组时每个角色各生成一份（名字相同、值不同、各存各的主机键）；
+    // on 里写的是角色组时（多出口方案的 landing），展开成组里的每个具体角色
+    const owners = (secretRoles(def.on) ?? [scheme.def.hosts[0] as string]).flatMap(
+      (r) => layout.groups[r] ?? [r],
+    );
     for (const role of owners) {
       const hostId = roleHosts[role];
       if (!hostId) throw new Error(`密钥 ${name} 所属的角色没有主机：${role}`);
@@ -360,6 +376,8 @@ interface Entry {
   step: ResolvedStep;
   /** 该角色自己的步骤序号 */
   roleIndex: number;
+  /** forEach 阶段里当前迭代的出口角色（多出口方案用） */
+  exitRole?: string;
 }
 
 type HostFailure = Partial<
@@ -369,10 +387,30 @@ type HostFailure = Partial<
   >
 >;
 
-const stageRoles = (stage: ResolvedStage, scheme: LoadedScheme): string[] =>
-  stage.on === 'local' ? [scheme.def.hosts[0] as string] : stage.on;
+/**
+ * 阶段涉及的角色：剧本里写的是角色组（relay / landing），展开成具体角色
+ * （多出口时 landing 组 = 每个落地机各一个角色）。
+ */
+const stageRoles = (stage: ResolvedStage, scheme: LoadedScheme, layout: RoleLayout): string[] => {
+  if (stage.on === 'local') return [scheme.def.hosts[0] as string];
+  const out: string[] = [];
+  for (const r of stage.on) {
+    const group = layout.groups[r];
+    if (group) {
+      out.push(...group);
+      continue;
+    }
+    out.push(r);
+  }
+  return out;
+};
 
-const stateKey = (role: string, step: ResolvedStep) => `${role}:${step.key}`;
+/**
+ * 步骤的状态键：角色 + 步骤。forEach 阶段（多出口）里同一个步骤要对每个出口各跑一次，
+ * 键里带上出口角色，否则后一个出口会覆盖前一个的进度（续跑时会跳过）。
+ */
+const stateKey = (role: string, step: ResolvedStep) =>
+  step.exitRole ? `${role}:${step.exitRole}:${step.key}` : `${role}:${step.key}`;
 
 function sanitizePlanName(s: string): string {
   return s
@@ -478,7 +516,9 @@ export class Orchestrator {
     const runId =
       opts.runId ??
       `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(2).toString('hex')}`;
-    const roles = scheme.def.hosts;
+    // 角色展开：单机 = main；中转 = relay + 每个落地机（多出口时落地机各有角色）
+    const layout = layoutFor(plan);
+    const roles = layout.roles;
     const multi = roles.length > 1;
     const ref: DeploymentRef = refFor(plan, scheme);
 
@@ -505,7 +545,7 @@ export class Orchestrator {
           planName: plan.name,
           schemeId: scheme.def.id,
           schemeVersion: scheme.def.version,
-          hosts: { ...plan.hosts },
+          hosts: { ...layout.hosts },
           inputs,
           security: plan.security,
           facts: {},
@@ -517,44 +557,77 @@ export class Orchestrator {
     // 复用上次状态时，任何角色换了主机都要求重新开始：别的角色的步骤可能用过它的地址或事实
     // （例如中转机转发到落地机地址），只清掉被换角色的进度会让这些步骤被错误地跳过。
     if (reuse) {
-      const changed = roles.filter((role) => previous.hosts[role] !== plan.hosts[role]);
+      const allRoles = [...new Set([...roles, ...Object.keys(previous.hosts)])];
+      const changed = allRoles.filter((role) => previous.hosts[role] !== layout.hosts[role]);
       if (changed.length) {
         const detail = changed
-          .map((r) => `${r}：${previous.hosts[r] ?? '（无）'} → ${plan.hosts[r]}`)
+          .map((r) => `${r}：${previous.hosts[r] ?? '（无）'} → ${layout.hosts[r] ?? '（无）'}`)
           .join('；');
         throw new Error(`计划里的主机变了（${detail}），不能续跑，请用 --fresh 重新开始`);
       }
     }
     state.planName = plan.name;
     state.schemeVersion = scheme.def.version;
-    state.hosts = { ...plan.hosts };
+    state.hosts = { ...layout.hosts };
     state.security = plan.security;
     delete state.completedAt;
     for (const role of roles) {
       state.facts[role] ??= {};
       (state.facts[role] as Record<string, string>).system_state =
-        plan.systemState[plan.hosts[role] as string] ?? 'fresh';
+        plan.systemState[layout.hosts[role] as string] ?? 'fresh';
     }
 
     // 展开成（角色，步骤）列表：stage 顺序，stage 内按角色各自顺序
     const entries: Entry[] = [];
     const roleTotals: Record<string, number> = Object.fromEntries(roles.map((r) => [r, 0]));
     for (const [si, stage] of scheme.stages.entries()) {
-      for (const role of stageRoles(stage, scheme)) {
-        for (const step of stage.steps) {
-          const roleIndex = roleTotals[role] ?? 0;
-          roleTotals[role] = roleIndex + 1;
-          entries.push({ gi: entries.length, role, stage, si, step, roleIndex });
+      for (const role of stageRoles(stage, scheme, layout)) {
+        // forEach 阶段：对角色组里的每个出口各跑一次（参数里的 ${exit.*} 取当前出口）
+        const iterations: Array<string | undefined> = stage.forEach
+          ? (layout.groups[stage.forEach] ?? []).map((r) => r)
+          : [undefined];
+        for (const exitRole of iterations) {
+          for (const step of stage.steps) {
+            const roleIndex = roleTotals[role] ?? 0;
+            roleTotals[role] = roleIndex + 1;
+            // forEach 阶段：步骤带上当前出口角色，参数模板里的 ${exit.*} 取它
+            const stepForExit = exitRole ? { ...step, exitRole } : step;
+            entries.push({
+              gi: entries.length,
+              role,
+              stage,
+              si,
+              step: stepForExit,
+              roleIndex,
+              exitRole,
+            });
+          }
         }
       }
     }
     const findEntry = (sel: string): number => {
-      const colon = sel.indexOf(':');
-      const roleSel = colon >= 0 ? sel.slice(0, colon) : undefined;
-      const stepSel = colon >= 0 ? sel.slice(colon + 1) : sel;
+      // 选择器：步骤 或 角色:步骤 或 角色:出口:步骤（多出口方案里同一个步骤对每个出口各跑一次）。
+      // 角色名本身可能带 ':'（多出口的 landing:<id>），所以按已知角色名从右往左贪婪匹配。
+      const lastColon = sel.lastIndexOf(':');
+      const stepSel = lastColon >= 0 ? sel.slice(lastColon + 1) : sel;
+      const prefix = lastColon >= 0 ? sel.slice(0, lastColon) : '';
+      let roleSel: string | undefined;
+      let exitSel: string | undefined;
+      if (prefix) {
+        const known = roles.filter((r) => prefix === r || prefix.startsWith(`${r}:`));
+        const role = known.sort((a, b) => b.length - a.length)[0];
+        if (role) {
+          roleSel = role;
+          const rest = prefix.slice(role.length);
+          if (rest.startsWith(':')) exitSel = rest.slice(1);
+        } else {
+          roleSel = prefix;
+        }
+      }
       const matches = entries.filter(
         (e) =>
           (roleSel === undefined || e.role === roleSel) &&
+          (exitSel === undefined || e.exitRole === exitSel) &&
           (e.step.key === stepSel || e.step.key.endsWith(`/${stepSel}`)),
       );
       if (!matches.length) {
@@ -566,13 +639,21 @@ export class Orchestrator {
           `步骤 ${sel} 在多个角色上都有（${matchedRoles.join('、')}），请写成 角色:步骤，例如 ${matchedRoles[0]}:${stepSel}`,
         );
       }
+      if (matches.length > 1 && exitSel === undefined) {
+        // 同一个角色下有多个同名步骤（多出口）：让用户用 角色:出口:步骤 指定
+        const exits = [...new Set(matches.map((e) => e.exitRole).filter(Boolean))];
+        throw new Error(
+          `步骤 ${sel} 在 ${exits.length} 个出口上都有（${exits.join('、')}），` +
+            `请写成 角色:出口:步骤，例如 ${matches[0]?.role}:${exits[0]}:${stepSel}`,
+        );
+      }
       return (matches[0] as Entry).gi;
     };
     const fromEntry = opts.from ? (entries[findEntry(opts.from)] as Entry) : undefined;
     const onlyAt = opts.only ? findEntry(opts.only) : -1;
 
     // 密钥：按角色分开；日志共享，所以脱敏器登记全部
-    const roleSecrets = await ensureSchemeSecrets(vault, scheme, plan.hosts);
+    const roleSecrets = await ensureSchemeSecrets(vault, scheme, layout);
     state.secretNames = [...new Set(Object.values(roleSecrets).flatMap((m) => Object.keys(m)))];
     const redactor = new Redactor();
     // 不同角色可以有同名密钥（on: [relay, landing]）：同名时脱敏器里带角色前缀（relay.panelPassword），避免互相覆盖
@@ -589,7 +670,7 @@ export class Orchestrator {
     // Cloudflare Token（开启 CDN 时用户在本机保存）：只登记脱敏，agent 不能使用
     redactor.add('cloudflareApiToken', await vault.get(cloudflareSecretKeys.apiToken));
     for (const role of roles) {
-      const hostId = plan.hosts[role] as string;
+      const hostId = layout.hosts[role] as string;
       redactor.add(
         multi ? `sshPassword.${role}` : 'sshPassword',
         await vault.get(hostSecretKeys.sshPassword(hostId)),
@@ -605,16 +686,16 @@ export class Orchestrator {
     const ui = recordingUi(this.deps.ui, recorder, redactor, multi);
     recorder.text(
       `# run ${runId} scheme=${scheme.def.id}@${scheme.def.version} plan=${plan.name} hosts=${roles
-        .map((r) => `${r}:${plan.hosts[r]}`)
+        .map((r) => `${r}:${layout.hosts[r]}`)
         .join(',')}`,
     );
     recorder.event({
       type: 'run_start',
       scheme: scheme.def.id,
       schemeVersion: scheme.def.version,
-      host: Object.values(plan.hosts).join(','),
+      host: Object.values(layout.hosts).join(','),
       plan: plan.name,
-      hosts: { ...plan.hosts },
+      hosts: { ...layout.hosts },
       options: {
         resume: Boolean(opts.resume),
         from: opts.from,
@@ -626,7 +707,7 @@ export class Orchestrator {
     ui.beginRun?.({ roles: [...roles] });
 
     const roleHosts: Record<string, HostRecord> = {};
-    for (const role of roles) roleHosts[role] = hosts.require(plan.hosts[role] as string);
+    for (const role of roles) roleHosts[role] = hosts.require(layout.hosts[role] as string);
     const roleLog = (role: string, line: string) =>
       recorder.text(`${multi ? `[${role}] ` : ''}${redactor.redact(line)}`);
 
@@ -652,7 +733,7 @@ export class Orchestrator {
     const ctxs: Record<string, RunContext> = {};
     try {
       for (const [i, role] of roles.entries()) {
-        const hostId = plan.hosts[role] as string;
+        const hostId = layout.hosts[role] as string;
         // 还原器只含本角色的密钥（不含 SSH 密码）：agent 不能用别的角色或主机的凭据
         const revealer = new Redactor();
         for (const [k, v] of Object.entries(roleSecrets[role] ?? {})) {
@@ -675,6 +756,7 @@ export class Orchestrator {
           scheme,
           state,
           plan,
+          layout,
           roleHosts,
           session: sessions[i] as SshLike,
           secrets: roleSecretMap,
@@ -873,7 +955,7 @@ export class Orchestrator {
         if (opts.signal?.aborted) {
           return finish({ ok: false, aborted: true, message: '已中断（进度已保存）' });
         }
-        const stageRoleList = stageRoles(stage, scheme);
+        const stageRoleList = stageRoles(stage, scheme, layout);
         const stageEntries = entries.filter((e) => e.stage === stage);
         // 没有被选中的步骤（--from / --only / resume）就不求值 stage 的 when
         if (!stageEntries.some(selected)) continue;
@@ -934,6 +1016,10 @@ export class Orchestrator {
     scheme: LoadedScheme;
     state: DeploymentState;
     plan: Plan;
+    /** 展开后的角色（角色 → 主机 id） */
+    layout: RoleLayout;
+    /** 当前步骤对应的出口角色（forEach 阶段用） */
+    exitRole?: string;
     roleHosts: Record<string, HostRecord>;
     session: SshLike;
     secrets: Record<string, string>;
@@ -947,8 +1033,8 @@ export class Orchestrator {
     signal?: AbortSignal;
     connect: (target: SshTarget, readyTimeoutMs?: number) => Promise<SshLike>;
   }): Promise<RunContext> {
-    const { role, plan, recorder, connect } = p;
-    const hostId = plan.hosts[role] as string;
+    const { role, plan, recorder, connect, layout } = p;
+    const hostId = layout.hosts[role] as string;
     const who = await p.session.exec('id -u', { timeoutMs: 15_000 });
     const ctx: RunContext = {
       runId: p.runId,
@@ -962,6 +1048,17 @@ export class Orchestrator {
       features: featuresTemplateValues(plan.features),
       planOptions: { agent: plan.options.agent, agentConfirm: plan.options.agentConfirm },
       cdn: plan.cdn,
+      exits: layout.exits,
+      relayRole: layout.relayRole,
+      // 全部出口的清单（转发步骤按它裁剪历史残留规则）
+      explicitExits: (plan.exits?.length ?? 0) > 0,
+      exitList: layout.exits
+        .map((e) => {
+          const host = p.roleHosts[e.role];
+          const landingPort = p.state.inputs.landingPort ?? '';
+          return `${e.spec.relayPort} ${host?.address ?? ''} ${landingPort}`;
+        })
+        .join(';'),
       ssh: p.session,
       isRoot: who.stdout.trim() === '0',
       secrets: p.secrets,
@@ -1025,7 +1122,8 @@ export class Orchestrator {
       throw new Error(`部署计划不合法：\n${errors.map((e) => `- ${e}`).join('\n')}`);
 
     const runId = `preflight-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(2).toString('hex')}`;
-    const roles = scheme.def.hosts;
+    const layout = layoutFor(plan);
+    const roles = layout.roles;
     const multi = roles.length > 1;
     const ref = refFor(plan, scheme);
     const now = new Date().toISOString();
@@ -1035,7 +1133,7 @@ export class Orchestrator {
       planName: plan.name,
       schemeId: scheme.def.id,
       schemeVersion: scheme.def.version,
-      hosts: { ...plan.hosts },
+      hosts: { ...layout.hosts },
       inputs: resolvePlanInputs(plan, scheme, plan.inputs),
       security: plan.security,
       facts: {},
@@ -1046,7 +1144,7 @@ export class Orchestrator {
     };
     for (const role of roles) {
       state.facts[role] = {
-        system_state: plan.systemState[plan.hosts[role] as string] ?? 'fresh',
+        system_state: plan.systemState[layout.hosts[role] as string] ?? 'fresh',
       };
     }
 
@@ -1055,8 +1153,10 @@ export class Orchestrator {
     try {
       const found: Array<{ role: string; name: string; value: string }> = [];
       for (const [name, def] of Object.entries(scheme.def.secrets) as Array<[string, SecretDef]>) {
-        for (const role of secretRoles(def.on) ?? [scheme.def.hosts[0] as string]) {
-          const hostId = plan.hosts[role];
+        for (const role of (secretRoles(def.on) ?? [scheme.def.hosts[0] as string]).flatMap(
+          (r) => layout.groups[r] ?? [r],
+        )) {
+          const hostId = layout.hosts[role];
           if (!hostId) continue;
           const v = await vault.get(deploySecretKey(hostId, scheme.def.id, name));
           if (v) found.push({ role, name, value: v });
@@ -1071,7 +1171,7 @@ export class Orchestrator {
     }
     redactor.add('cloudflareApiToken', await vault.get(cloudflareSecretKeys.apiToken));
     for (const role of roles) {
-      const hostId = plan.hosts[role] as string;
+      const hostId = layout.hosts[role] as string;
       redactor.add(
         multi ? `sshPassword.${role}` : 'sshPassword',
         await vault.get(hostSecretKeys.sshPassword(hostId)),
@@ -1087,7 +1187,7 @@ export class Orchestrator {
     const roleLog = (role: string, line: string) =>
       recorder.text(`${multi ? `[${role}] ` : ''}${redactor.redact(line)}`);
     const roleHosts: Record<string, HostRecord> = {};
-    for (const role of roles) roleHosts[role] = hosts.require(plan.hosts[role] as string);
+    for (const role of roles) roleHosts[role] = hosts.require(layout.hosts[role] as string);
 
     const failures: Array<{ role: string; step: string; message: string }> = [];
     const outputsDir = deployments.outputsDir(ref);
@@ -1108,6 +1208,7 @@ export class Orchestrator {
             scheme,
             state,
             plan,
+            layout,
             roleHosts,
             session,
             secrets: {},
@@ -1136,7 +1237,7 @@ export class Orchestrator {
       try {
         const list: Array<{ step: ResolvedStep; si: number }> = [];
         for (const [si, stage] of scheme.stages.entries()) {
-          if (!stageRoles(stage, scheme).includes(role)) continue;
+          if (!stageRoles(stage, scheme, layout).includes(role)) continue;
           for (const step of stage.steps) {
             if (step.origin.id === 'common/probe') list.push({ step, si });
           }

@@ -1,3 +1,4 @@
+import { layoutFor } from '../engine/roles.js';
 import type { Plan } from '../plan/types.js';
 import type { LoadedScheme } from '../playbook/types.js';
 import { type DeploymentRef, type DeploymentState, refFor } from '../store/deployments.js';
@@ -22,8 +23,9 @@ export function deployedByUs(
   store: { load(ref: DeploymentRef): DeploymentState | null },
 ): Record<string, boolean> {
   const out: Record<string, boolean> = {};
-  for (const role of scheme.def.hosts) {
-    const hostId = plan.hosts[role];
+  const layout = layoutFor(plan);
+  for (const role of layout.roles) {
+    const hostId = layout.hosts[role];
     if (!hostId) continue;
     const ref = refFor(plan, scheme);
     const state =
@@ -40,8 +42,9 @@ export function otherSchemesDeployed(
   store: { otherSchemesOn(hostId: string, schemeId: string): string[] },
 ): Record<string, string[]> {
   const out: Record<string, string[]> = {};
-  for (const role of scheme.def.hosts) {
-    const hostId = plan.hosts[role];
+  const layout = layoutFor(plan as Plan);
+  for (const role of layout.roles) {
+    const hostId = layout.hosts[role];
     if (hostId) out[role] = store.otherSchemesOn(hostId, scheme.def.id);
   }
   return out;

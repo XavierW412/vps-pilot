@@ -78,9 +78,9 @@ export function loadPlanScheme(
 }
 
 export function hostsById(env: Pick<Env, 'hosts'>, plan: Plan) {
-  return Object.fromEntries(
-    Object.values(plan.hosts).map((id) => [id, env.hosts.require(id)] as const),
-  );
+  // 计划里的主机：hosts 的键 + 多出口方案里 exits[].host 指向的落地机
+  const ids = new Set([...Object.values(plan.hosts), ...(plan.exits ?? []).map((e) => e.host)]);
+  return Object.fromEntries([...ids].map((id) => [id, env.hosts.require(id)] as const));
 }
 
 export type OrchestratorExtra = Partial<
@@ -113,6 +113,18 @@ export function wizardContextFor(env: Env, playbooksRoot?: string): WizardContex
     existingPlanNames: env.plans.names(),
     previousInputs: (hostId, schemeId) => env.deployments.load(hostId, schemeId)?.inputs,
     previousPlanInputs: (schemeId, hosts) => env.deployments.findPlanState(schemeId, hosts)?.inputs,
+    previousExitPorts: (schemeId, hosts) => {
+      const st = env.deployments.findPlanState(schemeId, hosts);
+      if (!st) return undefined;
+      try {
+        const exits = env.plans.load(st.planName)?.exits;
+        return exits?.length
+          ? Object.fromEntries(exits.map((e) => [e.id, e.relayPort]))
+          : undefined;
+      } catch {
+        return undefined;
+      }
+    },
     previousSshPort: (hostId, schemeId) => {
       // 单机状态按“主机 + 方案”存放；多主机计划（中转 + 落地）的状态在 _plans/ 下，按包含该主机的计划查
       const state =

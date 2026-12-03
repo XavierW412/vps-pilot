@@ -97,7 +97,7 @@ const BASE64_WITH_SLASH = /(?<![A-Za-z0-9+/_.-])[A-Za-z0-9+/]{24,}={0,2}/g;
 /** 字面量两侧不能紧挨这些字符（左侧不含 .，这样 cdn.example.com 里的 example.com 也能匹配） */
 const WORD_CHAR = 'A-Za-z0-9_-';
 const PLACEHOLDER =
-  /\{\{secret:[A-Za-z0-9_.-]+\}\}|<(?:ip|ip6|uuid|email|token|host|domain|plan|user)>/g;
+  /\{\{secret:[A-Za-z0-9_.:-]+\}\}|<(?:ip|ip6|uuid|email|token|host|domain|plan|user)>/g;
 const RESOLVE_HOST = /(unable to resolve host )([^\s:,;]+)/gi;
 
 /** 按字面替换的内容（主机地址、域名、计划名等）。 */

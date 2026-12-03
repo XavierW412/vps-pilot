@@ -6,6 +6,7 @@ import type { Vault } from '../secrets/vault.js';
 import type { SshLike, SshTarget } from '../ssh/client.js';
 import type { DeploymentState, RunRecorder } from '../store/deployments.js';
 import type { HostRecord, HostStore } from '../store/hosts.js';
+import type { ExitRole } from './roles.js';
 import type { Ui } from './ui.js';
 
 /** 一次部署运行中某个角色的上下文。 */
@@ -26,6 +27,17 @@ export interface RunContext {
   planOptions: Pick<PlanOptions, 'agent' | 'agentConfirm'>;
   /** 计划里的 CDN 配置（features.cdn 开启时才有意义；cdn-prepare 等本地动作用） */
   cdn?: CdnConfig;
+  /**
+   * 计划里的出口（落地机）列表：角色名 + 出口定义。
+   * 单机方案为空；中转方案每个落地机一项（多出口时多于一个）。
+   */
+  exits?: ExitRole[];
+  /** 中转机角色（多出口方案用；单机方案没有） */
+  relayRole?: string;
+  /** 全部出口的清单："对外端口 落地机IP 落地机端口"（分号分隔），用于按计划裁剪转发规则 */
+  exitList?: string;
+  /** 计划里是否显式写了 exits（老格式的计划没有，导出走老路径） */
+  explicitExits?: boolean;
   scheme: LoadedScheme;
   state: DeploymentState;
   /** 当前 SSH 连接。断线重连后会被替换，所以每次使用都要从 ctx 上取 */

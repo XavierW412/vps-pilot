@@ -11,7 +11,7 @@ const EMAIL =
   /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.([A-Za-z]{2,})(?![A-Za-z0-9-])/g;
 const LONG_TOKEN = /[A-Za-z0-9+_-]{24,}/g;
 const PLACEHOLDER =
-  /\{\{secret:[A-Za-z0-9_.-]+\}\}|<(?:ip|ip6|uuid|email|token|host|domain|plan|user)>/g;
+  /\{\{secret:[A-Za-z0-9_.:-]+\}\}|<(?:ip|ip6|uuid|email|token|host|domain|plan|user)>/g;
 const SYSTEMD_SUFFIX = new Set([
   'service',
   'socket',

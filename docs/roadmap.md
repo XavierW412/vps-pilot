@@ -50,6 +50,7 @@ M1 完成标志（维护者，记录到 docs/test-reports/，格式见 docs/test
 - [ ] Ubuntu 24.04（ssh.socket）上改端口
 
 - relay-landing（P2）：Docker 使用 nftables 后端时，`iptables -S FORWARD` 检测不到 FORWARD DROP（脚本会判为不需要放行，转发可能被拦）；`ufw route allow` 之后 `ufw status` 里 `ALLOW FWD` 行的输出格式需要真机确认（`fw_route_allows` 按 `IP 端口/协议 ALLOW FWD` 匹配）。
+- relay-landing（多出口）：一台中转 + 多台落地机已实现并真机验证（2026-12-02：QQG 中转 + RackNerd / 丽萨 两个落地，9 条入口全部实测通），见 docs/test-reports/2026-12-03-three-vps-relay.md；待验证：还原后重装、Windows / macOS 客户端、向导里选多个出口。
 - single-3xui（单机）：Ubuntu 22.04（重装）上 41 步跑通（Reality + Hysteria2 + CDN 备用入口）；Cloudflare Origin CA 证书与橙云 A 记录实测可用；`add-hysteria2` 的面板 JSON 形态缺陷已修（single-3xui 0.9.1 / relay-landing 0.5.1）；导出的 mihomo 配置缺 `support-x25519mlkem768` 导致 Reality 连不上（xray 26.x 只接受 X25519MLKEM768 混合握手）已修，见 docs/test-reports/2026-12-02-lisa-single.md。待验证：`reset` 后重装、Ubuntu 24.04 / Debian、Windows / macOS 客户端。
 - daemon（P9）：Windows 计划任务（UTF-16LE XML + VBS 无黑窗口、开机/登录自启与重启恢复）及 macOS LaunchAgent（bootstrap / bootout、KeepAlive 恢复与桌面通知）真机验证。
 - daemon（P9）：Windows 卸载 / 重装 daemon 服务后，任务管理器里没有残留的 node 进程（`schtasks /End` 只结束 wscript，需确认锁文件 pid 对应的 node 被 taskkill 结束）；常驻进程被杀后 VBS 循环 60 秒后重启。

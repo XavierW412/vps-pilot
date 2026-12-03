@@ -6,6 +6,8 @@ import { registerLocalAction, registerSchemeHooks } from '../engine/runner.js';
 import { buildXuiCdnInbound, type CdnNode, MIHOMO_XHTTP_MIN_VERSION } from '../export/cdn.js';
 import {
   buildClientExits,
+  buildClientExitsFrom,
+  type ClientExitSpec,
   clientRulesFromLock,
   ENTRIES_FILE,
   type ExitSpec,
@@ -152,6 +154,46 @@ export function udpProbeNote(ctx: RunContext): string[] {
   return hasHysteria2(ctx) ? ['Hysteria2（UDP）未从本机探测，服务端已确认在监听'] : [];
 }
 
+/**
+ * 直连探测：和 client-probe 一样，但失败只给警告（不判部署失败）。
+ * 本机网络不通（代理、回环、被墙）不等于落地机的直连入口不可用，
+ * 所以这里只提示，让维护者自己决定要不要在云厂商安全组放行。
+ */
+export async function clientProbeDirect(
+  ctx: RunContext,
+  _step: unknown,
+  withParams: Record<string, string>,
+) {
+  const node = realityNode(ctx, withParams);
+  if (!Number.isInteger(node.port) || node.port <= 0) {
+    return failed('E_CLIENT_PROBE', '缺少连接端口（with.port 或 with.inboundPort）');
+  }
+  const tcp = await tcpProbe(node.server, node.port, 8_000);
+  if (tcp !== 'ok') {
+    return outcome('ok', {
+      facts: {},
+      warnings: [
+        `直连入口 ${node.server}:${node.port} 从本机连不通（${tcp}）：` +
+          '可能是云厂商安全组没放行这个端口，也可能只是本机网络不通；客户端里这条入口不一定可用。',
+      ],
+      log: [],
+    });
+  }
+  const tls = await tlsProbe(node.server, node.port, node.sni, 10_000);
+  if (!tls.ok) {
+    return outcome('ok', {
+      facts: {},
+      warnings: [`直连入口 ${node.server}:${node.port} 握手失败：${tls.detail}`],
+      log: [],
+    });
+  }
+  return outcome('ok', { facts: { client_probe_direct: 'ok' }, warnings: [], log: [tls.detail] });
+}
+
+registerLocalAction('client-probe-direct', (ctx, step, withParams) =>
+  clientProbeDirect(ctx, step, withParams),
+);
+
 registerLocalAction('client-probe', async (ctx, _step, withParams) => {
   const node = realityNode(ctx, withParams);
   if (!Number.isInteger(node.port) || node.port <= 0) {
@@ -241,7 +283,182 @@ export function cdnNodeFor(
   return { name: baseName, hostname, port, uuid: sec.cdnClientUuid, path: `/${sec.cdnPath}` };
 }
 
-registerLocalAction('export-reality', async (ctx, _step, withParams) => {
+/**
+ * 多出口（1 中转 + N 落地机）的客户端配置：
+ * 每个出口一组，组里有「经中转」「直连」（允许时）「CDN 备用」（开了时）几个入口；
+ * 中转机自己的节点单独一组。
+ */
+export function multiExitSpecs(
+  ctx: RunContext,
+  withParams: Record<string, string>,
+): ClientExitSpec[] {
+  const exits = ctx.exits ?? [];
+  const relayRole = ctx.relayRole;
+  const relayHost = relayRole ? ctx.roleHosts[relayRole] : undefined;
+  const landingPort = Number(ctx.state.inputs.landingPort);
+  const specs: ClientExitSpec[] = [];
+
+  for (const ex of exits) {
+    const sec = secretsOfRole(ctx, ex.role);
+    const host = ctx.roleHosts[ex.role];
+    const entries: ClientExitSpec['entries'] = [];
+
+    // 经中转：连中转机的转发端口，出口 IP 是这台落地机
+    const relayPort = Number(ex.spec.relayPort);
+    if (
+      relayHost &&
+      Number.isInteger(relayPort) &&
+      relayPort > 0 &&
+      sec.clientUuid &&
+      sec.realityPublicKey &&
+      sec.realityShortId
+    ) {
+      const reality = realityNode(
+        ctx,
+        {},
+        {
+          server: relayHost.address,
+          port: ex.spec.relayPort,
+          exitRole: ex.role,
+          name: ex.spec.id,
+        },
+      );
+      const hy2 = hysteria2NodeFor(ctx, reality, ex.role);
+      entries.push({ kind: 'reality', label: '经中转', reality, hysteria2: hy2 });
+    }
+
+    // 直连：连落地机自己的地址和节点端口
+    if (
+      isTruthy(ex.spec.direct) &&
+      host &&
+      Number.isInteger(landingPort) &&
+      landingPort > 0 &&
+      sec.clientUuid &&
+      sec.realityPublicKey &&
+      sec.realityShortId
+    ) {
+      const reality = realityNode(
+        ctx,
+        {},
+        {
+          server: host.address,
+          port: String(landingPort),
+          exitRole: ex.role,
+          name: ex.spec.id,
+        },
+      );
+      const hy2 = hysteria2NodeFor(ctx, reality, ex.role);
+      entries.push({ kind: 'reality', label: '直连', reality, hysteria2: hy2 });
+    }
+
+    // CDN 备用：不经中转，直接回源到这台落地机
+    if (isTruthy(ex.spec.cdn)) {
+      const cdn = cdnNodeFor(
+        ctx,
+        { ...withParams, exitRole: ex.role, cdnEnabled: 'true' },
+        ex.spec.id,
+      );
+      if (cdn) entries.push({ kind: 'cdn', label: 'CDN 备用', cdn });
+    }
+
+    if (entries.length > 0) specs.push({ id: ex.spec.id, name: ex.spec.id, entries });
+  }
+
+  // 中转机自己的节点（出口 IP 是中转机）
+  if (isTruthy(withParams.ownEnabled ?? 'false') && relayRole && relayHost) {
+    const ownPort = Number(ctx.state.inputs[withParams.ownPortInput ?? 'relayOwnPort']);
+    const ownSec = secretsOfRole(ctx, relayRole);
+    if (
+      Number.isInteger(ownPort) &&
+      ownPort > 0 &&
+      ownSec.clientUuid &&
+      ownSec.realityPublicKey &&
+      ownSec.realityShortId
+    ) {
+      const reality = realityNode(
+        ctx,
+        {},
+        {
+          server: relayHost.address,
+          port: String(ownPort),
+          exitRole: relayRole,
+          name: relayHost.id,
+        },
+      );
+      const hy2 = hysteria2NodeFor(ctx, reality, relayRole);
+      // 兜底防重名：避免中转自有节点组名与某个出口 id 冲突
+      const usedIds = new Set(specs.map((s) => s.id));
+      let ownId = relayHost.id;
+      let ownName = relayHost.id;
+      if (usedIds.has(ownId)) {
+        ownId = `${relayHost.id}-own`;
+        for (let n = 2; usedIds.has(ownId); n++) ownId = `${relayHost.id}-own-${n}`;
+        ownName = relayExitName(relayHost.id);
+      }
+      specs.push({
+        id: ownId,
+        name: ownName,
+        entries: [{ kind: 'reality', label: '直连', reality, hysteria2: hy2 }],
+      });
+    }
+  }
+  return specs;
+}
+
+/** 多出口的导出（写到输出目录，返回 ok）。 */
+export async function exportMulti(ctx: RunContext, withParams: Record<string, string>) {
+  const specs = multiExitSpecs(ctx, withParams);
+  if (!specs.length) return failed('E_EXPORT', '没有可导出的入口');
+  const exits = buildClientExitsFrom(specs);
+  const entries = exits.flatMap((e) => e.entries);
+  if (!entries.length) return failed('E_EXPORT', '没有可导出的入口');
+  const rules = clientRulesFromLock(ctx.scheme.lock);
+  mkdirSync(ctx.outputsDir, { recursive: true });
+  const json = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`;
+  const files: Record<string, string> = {
+    'share-link.txt': `${(entries[0] as (typeof entries)[number]).shareLink}\n`,
+    'share-links.txt': `${entries.map((x) => x.shareLink).join('\n')}\n`,
+    [ENTRIES_FILE]: json(entriesFileOf(exits)),
+    'mihomo.yaml': mihomoConfigV2(exits, { rules }),
+    'sing-box-outbounds.json': json(singBoxOutboundsV2(exits)),
+    // 单个出站片段（兼容旧版）：取第一个有 Reality 的入口（第一个出口可能只有 CDN）
+    'sing-box-outbound.json': json(
+      (() => {
+        const first = specs.flatMap((sp) => sp.entries).find((e) => e.reality);
+        return first?.reality ? singBoxOutbound({ ...first.reality }) : null;
+      })(),
+    ),
+  };
+  for (const [name, content] of Object.entries(files)) {
+    writeFileSync(join(ctx.outputsDir, name), content, { mode: 0o600 });
+  }
+  const warnings: string[] = [];
+  for (const e of exits) {
+    const kinds = e.entries.map((x) => x.name).join('、');
+    warnings.push(`出口 ${e.name}：${kinds}`);
+  }
+  return outcome('ok', { facts: { exported_at: new Date().toISOString() }, warnings });
+}
+
+registerLocalAction('export-reality', async (ctx, _step, withParamsIn) => {
+  // 计划里显式写了 exits（多出口格式，只有一个出口也算）：按出口分组导出
+  // 直连 / CDN / 经中转 这些入口按每个出口自己的开关决定
+  // 老格式的计划（没有 exits）走下面的老路径，命名保持不变
+  if (ctx.explicitExits && (ctx.exits?.length ?? 0) > 0) {
+    return exportMulti(ctx, withParamsIn);
+  }
+  // 一个出口（老格式）：从中转机与出口补齐连接参数
+  let withParams = withParamsIn;
+  if (ctx.exits?.length === 1) {
+    const ex = ctx.exits[0] as NonNullable<typeof ctx.exits>[number];
+    const relayHost = ctx.relayRole ? ctx.roleHosts[ctx.relayRole] : undefined;
+    withParams = {
+      ...withParams,
+      server: withParams.server ?? relayHost?.address ?? '',
+      port: withParams.port || ex.spec.relayPort,
+      exitRole: withParams.exitRole ?? ex.role,
+    };
+  }
   const nodes = exportNodes(ctx, withParams);
   const primary = nodes[0] as RealityNode;
   if (nodes.some((n) => !n.sni || !Number.isInteger(n.port) || n.port <= 0)) {

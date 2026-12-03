@@ -1,3 +1,4 @@
+import { exitRoleName } from '../engine/roles.js';
 import { resolveInputs } from '../playbook/inputs.js';
 import type { LoadedScheme } from '../playbook/types.js';
 import { randomPort } from '../util/random.js';
@@ -13,7 +14,7 @@ export const CDN_PORT_CHOICES = [2053, 2083, 2087, 2096, 8443];
 /** Cloudflare 能代理的 HTTPS 端口全集（用户自己填写 cdnPort 时的合法范围）。 */
 export const CLOUDFLARE_HTTPS_PORTS = [443, 2053, 2083, 2087, 2096, 8443];
 
-type PlanShape = Pick<Plan, 'topology' | 'features' | 'hosts'>;
+type PlanShape = Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'>;
 
 /** 方案里一个端口输入占用哪台机器的端口。 */
 export interface PortSlot {
@@ -25,6 +26,8 @@ export interface PortSlot {
   applicable: boolean;
   /** 只需要对 Cloudflare 开放（CDN 回源） */
   cloudflareOnly?: boolean;
+  /** 写死的端口（不是方案输入，例如每个出口在中转机上的转发端口） */
+  port?: number;
 }
 
 /** 单机拓扑的角色：计划里的第一个角色（single-3xui 为 main）。 */
@@ -42,15 +45,46 @@ export function portSlots(plan: PlanShape, scheme?: Pick<LoadedScheme, 'def'>): 
     role: string,
     applicable: boolean,
     cloudflareOnly = false,
+    hostId?: string,
+    port?: number,
   ): PortSlot => ({
     input,
     role,
-    hostId: plan.hosts[role],
+    hostId: hostId ?? plan.hosts[role],
     applicable,
     ...(cloudflareOnly ? { cloudflareOnly } : {}),
+    ...(port === undefined ? {} : { port }),
   });
   let slots: PortSlot[];
-  if (plan.topology === 'relay') {
+  const exits = plan.exits ?? [];
+  if (plan.topology === 'relay' && exits.length) {
+    // 多出口：每个落地机有自己的节点端口与（可选）CDN 回源端口；中转机上有各出口的转发端口
+    slots = [
+      slot('relayOwnPort', 'relay', plan.features.relayOwnNode),
+      // 各出口在中转机上的转发端口：也要登记，才能查出"和 SSH 端口撞了""两个出口撞了"
+      ...exits.map((e) =>
+        slot(
+          `exits.${e.id}.relayPort`,
+          'relay',
+          true,
+          false,
+          plan.hosts.relay,
+          Number(e.relayPort),
+        ),
+      ),
+      ...exits.map((e) =>
+        slot('landingPort', exitRoleName(e.id, exits.length, true), true, false, e.host),
+      ),
+      // CDN 回源端口：所有落地机用同一个端口号（在不同的机器上），每个开 CDN 的出口各登记一个，
+      // 这样它和该机上的其它端口（落地机节点端口、SSH 端口）的冲突都能查出来；
+      // 没有任何出口开 CDN 时放一个不适用槽位，避免下面被当作自定义方案端口误判为必填
+      ...(exits.some((e) => e.cdn === 'true')
+        ? exits
+            .filter((e) => e.cdn === 'true')
+            .map((e) => slot('cdnPort', exitRoleName(e.id, exits.length, true), true, true, e.host))
+        : [slot('cdnPort', 'landing', false, true)]),
+    ];
+  } else if (plan.topology === 'relay') {
     slots = [
       slot('relayPort', 'relay', true),
       slot('landingPort', 'landing', true),
@@ -63,7 +97,10 @@ export function portSlots(plan: PlanShape, scheme?: Pick<LoadedScheme, 'def'>): 
   }
   if (scheme) {
     const first = scheme.def.hosts[0] ?? mainRole(plan);
+    // 多出口时中转端口在每个出口里（exits[].relayPort），全局的 relayPort 用不到
+    const skip = new Set(plan.topology === 'relay' && exits.length ? ['relayPort'] : []);
     for (const [name, def] of Object.entries(scheme.def.inputs)) {
+      if (skip.has(name)) continue;
       if (def.type === 'port' && !slots.some((s) => s.input === name)) {
         slots.push(slot(name, first, true));
       }
@@ -87,7 +124,14 @@ export function nodePortUses(
 ) {
   const out: NodePortUse[] = [];
   for (const s of portSlots(plan, scheme)) {
-    if (!s.applicable || !s.hostId || !(s.input in scheme.def.inputs)) continue;
+    if (!s.applicable || !s.hostId) continue;
+    // 写死的端口（例如每个出口在中转机上的转发端口）不在方案输入里
+    if (s.port !== undefined) {
+      if (Number.isInteger(s.port) && s.port > 0)
+        out.push({ role: s.role, hostId: s.hostId, input: s.input, port: s.port });
+      continue;
+    }
+    if (!(s.input in scheme.def.inputs)) continue;
     const n = Number((inputs[s.input] ?? '').trim());
     if (Number.isInteger(n) && n > 0)
       out.push({ role: s.role, hostId: s.hostId, input: s.input, port: n });
@@ -153,32 +197,46 @@ export function allocatePorts(
     }
     return set;
   };
-  // 先登记用户已填的端口
+  // 先登记用户已填的端口与固定端口槽位（例如 exits[].relayPort）
   for (const s of slots) {
+    if (!s.applicable) continue;
+    if (s.port !== undefined) {
+      if (Number.isInteger(s.port) && s.port > 0) takenFor(s).add(s.port);
+      continue;
+    }
     const n = Number((inputs[s.input] ?? '').trim());
     if (Number.isInteger(n) && n > 0) takenFor(s).add(n);
   }
+
+  const slotsFor = (name: string) => slots.filter((x) => x.input === name && x.applicable);
+  const markTaken = (matched: PortSlot[], port: number) => {
+    for (const s of matched) takenFor(s).add(port);
+  };
 
   const allocated: Record<string, string> = {};
   // 先沿用上次部署的端口（只填缺的）
   for (const [name, def] of Object.entries(scheme.def.inputs)) {
     if (def.type !== 'port' || !(def.random || def.choices)) continue;
     if ((inputs[name] ?? '').trim()) continue;
-    const s = slots.find((x) => x.input === name);
+    const matched = slotsFor(name);
     const prev = (ctx.previous?.[name] ?? '').trim();
     const n = Number(prev);
-    if (!s?.applicable || !prev || !Number.isInteger(n) || n < 1 || n > 65535) continue;
-    if (takenFor(s).has(n)) continue;
-    takenFor(s).add(n);
+    if (!matched.length || !prev || !Number.isInteger(n) || n < 1 || n > 65535) continue;
+    if (matched.some((s) => takenFor(s).has(n))) continue;
+    markTaken(matched, n);
     inputs[name] = prev;
     allocated[name] = prev;
   }
   for (const [name, def] of Object.entries(scheme.def.inputs)) {
     if (def.type !== 'port' || !(def.random || def.choices)) continue;
     if ((inputs[name] ?? '').trim()) continue;
-    const s = slots.find((x) => x.input === name);
-    if (!s?.applicable) continue;
-    const taken = takenFor(s);
+    const matched = slotsFor(name);
+    if (!matched.length) continue;
+    // 共享输入（如多出口的 landingPort / cdnPort）：合并所有对应主机的已用端口后再选
+    const taken = new Set<number>();
+    for (const s of matched) {
+      for (const p of takenFor(s)) taken.add(p);
+    }
     let port: number | undefined;
     if (def.random) {
       const { min, max } = def.random;
@@ -202,7 +260,7 @@ export function allocatePorts(
       }
     }
     if (port === undefined) throw new Error(`没有可用的端口：${def.title}（${name}）`);
-    taken.add(port);
+    markTaken(matched, port);
     inputs[name] = String(port);
     allocated[name] = String(port);
   }

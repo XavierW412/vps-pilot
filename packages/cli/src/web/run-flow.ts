@@ -19,7 +19,7 @@ import {
 } from '../plan-flow.js';
 import type { RunMode, RunSession, UiEventBody } from './runs.js';
 import type { UiDeps } from './types.js';
-import { WebUi } from './web-ui.js';
+import { WebUi, webStepKey } from './web-ui.js';
 
 export type RunAction = RunMode;
 export const RUN_ACTIONS: readonly RunAction[] = ['deploy', 'resume', 'reset'];
@@ -36,7 +36,7 @@ export function runEndOf(result: RunResult, redact: (s: string) => string, mode?
     ...(result.message ? { message: redact(result.message) } : {}),
     ...(result.aborted ? { message: '已中止（进度已保存，可以续跑）' } : {}),
     ...(result.failedRole ? { failedRole: result.failedRole } : {}),
-    ...(result.failedStep ? { failedStep: result.failedStep.key } : {}),
+    ...(result.failedStep ? { failedStep: webStepKey(result.failedStep) } : {}),
     ...(result.userAction ? { userAction: redact(result.userAction) } : {}),
     ...(result.recoveries?.length
       ? {
@@ -213,7 +213,10 @@ async function executeReset(
     connect: deps.connect,
     playbooksRoot: deps.playbooksRoot,
   });
-  const hostIds = [...new Set(Object.values(plan.hosts))];
+  // 多出口方案的落地机在 exits 里，也要还原
+  const hostIds = [
+    ...new Set([...Object.values(plan.hosts), ...(plan.exits ?? []).map((e) => e.host)]),
+  ];
   for (const [i, hostId] of hostIds.entries()) {
     if (session.controller.signal.aborted) {
       session.end({

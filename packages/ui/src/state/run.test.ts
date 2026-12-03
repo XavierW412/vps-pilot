@@ -74,6 +74,76 @@ describe('reduceEvents', () => {
     expect(s.lanes.m?.agent).toEqual([{ kind: 'command', detail: 'ls' }]);
   });
 
+  it('多出口 forEach 同名步骤：同一 relay 角色下两个不同出口独立建项，各自保留状态、日志与 warnings', () => {
+    const s = run([
+      { t: 'begin', roles: ['relay', 'landing:racknerd', 'landing:lisa'], plan: 'multi' },
+      {
+        t: 'step_start',
+        role: 'relay',
+        step: 'landing:racknerd:relay-landing/client-probe-direct',
+        title: '从本机直连验证落地机的节点端口（失败只警告） · racknerd',
+        index: 1,
+        total: 2,
+      },
+      {
+        t: 'step_log',
+        role: 'relay',
+        step: 'landing:racknerd:relay-landing/client-probe-direct',
+        line: 'probe racknerd',
+      },
+      {
+        t: 'step_end',
+        role: 'relay',
+        step: 'landing:racknerd:relay-landing/client-probe-direct',
+        status: 'ok',
+        warnings: ['racknerd 直连不通'],
+      },
+      {
+        t: 'step_start',
+        role: 'relay',
+        step: 'landing:lisa:relay-landing/client-probe-direct',
+        title: '从本机直连验证落地机的节点端口（失败只警告） · lisa',
+        index: 2,
+        total: 2,
+      },
+      {
+        t: 'step_log',
+        role: 'relay',
+        step: 'landing:lisa:relay-landing/client-probe-direct',
+        line: 'probe lisa',
+      },
+      {
+        t: 'step_end',
+        role: 'relay',
+        step: 'landing:lisa:relay-landing/client-probe-direct',
+        status: 'failed',
+        code: 'E_PROBE',
+        message: 'lisa 探测失败',
+        warnings: ['lisa 告警'],
+      },
+    ]);
+    const steps = s.lanes.relay?.steps ?? [];
+    expect(steps).toHaveLength(2);
+    expect(steps[0]).toMatchObject({
+      key: 'landing:racknerd:relay-landing/client-probe-direct',
+      title: '从本机直连验证落地机的节点端口（失败只警告） · racknerd',
+      status: 'ok',
+      attempts: 1,
+      log: ['probe racknerd'],
+      warnings: ['racknerd 直连不通'],
+    });
+    expect(steps[1]).toMatchObject({
+      key: 'landing:lisa:relay-landing/client-probe-direct',
+      title: '从本机直连验证落地机的节点端口（失败只警告） · lisa',
+      status: 'failed',
+      code: 'E_PROBE',
+      message: 'lisa 探测失败',
+      attempts: 1,
+      log: ['probe lisa'],
+      warnings: ['lisa 告警'],
+    });
+  });
+
   it('run_end 汇总结果并清空待回答请求', () => {
     const s = run([
       ...base,

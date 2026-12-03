@@ -5,7 +5,7 @@ import { fakeCloudflare } from '../cloudflare/fake-cloudflare.js';
 import { TEST_CERT_1, TEST_KEY_1, TEST_KEY_2, testKeygen } from '../cloudflare/test-fixtures.js';
 import { makeHarness } from '../engine/test-helpers.js';
 import { cloudflareSecretKeys } from '../secrets/keys.js';
-import { Redactor } from '../secrets/redact.js';
+import { isRevealable, Redactor } from '../secrets/redact.js';
 import {
   CDN_FORBIDDEN_WORDS,
   CDN_SUBDOMAIN_PREFIXES,
@@ -132,7 +132,7 @@ describe('cdn-prepare', () => {
     const c = await ctxFor({});
     await cdnPrepare(c.ctx);
     const host = (await c.h.vault.get('deploy/solo/single-3xui/cdnHostname')) as string;
-    expect(c.redactor.redact(`访问 ${host}`)).toBe('访问 {{secret:cdnHostname}}');
+    expect(c.redactor.redact(`访问 ${host}`)).toBe('访问 {{secret:main.cdnHostname}}');
   });
 
   it('没有写子域名：随机生成；续跑沿用（密钥库里记着），证书复用不再申请', async () => {
@@ -264,6 +264,56 @@ describe('cdn-prepare', () => {
     const body = TEST_KEY_1.split('\n')[1] as string;
     expect(c.redactor.redact(`line: ${body}`)).not.toContain(body);
     expect(c.redactor.redact(TEST_KEY_1)).not.toContain('MIG');
+  });
+
+  it('多出口：两台落地机共享 Redactor 时各自私钥（含每行）与子域名互不覆盖，且 *.cdnKey 不可还原', async () => {
+    setCdnFetch(fakeCloudflare().f);
+    const h = await makeHarness({
+      root: playbooksDir(),
+      hosts: { 'h-rack': '10.0.0.2', 'h-lisa': '10.0.0.3' },
+    });
+    await h.vault.set(cloudflareSecretKeys.apiToken, TOKEN);
+    const sharedRedactor = new Redactor();
+
+    const makeCtx = (role: string, hostId: string, ip: string, subdomain: string) =>
+      ({
+        role,
+        host: { id: hostId, address: ip },
+        scheme: { def: { id: 'relay-landing' } },
+        vault: h.vault,
+        redactor: sharedRedactor,
+        secrets: {},
+        facts: { public_ipv4: ip },
+        cdn: { domain: 'example.com', subdomain },
+        log: () => {},
+      }) as unknown as Parameters<typeof cdnPrepare>[0];
+
+    setCdnKeygen(() => ({ privateKeyPem: TEST_KEY_1, csrPem: 'CSR-1' }));
+    const r1 = await cdnPrepare(makeCtx('landing:rack', 'h-rack', '203.0.113.1', 'static-1111'));
+    expect(r1.status, r1.error?.message).toBe('ok');
+
+    setCdnKeygen(() => ({ privateKeyPem: TEST_KEY_2, csrPem: 'CSR-2' }));
+    const r2 = await cdnPrepare(makeCtx('landing:lisa', 'h-lisa', '203.0.113.2', 'assets-2222'));
+    expect(r2.status, r2.error?.message).toBe('ok');
+
+    // 两台机器各自的子域名都被脱敏，互不覆盖
+    const redactedHosts = sharedRedactor.redact(
+      'rack=static-1111.example.com lisa=assets-2222.example.com',
+    );
+    expect(redactedHosts).toBe(
+      'rack={{secret:landing:rack.cdnHostname}} lisa={{secret:landing:lisa.cdnHostname}}',
+    );
+    // 两台机器各自的私钥整段和每一行都被脱敏
+    const line1 = TEST_KEY_1.split('\n')[1] as string;
+    const line2 = TEST_KEY_2.split('\n')[1] as string;
+    expect(line1).not.toBe(line2);
+    expect(sharedRedactor.redact(`k1=${line1} k2=${line2}`)).not.toContain(line1);
+    expect(sharedRedactor.redact(`k1=${line1} k2=${line2}`)).not.toContain(line2);
+    expect(sharedRedactor.redact(TEST_KEY_1)).toBe('{{secret:landing:rack.cdnKey}}');
+    expect(sharedRedactor.redact(TEST_KEY_2)).toBe('{{secret:landing:lisa.cdnKey}}');
+    // 带角色前缀的 cdnKey 仍不可还原
+    expect(isRevealable('landing:rack.cdnKey')).toBe(false);
+    expect(isRevealable('landing:lisa.cdnKey')).toBe(false);
   });
 });
 

@@ -7,6 +7,7 @@ import { loadVersionsLock } from '../playbook/loader.js';
 import type { CdnNode } from './cdn.js';
 import {
   buildClientExits,
+  buildClientExitsFrom,
   type ClientRules,
   clientRulesFromLock,
   type ExitSpec,
@@ -77,6 +78,29 @@ const relay = (withCdn: boolean): ExitSpec[] => [
     hysteria2: hy2('198.51.100.1', 26001),
   },
 ];
+
+describe('buildClientExitsFrom：多个入口的出口', () => {
+  it('Hysteria2 入口的 kind 是 hysteria2（不是入口规格里的主协议）', () => {
+    const [exit] = buildClientExitsFrom([
+      {
+        id: 'rack',
+        name: 'rack',
+        entries: [
+          {
+            kind: 'reality',
+            label: '经中转',
+            reality: reality('198.51.100.2', 26001),
+            hysteria2: hy2('198.51.100.2', 26001),
+          },
+        ],
+      },
+    ]);
+    expect(exit?.entries.map((e) => [e.kind, e.name])).toEqual([
+      ['reality', 'rack · 经中转 Reality'],
+      ['hysteria2', 'rack · 经中转 Hysteria2'],
+    ]);
+  });
+});
 
 describe('buildClientExits', () => {
   it('单机（无 CDN）：一个出口，Reality → Hysteria2，命名统一', () => {

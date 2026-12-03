@@ -198,7 +198,8 @@ export class DeploymentStore {
       if (!roles.length) continue;
       for (const role of roles) {
         for (const key of Object.keys(st.steps)) {
-          if (key.startsWith(`${role}:`)) delete st.steps[key];
+          // 清理该角色自身步骤以及以该角色作为出口的 forEach 步骤（如 relay:landing:<id>:<step>）
+          if (key.startsWith(`${role}:`) || key.includes(`:${role}:`)) delete st.steps[key];
         }
         st.facts[role] = {};
       }
