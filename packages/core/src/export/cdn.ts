@@ -19,6 +19,8 @@ export interface CdnNode {
   uuid: string;
   /** XHTTP 路径（带前导 /） */
   path: string;
+  /** TLS 客户端指纹（默认 chrome） */
+  fingerprint?: string;
 }
 
 export const cdnNodeName = (n: Pick<CdnNode, 'name'>) => `${n.name}${CDN_NODE_SUFFIX}`;
@@ -100,6 +102,7 @@ export function vlessXhttpShareLink(n: CdnNode): string {
     `path=${encodeURIComponent(n.path)}`,
     'mode=packet-up',
     `alpn=${encodeURIComponent('h2,http/1.1')}`,
+    `fp=${encodeURIComponent(n.fingerprint || 'chrome')}`,
   ].join('&');
   return `vless://${n.uuid}@${n.hostname}:${n.port}?${q}#${encodeURIComponent(cdnNodeName(n))}`;
 }
@@ -122,6 +125,7 @@ export function mihomoCdnProxy(n: CdnNode): Record<string, unknown> & { name: st
     tls: true,
     servername: n.hostname,
     alpn: ['h2', 'http/1.1'],
+    'client-fingerprint': n.fingerprint || 'chrome',
     'xhttp-opts': { path: n.path, host: n.hostname, mode: 'packet-up' },
   };
 }

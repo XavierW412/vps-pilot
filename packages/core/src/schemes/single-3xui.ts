@@ -281,7 +281,14 @@ export function cdnNodeFor(
   const port = Number(ctx.state.inputs.cdnPort);
   const sec = secretsOfRole(ctx, exitRole);
   if (!hostname || !Number.isInteger(port) || !sec.cdnClientUuid || !sec.cdnPath) return undefined;
-  return { name: baseName, hostname, port, uuid: sec.cdnClientUuid, path: `/${sec.cdnPath}` };
+  return {
+    name: baseName,
+    hostname,
+    port,
+    uuid: sec.cdnClientUuid,
+    path: `/${sec.cdnPath}`,
+    fingerprint: ctx.state.inputs.fingerprint || 'chrome',
+  };
 }
 
 /**
