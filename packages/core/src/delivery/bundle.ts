@@ -186,6 +186,7 @@ export function knownHostsLine(alias: string, port: number, key: DeliveryHostKey
 const CLIENT_FILES = [
   'mihomo.yaml',
   'sing-box.json',
+  'shadowrocket.conf',
   'share-links.txt',
   'README.md',
   ENTRIES_FILE,
@@ -445,6 +446,7 @@ export function renderReadme(opts: DeliveryBundleOptions, now: Date): string {
     `- \`${DELIVERY_DIRS.clients}/\`：客户端配置（mihomo.yaml、sing-box.json、分享链接等）。`,
     '  - mihomo.yaml：导入 Clash Verge Rev / Clash Meta / Mihomo Party 等。',
     '  - sing-box.json：导入 sing-box（要求 1.12.0 或更新版本）。',
+    '  - shadowrocket.conf：Shadowrocket（小火箭）分流与 DNS 配置（需先导入节点分享链接）。',
     '  - share-links.txt：每行一个分享链接，可直接导入 v2rayN / v2rayNG / 小火箭等。',
     `- \`${DELIVERY_DIRS.qr}/\`：每个入口的二维码 PNG，扫码导入。`,
     `- \`面板凭据.txt\`：3x-ui 面板的用户名和密码（只在装了面板的部署里有）。`,

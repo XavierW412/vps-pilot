@@ -20,6 +20,7 @@ import {
 } from '../export/client.js';
 import { buildXuiHysteria2Inbound, type Hysteria2Node } from '../export/hysteria2.js';
 import { buildXuiRealityInbound, type RealityNode } from '../export/reality.js';
+import { SHADOWROCKET_FILE, shadowrocketConfig } from '../export/shadowrocket.js';
 import { isTruthy } from '../playbook/template.js';
 import type { Vault } from '../secrets/vault.js';
 import { deploySecretKey } from '../store/deployments.js';
@@ -430,6 +431,7 @@ export async function exportMulti(ctx: RunContext, withParams: Record<string, st
     ...(exits.some((e) => e.entries.some((x) => x.singBox))
       ? { 'sing-box.json': singBoxConfigV2(exits, { rules }) }
       : {}),
+    [SHADOWROCKET_FILE]: shadowrocketConfig(exits),
   };
   files['README.md'] = renderOutputsReadme(exits, [...Object.keys(files), 'README.md']);
   for (const [name, content] of Object.entries(files)) {
@@ -502,6 +504,7 @@ registerLocalAction('export-reality', async (ctx, _step, withParamsIn) => {
     ...(exits.some((e) => e.entries.some((x) => x.singBox))
       ? { 'sing-box.json': singBoxConfigV2(exits, { rules }) }
       : {}),
+    [SHADOWROCKET_FILE]: shadowrocketConfig(exits),
   };
   files['README.md'] = renderOutputsReadme(exits, [...Object.keys(files), 'README.md']);
   for (const [name, content] of Object.entries(files)) {

@@ -109,3 +109,35 @@ PROXY            → 选哪个出口（哪台 VPS / 哪个落地）
 | 开 TUN 后局域网打印机 / NAS 不通    | 把 TUN 的「严格路由」关掉试试                                                                                                                              |
 | 系统 / 游戏更新下载走了代理、耗流量 | 有意的取舍：不在国内域名列表里的域名一律走代理，不先解析看是不是国内 IP（防 DNS 泄漏）。可在面板里临时切「直连」模式下载                                   |
 | 国内 App 语音 / 视频通话卡、延迟高  | 有意的取舍：STUN 端口（3478 / 5349 / 19302）固定走代理，防 WebRTC 泄漏本机 IP；介意可用 Verge 的扩展脚本或规则编辑器删掉这几条规则（覆写只能追加，删不掉） |
+
+## 10. 其他客户端指引（sing-box / Shadowrocket / v2rayN / v2rayNG / iOS 生态）
+
+### 10.1 iOS / macOS 客户端协议支持表
+
+| 客户端                     | VLESS + Reality              | Hysteria2 (`pinSHA256`) | CDN (XHTTP)  | 导入方式                                                                     |
+| -------------------------- | ---------------------------- | ----------------------- | ------------ | ---------------------------------------------------------------------------- |
+| **Shadowrocket（小火箭）** | 支持                         | 支持                    | 支持（新版） | 先导入 `share-links.txt` / 扫码添加节点，再导入 `shadowrocket.conf` 分流配置 |
+| **Stash**                  | 支持                         | 支持                    | 视内核版本   | 可直接导入 `mihomo.yaml`（Mihomo 兼容）                                      |
+| **Loon**                   | 部分版本/受限                | 支持                    | 不支持       | 仅作基础参考，建议优先用 Shadowrocket 或 Stash                               |
+| **Quantumult X**           | 不支持（长期仅支持传统协议） | 不支持                  | 不支持       | **不适用本工具默认节点**                                                     |
+| **Surge**                  | **不支持 VLESS**             | 支持（5.x+）            | 不支持       | **Surge 不支持 VLESS**，只能用 Hysteria2 或改用 Shadowrocket / Stash         |
+
+### 10.2 sing-box（SFI / SFA / SFM / 桌面端）
+
+- 直接导入导出目录下的 `sing-box.json`（要求 `sing-box >= 1.12.0`）。
+- 已内置 `tun`（含 IPv4 + ULA IPv6 防泄漏）、`mixed`（127.0.0.1:7890）、1.12+ 类型化 DNS 与 `.srs` 规则集；**不含 CDN（XHTTP）备用入口**（sing-box 暂不支持 XHTTP）。
+- 部分第三方客户端（如旧版 Karing / Hiddify / NekoBox）若在导入时对文件开头的 `//` 注释行报 JSON 语法错误，用文本编辑器删去文件开头的 `//` 注释行即可。
+
+### 10.3 Shadowrocket（小火箭）
+
+1. 在电脑端查看 `share-links.txt` 或运行 `vps-pilot show <计划名>`，用小火箭扫描二维码或复制全部 `vless://` / `hysteria2://` 链接导入节点。
+2. 将 `shadowrocket.conf` 发送到手机，在小火箭「配置」页面导入并「使用配置」。
+3. 「全局路由」设为 **配置**，然后在节点列表里手动选中要用的入口（`shadowrocket.conf` 已关闭 IPv6、固定 STUN 走代理并使用国内 DoH 解析直连域名）。
+
+### 10.4 v2rayN（Windows）与 v2rayNG（Android）
+
+- **导入节点**：复制 `share-links.txt` 里的整行（或全部行）到剪贴板，在 v2rayN / v2rayNG 中「从剪贴板导入」或直接扫描终端 / 网页界面里的二维码。
+- **路由与防泄漏建议**：
+  - 路由模式选择 **绕过大陆（Bypass Mainland）**；
+  - 关闭系统/应用内 IPv6，避免本地 IPv6 绕过代理；
+  - 在 v2rayN / v2rayNG 的 DNS 设置中保留远程 DNS（如 `1.1.1.1` / `8.8.8.8`）走代理、国内域名走阿里/腾讯 DoH，或开启 TUN 模式接管全局 DNS 与 UDP（WebRTC）。
