@@ -13,6 +13,7 @@
 **厂商镜像关闭了公钥登录**（`sshd_config` 里有 `PubkeyAuthentication no`，2026-12-01 在 lisa 上遇到）：install 会写入
 `/etc/ssh/sshd_config.d/00-vps-pilot-pubkey.conf`（`PubkeyAuthentication yes`），`sshd -t` 校验后 reload。
 sshd 以第一次出现的值为准，sshd_config.d 在主文件开头被 Include，所以 drop-in 生效；密码登录不受影响，已有连接不断开。
-reset 保留这个文件（与保留公钥一致，避免 reset 后失联）。
+reset 只在这个 drop-in 多余时才删它（把它移开后 `sshd -T` 里仍然是 `pubkeyauthentication yes` 才删——说明厂商配置本来就允许公钥登录）；
+否则保留并提示：这个 drop-in 是公钥登录的唯一保障，删掉就只剩密码登录，人和工具都可能进不去。authorized_keys 里的公钥始终保留。
 
 - **错误码**：`E_SSH_KEY_FORMAT`、`E_SSH_KEY_USER`、`E_SSH_KEY_MISSING`、`E_SSH_PUBKEY_DISABLED`、`E_SSHD_NO_INCLUDE`、`E_SSHD_CONFIG`

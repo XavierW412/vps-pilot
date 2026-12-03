@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -119,8 +120,15 @@ describe.skipIf(!hasBash)('relay-forward：规则文本', () => {
     expect(start.every((l) => l.includes('--comment vps-pilot-relay'))).toBe(true);
     // 停止时按注释标记清理所有本工具的 FORWARD 规则（$$ 是 systemd 对 $ 的转义）
     expect(stop[0]).toContain('iptables -S FORWARD | grep -F -- vps-pilot-relay');
-    expect(stop[0]).toContain('sed "s/^-A /-D /"');
+    // unit 文件里要写两个反斜杠（systemd 会把 \\ 变成 \，再交给 sh）
+    expect(stop[0]).toContain('sed "s/^-A /-D /; s/\\\\"//g"');
     expect(stop[0]).toContain('iptables $$r');
+    // 模拟 systemd 的 Exec= 转义（\\ → \，\" → "）后，命令必须是合法 shell（否则 ExecStop 静默失效）
+    const m = stop[0].match(/^ExecStop=-.*\/bin\/sh -c '(.*)'$/);
+    expect(m, stop[0]).not.toBeNull();
+    const systemdArg = (m as RegExpMatchArray)[1].replace(/\\(["'\\])/g, (_all, c: string) => c);
+    const sh = spawnSync('sh', ['-n', '-c', systemdArg], { encoding: 'utf8' });
+    expect(sh.status, `ExecStop 命令语法错误：${sh.stderr}`).toBe(0);
   });
 });
 
@@ -1020,6 +1028,245 @@ reset__relay_landing`,
     ]) {
       expect(r.out).toContain(f);
     }
+  });
+});
+
+describe.skipIf(!hasBash)('reset：还原要真的还原（表 / 规则 / 服务 / 文件）', () => {
+  const setup = () => `
+RESET_UNIT_DIR="$CASE/units"; RESET_FORWARD_SYSCTL="$CASE/fwd.conf"; BASELINE_DIR="$CASE/base"
+mkdir -p "$RESET_UNIT_DIR" "$BASELINE_DIR"
+printf 'net.ipv4.ip_forward = 0\\n' >"$BASELINE_DIR/sysctl.txt"`;
+  // systemctl：is-active / is-enabled 一律返回“非活动”（表已删、服务已停）
+  const stubs = () => {
+    stub(
+      'systemctl',
+      'echo "systemctl $*" >>"$CASE/log"; case "$1" in is-active|is-enabled) exit 1;; esac; exit 0',
+    );
+    stub('sysctl', 'echo "sysctl $*" >>"$CASE/log"; if [ "$1" = -n ]; then echo 1; fi');
+  };
+  // 不依赖宿主机的真实状态（开发机上可能装了 3x-ui）
+  const hermetic = () => `
+reset__xui_ours() { return 1; }
+reset__our_files_present() { return 1; }`;
+  const logOf = (dir: string) =>
+    existsSync(join(dir, 'log')) ? readFileSync(join(dir, 'log'), 'utf8') : '';
+
+  it('nftables 表删不掉时直接报错（不再当成还原成功）', () => {
+    stubs();
+    // delete 失败、list 还能看到表：表没删掉
+    stub(
+      'nft',
+      'echo "nft $*" >>"$CASE/log"; if [ "$1" = delete ]; then exit 1; fi; if [ "$1" = list ]; then echo "table ip vps_pilot_relay { }"; fi',
+    );
+    const r = run([RESET], `${setup()}\nreset__relay_landing`);
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RESET_NFT');
+  });
+
+  it('verify：中转 / 落地的表还在时报 E_RESET_NFT', () => {
+    stubs();
+    stub('nft', 'if [ "$1" = list ]; then echo "table ip vps_pilot_relay { }"; fi');
+    const r = run([RESET], `${setup()}\n${hermetic()}\nstep_verify`);
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RESET_NFT');
+  });
+
+  it('verify：FORWARD 链里还有带标记的放行规则时报 E_RESET_FWD', () => {
+    stubs();
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub(
+      'iptables',
+      'echo "-A FORWARD -d 10.0.0.2 -p tcp --dport 25001 -m comment --comment vps-pilot-relay -j ACCEPT"',
+    );
+    const r = run([RESET], `${setup()}\n${hermetic()}\nstep_verify`);
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RESET_FWD');
+  });
+
+  it('verify：ufw 里还有转发放行规则时报 E_RESET_FWD', () => {
+    stubs();
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub('iptables', 'exit 1');
+    stub('ufw', 'echo "Status: active"; echo "10.0.0.2 25001/tcp          ALLOW FWD   Anywhere"');
+    const r = run(
+      [RESET],
+      `${setup()}
+${hermetic()}
+RESET_FW_RULES="route 10.0.0.2 25001 tcp"
+step_verify`,
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RESET_FWD');
+  });
+
+  it('verify：服务还在运行时报错 E_RESET_UNIT', () => {
+    stub(
+      'systemctl',
+      'echo "systemctl $*" >>"$CASE/log"; if [ "$1" = is-active ]; then exit 0; fi; exit 1',
+    );
+    stub('sysctl', 'if [ "$1" = -n ]; then echo 1; fi');
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub('iptables', 'exit 1');
+    const r = run([RESET], `${setup()}\n${hermetic()}\nstep_verify`);
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RESET_UNIT');
+  });
+
+  it('unit 文件不在时也会停掉服务（服务还在跑时表也还在）', () => {
+    stubs();
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub('iptables', 'exit 1');
+    const r = run([RESET], `${setup()}\nreset__relay_landing`);
+    expect(r.status, r.err).toBe(0);
+    const log = logOf(r.dir);
+    for (const unit of ['vps-pilot-relay', 'vps-pilot-landing-allow', 'vps-pilot-cdn-allow']) {
+      expect(log).toContain(`systemctl disable --now ${unit}`);
+    }
+  });
+
+  it('apply：清掉 FORWARD 链里带标记的放行规则（服务文件不在时的残留）', () => {
+    stubs();
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub(
+      'iptables',
+      `echo "iptables $*" >>"$CASE/log"
+case "$1" in
+  -S) echo "-A FORWARD -d 10.0.0.2 -p tcp --dport 25001 -m comment --comment vps-pilot-relay -j ACCEPT" ;;
+esac
+exit 0`,
+    );
+    const r = run([RESET], `${setup()}\nreset__relay_landing`);
+    expect(r.status, r.err).toBe(0);
+    expect(logOf(r.dir)).toContain(
+      'iptables -D FORWARD -d 10.0.0.2 -p tcp --dport 25001 -m comment --comment vps-pilot-relay -j ACCEPT',
+    );
+  });
+
+  it('ufw 残留：apply 落盘的记录，单独跑 verify 也能查出来（跨进程）', () => {
+    stubs();
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub('iptables', 'exit 1');
+    stub('ufw', 'echo "Status: active"; echo "10.0.0.2 25001/tcp          ALLOW FWD   Anywhere"');
+    const dir = mkdtempSync(join(tmpdir(), 'vp-reset-keep-'));
+    const keep = join(dir, 'fw-rules.txt');
+    try {
+      // 第一次：apply 里删规则并把条目落盘
+      const first = run(
+        [RESET],
+        `${setup()}
+RESET_FW_RULES_KEEP="${keep}"
+mkdir -p "$VP_STATE_DIR"
+printf '10.0.0.2 25001 tcp\\n' >"$VP_STATE_DIR/fw-route-allow"
+reset__fw_route
+reset__fw_rules_keep`,
+      );
+      expect(first.status, first.err).toBe(0);
+      expect(existsSync(keep)).toBe(true);
+      // 第二次：另一个进程只跑 verify（记录文件还在 → 能查到残留）
+      const second = run(
+        [RESET],
+        `${setup()}
+${hermetic()}
+RESET_FW_RULES_KEEP="${keep}"
+step_verify`,
+      );
+      expect(second.status).not.toBe(0);
+      expect(second.out).toContain('E_RESET_FWD');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('verify 通过后记录文件被删掉（下次不会按旧条目误报残留）', () => {
+    stubs();
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub('iptables', 'exit 1');
+    stub('ufw', 'echo "Status: active"');
+    // 内核参数与基线一致（基线里 ip_forward = 0）
+    stub(
+      'sysctl',
+      'if [ "$1" = -n ]; then case "$2" in net.ipv4.ip_forward) echo 0;; *) echo 1;; esac; fi',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'vp-reset-keep-'));
+    const keep = join(dir, 'fw-rules.txt');
+    try {
+      writeFileSync(keep, 'route 10.0.0.2 25001 tcp\n');
+      const r = run(
+        [RESET],
+        `${setup()}
+${hermetic()}
+RESET_FW_RULES_KEEP="${keep}"
+step_verify
+[ -e "${keep}" ] && echo STILL_THERE || echo GONE`,
+      );
+      expect(r.status, r.err).toBe(0);
+      expect(r.out).toContain('GONE');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('OUR_FILES 包含 fail2ban 的端口 jail；ssh-key 的 drop-in 单独处理', () => {
+    const r = run([RESET], 'printf "%s\\n" "${OUR_FILES[@]}"');
+    expect(r.status, r.err).toBe(0);
+    expect(r.out).toContain('/etc/fail2ban/jail.d/vps-pilot-sshd-port.local');
+    // drop-in 不在 OUR_FILES 里（删它要先确认还有密码登录）
+    expect(r.out).not.toContain('/etc/ssh/sshd_config.d/00-vps-pilot-pubkey.conf');
+  });
+
+  it('ssh-key 的 drop-in：只有它多余时才删，否则保留并提示（不能让人失联）', () => {
+    stubs();
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub('iptables', 'exit 1');
+    const body = `${setup()}
+RESET_PUBKEY_CONF="$CASE/pubkey.conf"
+printf 'PubkeyAuthentication yes\\n' >"$RESET_PUBKEY_CONF"
+reset__pubkey_dropin
+[ -e "$RESET_PUBKEY_CONF" ] && echo STILL_THERE || echo GONE`;
+    // 去掉 drop-in 后公钥登录仍然成立 → drop-in 是多余的 → 删掉
+    stub('sshd', 'echo "pubkeyauthentication yes"');
+    const ok = run([RESET], body);
+    expect(ok.status, ok.err).toBe(0);
+    expect(ok.out).toContain('GONE');
+    // 去掉 drop-in 后公钥登录就不成立 → 保留并警告（删了会失联）
+    stub('sshd', 'echo "pubkeyauthentication no"');
+    const keep = run([RESET], body);
+    expect(keep.status, keep.err).toBe(0);
+    expect(keep.out).toContain('STILL_THERE');
+    expect(keep.out).toContain('::warn::');
+  });
+
+  it('残留的表 / 服务存在时 step_check 不为真（要走 apply 去清理）', () => {
+    stubs();
+    // 表还在 → 不能判“已满足”，否则 apply 永远不跑，残留清不掉
+    stub('nft', 'if [ "$1" = list ]; then echo "table ip vps_pilot_relay { }"; fi');
+    stub('iptables', 'exit 1');
+    const r = run(
+      [RESET],
+      `${setup()}
+reset__xui_ours() { return 1; }
+reset__our_files_present() { return 1; }
+if step_check; then echo CHECK_SATISFIED; else echo CHECK_NEEDS_WORK; fi`,
+    );
+    expect(r.status, r.err).toBe(0);
+    expect(r.out).toContain('CHECK_NEEDS_WORK');
+    expect(r.out).not.toContain('CHECK_SATISFIED');
+  });
+
+  it('服务还在跑时 step_check 也不为真', () => {
+    stub('systemctl', 'if [ "$1" = is-active ]; then exit 0; fi; exit 1');
+    stub('sysctl', 'if [ "$1" = -n ]; then echo 1; fi');
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub('iptables', 'exit 1');
+    const r = run(
+      [RESET],
+      `${setup()}
+reset__xui_ours() { return 1; }
+reset__our_files_present() { return 1; }
+if step_check; then echo CHECK_SATISFIED; else echo CHECK_NEEDS_WORK; fi`,
+    );
+    expect(r.status, r.err).toBe(0);
+    expect(r.out).toContain('CHECK_NEEDS_WORK');
   });
 });
 

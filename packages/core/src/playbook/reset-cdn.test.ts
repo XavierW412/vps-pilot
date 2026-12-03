@@ -162,6 +162,7 @@ describe.skipIf(!hasTools)('reset：证书目录与面板入站', () => {
     expect(r.out.trim()).toBe('static-1a2b.example.com');
     const src = readFileSync(join(playbooksDir(), 'schemes', 'reset', 'steps', 'reset.sh'), 'utf8');
     expect(src).toContain('的 DNS 记录不会自动删除');
-    expect(src).toContain('nft list table inet vps_pilot_cdn');
+    // verify 会逐张检查四张表（CDN 放行表在列表里）
+    expect(src).toContain('"inet vps_pilot_cdn"');
   });
 });
