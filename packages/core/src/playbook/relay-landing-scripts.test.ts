@@ -1023,6 +1023,120 @@ reset__relay_landing`,
   });
 });
 
+describe.skipIf(!hasBash)('reset：还原要真的还原（表 / 规则 / 服务 / 文件）', () => {
+  const setup = () => `
+RESET_UNIT_DIR="$CASE/units"; RESET_FORWARD_SYSCTL="$CASE/fwd.conf"; BASELINE_DIR="$CASE/base"
+mkdir -p "$RESET_UNIT_DIR" "$BASELINE_DIR"
+printf 'net.ipv4.ip_forward = 0\\n' >"$BASELINE_DIR/sysctl.txt"`;
+  // systemctl：is-active / is-enabled 一律返回“非活动”（表已删、服务已停）
+  const stubs = () => {
+    stub(
+      'systemctl',
+      'echo "systemctl $*" >>"$CASE/log"; case "$1" in is-active|is-enabled) exit 1;; esac; exit 0',
+    );
+    stub('sysctl', 'echo "sysctl $*" >>"$CASE/log"; if [ "$1" = -n ]; then echo 1; fi');
+  };
+  const logOf = (dir: string) =>
+    existsSync(join(dir, 'log')) ? readFileSync(join(dir, 'log'), 'utf8') : '';
+
+  it('nftables 表删不掉时直接报错（不再当成还原成功）', () => {
+    stubs();
+    // delete 失败、list 还能看到表：表没删掉
+    stub(
+      'nft',
+      'echo "nft $*" >>"$CASE/log"; if [ "$1" = delete ]; then exit 1; fi; if [ "$1" = list ]; then echo "table ip vps_pilot_relay { }"; fi',
+    );
+    const r = run([RESET], `${setup()}\nreset__relay_landing`);
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RESET_NFT');
+  });
+
+  it('verify：中转 / 落地的表还在时报 E_RESET_NFT', () => {
+    stubs();
+    stub('nft', 'if [ "$1" = list ]; then echo "table ip vps_pilot_relay { }"; fi');
+    const r = run([RESET], `${setup()}\nstep_verify`);
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RESET_NFT');
+  });
+
+  it('verify：FORWARD 链里还有带标记的放行规则时报 E_RESET_FWD', () => {
+    stubs();
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub(
+      'iptables',
+      'echo "-A FORWARD -d 10.0.0.2 -p tcp --dport 25001 -m comment --comment vps-pilot-relay -j ACCEPT"',
+    );
+    const r = run([RESET], `${setup()}\nstep_verify`);
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RESET_FWD');
+  });
+
+  it('verify：ufw 里还有转发放行规则时报 E_RESET_FWD', () => {
+    stubs();
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub('iptables', 'exit 1');
+    stub('ufw', 'echo "Status: active"; echo "10.0.0.2 25001/tcp          ALLOW FWD   Anywhere"');
+    const r = run(
+      [RESET],
+      `${setup()}
+RESET_FW_ROUTE_ENTRIES="10.0.0.2 25001 tcp"
+step_verify`,
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RESET_FWD');
+  });
+
+  it('verify：服务还在运行时报错 E_RESET_UNIT', () => {
+    stub(
+      'systemctl',
+      'echo "systemctl $*" >>"$CASE/log"; if [ "$1" = is-active ]; then exit 0; fi; exit 1',
+    );
+    stub('sysctl', 'if [ "$1" = -n ]; then echo 1; fi');
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub('iptables', 'exit 1');
+    const r = run([RESET], `${setup()}\nstep_verify`);
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RESET_UNIT');
+  });
+
+  it('unit 文件不在时也会停掉服务（服务还在跑时表也还在）', () => {
+    stubs();
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub('iptables', 'exit 1');
+    const r = run([RESET], `${setup()}\nreset__relay_landing`);
+    expect(r.status, r.err).toBe(0);
+    const log = logOf(r.dir);
+    for (const unit of ['vps-pilot-relay', 'vps-pilot-landing-allow', 'vps-pilot-cdn-allow']) {
+      expect(log).toContain(`systemctl disable --now ${unit}`);
+    }
+  });
+
+  it('apply：清掉 FORWARD 链里带标记的放行规则（服务文件不在时的残留）', () => {
+    stubs();
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub(
+      'iptables',
+      `echo "iptables $*" >>"$CASE/log"
+case "$1" in
+  -S) echo "-A FORWARD -d 10.0.0.2 -p tcp --dport 25001 -m comment --comment vps-pilot-relay -j ACCEPT" ;;
+esac
+exit 0`,
+    );
+    const r = run([RESET], `${setup()}\nreset__relay_landing`);
+    expect(r.status, r.err).toBe(0);
+    expect(logOf(r.dir)).toContain(
+      'iptables -D FORWARD -d 10.0.0.2 -p tcp --dport 25001 -m comment --comment vps-pilot-relay -j ACCEPT',
+    );
+  });
+
+  it('OUR_FILES 包含 ssh-key 的 drop-in 和 fail2ban 的端口 jail', () => {
+    const r = run([RESET], 'printf "%s\\n" "${OUR_FILES[@]}"');
+    expect(r.status, r.err).toBe(0);
+    expect(r.out).toContain('/etc/ssh/sshd_config.d/00-vps-pilot-pubkey.conf');
+    expect(r.out).toContain('/etc/fail2ban/jail.d/vps-pilot-sshd-port.local');
+  });
+});
+
 describe.skipIf(!hasBash)('single-3xui 脚本：入站端口参数', () => {
   it('WITH_INBOUND_PORT 优先，没有再退回 IN_INBOUND_PORT', () => {
     const f = 'schemes/single-3xui/steps/add-inbound.sh';
