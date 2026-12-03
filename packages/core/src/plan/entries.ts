@@ -16,7 +16,7 @@ export interface Entry {
   connectRole: string | 'cdn';
   protocol: 'reality' | 'hysteria2' | 'cdn-xhttp';
   transport: 'tcp' | 'udp';
-  /** 客户端连接端口对应的输入名（CDN 入口是回源端口 cdnPort，客户端实际连 443） */
+  /** 客户端连接端口对应的输入名（CDN 入口为 cdnPort，客户端连接端口与回源端口相同） */
   portInput: string;
   /** 出口机上实际监听的端口（经中转时与 portInput 不同） */
   serverPortInput?: string;

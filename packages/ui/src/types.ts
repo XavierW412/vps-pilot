@@ -48,7 +48,6 @@ export interface OverviewEntry {
   connectHostId?: string;
   connectAddress: string;
   port: string;
-  originPort?: string;
 }
 
 export interface OverviewOpenPorts {

@@ -46,8 +46,6 @@ export interface OverviewEntry {
   connectAddress: string;
   /** 客户端连接的端口；缺值时为空串 */
   port: string;
-  /** CDN 入口：Cloudflare 回源到出口机的端口 */
-  originPort?: string;
 }
 
 /** 某台机器需要在云厂商安全组放行的端口。 */
@@ -228,9 +226,8 @@ export function buildOverview(
       connectRole: e.connectRole,
       connectHostId: cdn ? undefined : layout.hosts[e.connectRole],
       connectAddress: cdn ? (plan.cdn?.domain ?? '') : addressOf(e.connectRole),
-      // 客户端连 CDN 域名的 443，回源端口是 cdnPort
-      port: cdn ? '443' : (e.portValue ?? inputs[e.portInput] ?? ''),
-      originPort: cdn ? inputs[e.portInput] : undefined,
+      // 客户端与 Cloudflare 回源共用同一个 cdnPort（例如 2053 / 2087 / 8443）
+      port: e.portValue ?? inputs[e.portInput] ?? '',
     };
   });
   const open = openPorts(plan, inputs, scheme.def.capabilities.protocols);

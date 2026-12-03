@@ -85,8 +85,7 @@ const overview: Overview = {
       exitRole: 'landing',
       connectRole: 'cdn',
       connectAddress: 'node.example.com',
-      port: '443',
-      originPort: '2053',
+      port: '2053',
     },
   ],
   openPorts: [

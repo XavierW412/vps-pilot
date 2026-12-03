@@ -236,7 +236,7 @@ describe('buildOverview：入口与需要放行的端口', () => {
     ]);
   });
 
-  it('single + cdn：CDN 入口连域名 443，回源端口只对 Cloudflare 开放', () => {
+  it('single + cdn：CDN 入口连接端口与回源端口同为 cdnPort，只对 Cloudflare 开放', () => {
     const o = buildOverview(
       plan({ features: { cdn: true }, cdn: { domain: 'example.com' } }),
       allSingle,
@@ -246,9 +246,9 @@ describe('buildOverview：入口与需要放行的端口', () => {
     expect(cdn).toMatchObject({
       connectRole: 'cdn',
       connectAddress: 'example.com',
-      port: '443',
-      originPort: '2053',
+      port: '2053',
     });
+    expect(cdn).not.toHaveProperty('originPort');
     expect(o.openPorts[0]?.cloudflareOnly).toEqual([2053]);
     expect(o.userActions.join('\n')).toContain('Cloudflare');
   });
