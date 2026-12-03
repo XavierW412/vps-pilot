@@ -50,6 +50,11 @@
 
 ### N2 客户端导出
 
+- [ ] 〔低〕`packages/core/src/export/client.ts:572` —— `sing-box.json` 头部使用 JSONC `//` 注释 —— 部分先用标准 `JSON.parse` 预解析的第三方 GUI 可能报语法错，需在 `client-setup.md` 提示删去开头注释行 —— #51 第 1 轮审查
+- [ ] 〔低〕`packages/core/src/schemes/single-3xui.ts:424-426,504-506` —— 重跑导出若全部入口变为无 `singBox` 入口时未清理旧 `sing-box.json` —— 仅异常重跑场景残留旧文件 —— #51 第 1 轮审查
+- [ ] 〔低〕`packages/core/src/delivery/bundle.test.ts:114,117` —— 既有 2 条 Biome `noNonNullAssertion` 警告（范围外发现） —— #51 第 1 轮审查
+- [ ] 〔低〕`packages/core/src/schemes/single-3xui.ts:432` —— `exportMulti` 生成 `sing-box-outbound.json` 时未像单出口路径统一为 `entries[0]?.name`（范围外发现，后续 N2-4 将移除碎片文件） —— #51 第 1 轮审查
+
 ### N3 网页界面与巡检
 
 ### N4 订阅

@@ -53,7 +53,7 @@
 
 ### 节点 N2：客户端导出（全部改 `export/`，**只能一个 agent 串行做**）
 
-- ⬜ **N2-1**〔强〕计划 2.1 sing-box 完整配置（tun + mixed 入站、和 Mihomo v3 等价的 DNS 分流、route 规则集、手动选择组），配置头注明最低版本。单测断言结构；本机有 sing-box 时跑一次 `sing-box check` 把结果写进 PR（测试本身不依赖它）。
+- ✅ #51 **N2-1**〔强〕计划 2.1 sing-box 完整配置（tun + mixed 入站、和 Mihomo v3 等价的 DNS 分流、route 规则集、手动选择组），配置头注明最低版本。单测断言结构；本机有 sing-box 时跑一次 `sing-box check` 把结果写进 PR（测试本身不依赖它）。
 - ⬜ **N2-2**〔普通〕计划 2.4 CDN 端口前后矛盾：真机已证实客户端连的是 `cdnPort`（例如 2087），把总览、注释、`plan/entries.ts` 里“连 443”的说法统一成 `cdnPort`。
 - ⬜ **N2-3**〔普通〕计划 2.5 CDN 入口补 `client-fingerprint: chrome`（Mihomo）和 `fp=chrome`（分享链接），单测断言。
 - ⬜ **N2-4**〔普通〕计划 2.7 出口没有入口时不生成空组；输出文件名改得好认；输出目录加 README（改名要兼容 `show --export` 和交付包里的引用）。
