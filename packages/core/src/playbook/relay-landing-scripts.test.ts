@@ -952,6 +952,93 @@ describe.skipIf(!hasBash)('landing-allow-relay：规则文本', () => {
     });
     expect(c.status, c.stderr).toBe(0);
   });
+
+  it('nft -c 校验失败时：报 E_ALLOW_NFT、旧规则文件和 unit 原样不动、无 restart、无临时文件残留', () => {
+    const r = run(
+      [ALLOW],
+      `
+mkdir -p "$CASE/etc" "$CASE/bin"
+cat <<'EOF' >"$CASE/bin/nft"
+#!/bin/sh
+echo "nft $*" >>"$CASE/nft.log"
+if [ "$1" = "-c" ]; then
+  cat "$3" >"$CASE/checked.nft"
+  exit 1
+fi
+exit 0
+EOF
+cat <<'EOF' >"$CASE/bin/systemctl"
+#!/bin/sh
+echo "systemctl $*" >>"$CASE/systemctl.log"
+exit 0
+EOF
+chmod +x "$CASE/bin/nft" "$CASE/bin/systemctl"
+PATH="$CASE/bin:$PATH"
+ALLOW_DIR="$CASE/etc"
+ALLOW_NFT="$ALLOW_DIR/landing-allow.nft"
+ALLOW_UNIT="$CASE/landing-allow.service"
+printf 'old nft content\n' >"$ALLOW_NFT"
+printf 'old unit content\n' >"$ALLOW_UNIT"
+pkg_install() { :; }
+step_apply
+`,
+      env,
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('::error::E_ALLOW_NFT::');
+    expect(readFileSync(join(r.dir, 'etc', 'landing-allow.nft'), 'utf8')).toBe('old nft content\n');
+    expect(readFileSync(join(r.dir, 'landing-allow.service'), 'utf8')).toBe('old unit content\n');
+    expect(existsSync(join(r.dir, 'systemctl.log'))).toBe(false);
+    expect(readFileSync(join(r.dir, 'checked.nft'), 'utf8')).toContain(
+      'ip saddr { 10.0.0.1 } accept',
+    );
+    const leftover = readdirSync(join(r.dir, 'etc')).filter((f) => f !== 'landing-allow.nft');
+    expect(leftover).toEqual([]);
+  });
+
+  it('nft -c 校验通过时：先校验临时文件再替换正式文件，随后写 unit 并 restart，无临时文件残留', () => {
+    const r = run(
+      [ALLOW],
+      `
+mkdir -p "$CASE/etc" "$CASE/bin"
+cat <<'EOF' >"$CASE/bin/nft"
+#!/bin/sh
+echo "nft $*" >>"$CASE/calls.log"
+exit 0
+EOF
+cat <<'EOF' >"$CASE/bin/systemctl"
+#!/bin/sh
+echo "systemctl $*" >>"$CASE/calls.log"
+exit 0
+EOF
+chmod +x "$CASE/bin/nft" "$CASE/bin/systemctl"
+PATH="$CASE/bin:$PATH"
+ALLOW_DIR="$CASE/etc"
+ALLOW_NFT="$ALLOW_DIR/landing-allow.nft"
+ALLOW_UNIT="$CASE/landing-allow.service"
+printf 'old nft content\n' >"$ALLOW_NFT"
+pkg_install() { :; }
+step_apply
+`,
+      env,
+    );
+    expect(r.status, r.err).toBe(0);
+    expect(readFileSync(join(r.dir, 'etc', 'landing-allow.nft'), 'utf8')).toContain(
+      'ip saddr { 10.0.0.1 } accept',
+    );
+    expect(readFileSync(join(r.dir, 'landing-allow.service'), 'utf8')).toContain(
+      'ExecStart=/usr/sbin/nft -f',
+    );
+    const calls = readFileSync(join(r.dir, 'calls.log'), 'utf8').trim().split('\n');
+    expect(calls[0]).toMatch(/^nft -c -f .*\/etc\/\.landing-allow\.nft\./);
+    expect(calls.slice(1)).toEqual([
+      'systemctl daemon-reload',
+      'systemctl enable vps-pilot-landing-allow',
+      'systemctl restart vps-pilot-landing-allow',
+    ]);
+    const leftover = readdirSync(join(r.dir, 'etc')).filter((f) => f !== 'landing-allow.nft');
+    expect(leftover).toEqual([]);
+  });
 });
 
 describe.skipIf(!hasBash)('reset：撤销 relay-landing', () => {

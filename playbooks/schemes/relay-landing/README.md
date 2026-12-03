@@ -60,7 +60,7 @@
 
 ### landing-allow-relay（落地机）
 
-- 独立表 `inet vps_pilot_landing`：节点端口列表（`ports`，逗号分隔）的 TCP + UDP 只接受中转机来源地址集合（配置地址解析结果 ∪ 探测到的公网地址 ∪ 中转机访问落地机的出口地址，NAT 时不一致会警告；出口地址是内网地址而落地机在公网时不放行；`public_ipv4` / `relay_egress_ip` 事实缺失时取空，单独 `--only` 执行也可以），其余丢弃（CDN 回源端口将来另加 Cloudflare 规则，不在这个列表）；由 `vps-pilot-landing-allow.service` 开机加载。
+- 独立表 `inet vps_pilot_landing`：节点端口列表（`ports`，逗号分隔）的 TCP + UDP 只接受中转机来源地址集合（配置地址解析结果 ∪ 探测到的公网地址 ∪ 中转机访问落地机的出口地址，NAT 时不一致会警告；出口地址是内网地址而落地机在公网时不放行；`public_ipv4` / `relay_egress_ip` 事实缺失时取空，单独 `--only` 执行也可以），其余丢弃（CDN 回源端口将来另加 Cloudflare 规则，不在这个列表）；由 `vps-pilot-landing-allow.service` 开机加载。规则写入时先写入同目录临时文件并通过 `nft -c` 校验，通过后再替换正式文件并重启服务；校验失败时旧规则文件与旧服务原样保留。
 - **错误码**：`E_ALLOW_RESOLVE`、`E_ALLOW_PORTS`、`E_ALLOW_NFT`、`E_ALLOW_NOT_LOADED`
 
 ## CDN 备用入口（`features.cdn`）
