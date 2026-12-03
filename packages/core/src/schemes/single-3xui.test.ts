@@ -172,6 +172,9 @@ describe('single-3xui：Hysteria2', () => {
       'hysteria2',
       'selector',
       'selector',
+      'selector',
+      'selector',
+      'selector',
       'direct',
     ]);
     expect(sb.outbounds[1]?.tls?.certificate).toBe(PEM);
