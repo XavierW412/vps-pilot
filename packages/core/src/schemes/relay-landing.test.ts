@@ -228,12 +228,11 @@ describe('relay-landing 编排（假 SSH）：relayOwnNode 关', () => {
     expect(res.state.steps['relay:relay-landing/client-probe-own']?.status).toBe('skipped');
     expect(res.state.steps['relay:single-3xui/add-inbound']?.status).toBe('skipped');
 
-    const link = readFileSync(join(res.outputsDir, 'share-link.txt'), 'utf8').trim();
+    const link = readFileSync(join(res.outputsDir, 'share-links.txt'), 'utf8').trim();
     expect(link.startsWith('vless://')).toBe(true);
     expect(link).toContain('@10.0.0.1:24001?');
     expect(link).toContain(`pbk=${landPub}`);
     expect(link).toContain(await secretOf(h, 'h-landing', 'clientUuid'));
-    expect(readFileSync(join(res.outputsDir, 'share-links.txt'), 'utf8').trim()).toBe(link);
     const mihomo = parse(readFileSync(join(res.outputsDir, 'mihomo.yaml'), 'utf8')) as {
       proxies: Array<{ server: string; port: number }>;
     };
@@ -307,8 +306,6 @@ describe('relay-landing 编排（假 SSH）：relayOwnNode 开', () => {
     expect(links[1]).toContain(await secretOf(h, 'h-relay', 'clientUuid'));
     expect(links[1]).toContain(`pbk=${await secretOf(h, 'h-relay', 'realityPublicKey')}`);
     expect(links[1]).toContain(`#${encodeURIComponent('vps-pilot-relay-中转 · Reality')}`);
-    // share-link.txt（CLI 显示的）是第一个
-    expect(readFileSync(join(res.outputsDir, 'share-link.txt'), 'utf8').trim()).toBe(links[0]);
     const mihomo = parse(readFileSync(join(res.outputsDir, 'mihomo.yaml'), 'utf8')) as {
       proxies: Array<{ name: string; server: string; port: number }>;
     };
@@ -316,11 +313,21 @@ describe('relay-landing 编排（假 SSH）：relayOwnNode 开', () => {
       'vps-pilot-relay · Reality@10.0.0.1:24001',
       'vps-pilot-relay-中转 · Reality@10.0.0.1:26001',
     ]);
-    const outbounds = JSON.parse(
-      readFileSync(join(res.outputsDir, 'sing-box-outbounds.json'), 'utf8'),
-    ) as unknown[];
-    // 2 个出站 + 2 个出口 selector + proxy selector
-    expect(outbounds).toHaveLength(5);
+    const sb = JSON.parse(
+      readFileSync(join(res.outputsDir, 'sing-box.json'), 'utf8')
+        .split('\n')
+        .filter((l) => !l.startsWith('//'))
+        .join('\n'),
+    ) as { outbounds: Array<{ type: string; tag: string }> };
+    // 2 个出站 + 2 个出口 selector + PROXY selector + direct
+    expect(sb.outbounds.map((o) => `${o.type}:${o.tag}`)).toEqual([
+      'vless:vps-pilot-relay · Reality',
+      'vless:vps-pilot-relay-中转 · Reality',
+      'selector:vps-pilot-relay',
+      'selector:vps-pilot-relay-中转',
+      'selector:PROXY',
+      'direct:direct',
+    ]);
 
     // 再跑一次关掉 relayOwnNode：中转自有出口消失
     const again = await h.orch.run(relayPlan(false));
@@ -444,7 +451,6 @@ describe('relay-landing：Hysteria2', () => {
     expect(links[1]).toBe(
       `hysteria2://${landPw}@10.0.0.1:24001/?sni=www.microsoft.com&insecure=0&pinSHA256=${pinOf('aa')}#${encodeURIComponent('vps-pilot-relay · Hysteria2')}`,
     );
-    expect(readFileSync(join(res.outputsDir, 'share-link.txt'), 'utf8').trim()).toBe(links[0]);
     const mihomo = parse(readFileSync(join(res.outputsDir, 'mihomo.yaml'), 'utf8')) as {
       proxies: Array<{ name: string; server: string; port: number }>;
     };
@@ -478,9 +484,20 @@ describe('relay-landing：Hysteria2', () => {
     expect(links[3]).toContain(
       `pinSHA256=${pinOf('bb')}#${encodeURIComponent('vps-pilot-relay-中转 · Hysteria2')}`,
     );
-    const outs = JSON.parse(
-      readFileSync(join(res.outputsDir, 'sing-box-outbounds.json'), 'utf8'),
-    ) as Array<{ type: string; tag: string; server_port: number; tls: { certificate?: string } }>;
+    const sb = JSON.parse(
+      readFileSync(join(res.outputsDir, 'sing-box.json'), 'utf8')
+        .split('\n')
+        .filter((l) => !l.startsWith('//'))
+        .join('\n'),
+    ) as {
+      outbounds: Array<{
+        type: string;
+        tag: string;
+        server_port: number;
+        tls: { certificate?: string };
+      }>;
+    };
+    const outs = sb.outbounds;
     expect(outs.slice(0, 4).map((o) => `${o.type}:${o.tag}:${o.server_port}`)).toEqual([
       'vless:vps-pilot-relay · Reality:24001',
       'hysteria2:vps-pilot-relay · Hysteria2:24001',

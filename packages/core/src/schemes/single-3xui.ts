@@ -15,11 +15,11 @@ import {
   entryName,
   mihomoConfigV2,
   relayExitName,
+  renderOutputsReadme,
   singBoxConfigV2,
-  singBoxOutboundsV2,
 } from '../export/client.js';
 import { buildXuiHysteria2Inbound, type Hysteria2Node } from '../export/hysteria2.js';
-import { buildXuiRealityInbound, type RealityNode, singBoxOutbound } from '../export/reality.js';
+import { buildXuiRealityInbound, type RealityNode } from '../export/reality.js';
 import { isTruthy } from '../playbook/template.js';
 import type { Vault } from '../secrets/vault.js';
 import { deploySecretKey } from '../store/deployments.js';
@@ -424,22 +424,14 @@ export async function exportMulti(ctx: RunContext, withParams: Record<string, st
   mkdirSync(ctx.outputsDir, { recursive: true });
   const json = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`;
   const files: Record<string, string> = {
-    'share-link.txt': `${(entries[0] as (typeof entries)[number]).shareLink}\n`,
     'share-links.txt': `${entries.map((x) => x.shareLink).join('\n')}\n`,
     [ENTRIES_FILE]: json(entriesFileOf(exits)),
     'mihomo.yaml': mihomoConfigV2(exits, { rules }),
     ...(exits.some((e) => e.entries.some((x) => x.singBox))
       ? { 'sing-box.json': singBoxConfigV2(exits, { rules }) }
       : {}),
-    'sing-box-outbounds.json': json(singBoxOutboundsV2(exits)),
-    // 单个出站片段（兼容旧版）：取第一个有 Reality 的入口（第一个出口可能只有 CDN）
-    'sing-box-outbound.json': json(
-      (() => {
-        const first = specs.flatMap((sp) => sp.entries).find((e) => e.reality);
-        return first?.reality ? singBoxOutbound({ ...first.reality }) : null;
-      })(),
-    ),
   };
+  files['README.md'] = renderOutputsReadme(exits, [...Object.keys(files), 'README.md']);
   for (const [name, content] of Object.entries(files)) {
     writeFileSync(join(ctx.outputsDir, name), content, { mode: 0o600 });
   }
@@ -502,19 +494,16 @@ registerLocalAction('export-reality', async (ctx, _step, withParamsIn) => {
   mkdirSync(ctx.outputsDir, { recursive: true });
   const json = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`;
   const files: Record<string, string> = {
-    // share-link.txt：主出口的 Reality（兼容旧版）
-    'share-link.txt': `${(entries[0] as (typeof entries)[number]).shareLink}\n`,
     // share-links.txt：每行一个入口，顺序 = 出口顺序 × 入口顺序
     'share-links.txt': `${entries.map((x) => x.shareLink).join('\n')}\n`,
     [ENTRIES_FILE]: json(entriesFileOf(exits)),
     'mihomo.yaml': mihomoConfigV2(exits, { rules }),
+    // sing-box 不支持 XHTTP：CDN 入口不在其中
     ...(exits.some((e) => e.entries.some((x) => x.singBox))
       ? { 'sing-box.json': singBoxConfigV2(exits, { rules }) }
       : {}),
-    // sing-box 不支持 XHTTP：CDN 入口不在其中
-    'sing-box-outbounds.json': json(singBoxOutboundsV2(exits)),
-    'sing-box-outbound.json': json(singBoxOutbound({ ...primary, name: entries[0]?.name ?? base })),
   };
+  files['README.md'] = renderOutputsReadme(exits, [...Object.keys(files), 'README.md']);
   for (const [name, content] of Object.entries(files)) {
     writeFileSync(join(ctx.outputsDir, name), content, { mode: 0o600 });
   }

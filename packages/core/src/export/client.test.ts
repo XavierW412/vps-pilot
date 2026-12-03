@@ -15,6 +15,7 @@ import {
   mihomoConfigV2,
   readEntriesFile,
   relayExitName,
+  renderOutputsReadme,
   SING_BOX_MIN_VERSION,
   SING_RULES_DEFAULT_COMMIT,
   safeExitName,
@@ -332,6 +333,17 @@ describe('mihomoConfigV2', () => {
     expect(note?.startsWith('# ')).toBe(true); // 是注释行，不会破坏 YAML
     expect(note).toContain('v1.19.9'); // Mihomo 版本下限
   });
+
+  it('跳过空出口组；全部出口都为空时抛错', () => {
+    const exits = [{ id: 'empty', name: 'empty', entries: [] }, ...buildClientExits(single(false))];
+    const cfg = parse(mihomoConfigV2(exits, { rules })) as {
+      'proxy-groups': Array<{ name: string; proxies: string[] }>;
+    };
+    expect(cfg['proxy-groups'].map((g) => g.name)).toEqual(['PROXY', 'tokyo']);
+    expect(() => mihomoConfigV2([{ id: 'empty', name: 'empty', entries: [] }], { rules })).toThrow(
+      'Mihomo',
+    );
+  });
 });
 
 describe('singBoxOutboundsV2', () => {
@@ -352,6 +364,42 @@ describe('singBoxOutboundsV2', () => {
       default: 'tokyo · Reality',
     });
     expect(outs[6]?.outbounds).toEqual(['tokyo', 'tokyo-中转']);
+  });
+
+  it('跳过只有 CDN 的出口组；全部出口都无 sing-box 入口时返回空数组', () => {
+    const exits = buildClientExitsFrom([
+      { id: 'cdn-only', name: 'cf', entries: [{ kind: 'cdn', cdn }] },
+      {
+        id: 'main',
+        name: 'tokyo',
+        entries: [{ kind: 'reality', reality: reality('203.0.113.9', 24000) }],
+      },
+    ]);
+    const outs = singBoxOutboundsV2(exits);
+    expect(outs.map((o) => o.tag)).toEqual(['tokyo · Reality', 'tokyo', 'proxy']);
+    expect(outs.find((o) => o.tag === 'proxy')?.outbounds).toEqual(['tokyo']);
+
+    const onlyCdn = buildClientExitsFrom([
+      { id: 'cdn-only', name: 'cf', entries: [{ kind: 'cdn', cdn }] },
+    ]);
+    expect(singBoxOutboundsV2(onlyCdn)).toEqual([]);
+  });
+});
+
+describe('renderOutputsReadme', () => {
+  it('列出导出的文件说明和出口入口，标注 CDN 备用', () => {
+    const md = renderOutputsReadme(buildClientExits(single(true)), [
+      'mihomo.yaml',
+      'sing-box.json',
+      'share-links.txt',
+      'entries.json',
+      'README.md',
+    ]);
+    expect(md).toContain('mihomo.yaml');
+    expect(md).toContain('sing-box.json');
+    expect(md).toContain('share-links.txt');
+    expect(md).toContain('tokyo · Reality');
+    expect(md).toContain('tokyo · CDN 备用（备用 / 慢速，sing-box 不支持）');
   });
 });
 

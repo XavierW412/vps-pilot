@@ -93,10 +93,12 @@ const KIND_LABEL: Record<string, string> = {
   cdn: 'VLESS + XHTTP + TLS（经 Cloudflare）',
 };
 
-/** 输出目录里是否有可显示的客户端配置（新版 entries.json 或旧版 share-link.txt）。 */
+/** 输出目录里是否有可显示的客户端配置（新版 entries.json / share-links.txt 或旧版 share-link.txt）。 */
 export function hasOutputs(outputsDir: string): boolean {
   return (
-    existsSync(join(outputsDir, ENTRIES_FILE)) || existsSync(join(outputsDir, 'share-link.txt'))
+    existsSync(join(outputsDir, ENTRIES_FILE)) ||
+    existsSync(join(outputsDir, 'share-links.txt')) ||
+    existsSync(join(outputsDir, 'share-link.txt'))
   );
 }
 
@@ -130,18 +132,23 @@ export async function printOutputs(
     return;
   }
   const linkFile = join(outputsDir, 'share-link.txt');
-  if (!entries && !existsSync(linkFile)) {
+  const multiFile = join(outputsDir, 'share-links.txt');
+  const hasMulti = existsSync(multiFile);
+  if (!entries && !hasMulti && !existsSync(linkFile)) {
     p.log.warn('还没有导出的客户端配置');
     return;
   }
-  const multiFile = join(outputsDir, 'share-links.txt');
-  const hasMulti = existsSync(multiFile);
   const singBoxFull = join(outputsDir, 'sing-box.json');
+  const legacySingBox = join(
+    outputsDir,
+    hasMulti || entries ? 'sing-box-outbounds.json' : 'sing-box-outbound.json',
+  );
   const fileLines = [
     `${pc.bold('Mihomo / Clash Meta 配置')}：${join(outputsDir, 'mihomo.yaml')}`,
     existsSync(singBoxFull)
       ? `${pc.bold('sing-box 完整配置')}：${singBoxFull}`
-      : `${pc.bold('sing-box 出站片段')}：${join(outputsDir, hasMulti || entries ? 'sing-box-outbounds.json' : 'sing-box-outbound.json')}`,
+      : `${pc.bold('sing-box 出站片段')}：${legacySingBox}`,
+    ...(hasMulti ? [`${pc.bold('分享链接文件')}：${multiFile}`] : []),
   ];
   if (!entries) {
     // 旧版：share-links.txt 每行一个，逐条列出并各给二维码
@@ -668,7 +675,7 @@ export async function printRunResult(
       if (notice) p.log.info(notice);
     }
   }
-  if (result.state.schemeId !== 'reset' && existsSync(join(result.outputsDir, 'share-link.txt'))) {
+  if (result.state.schemeId !== 'reset' && hasOutputs(result.outputsDir)) {
     await printOutputs(result.outputsDir);
     // 装了面板的机器（单机、落地机、中转自有节点）：面板只能通过 SSH 隧道访问
     const panelHosts = Object.entries(result.state.hosts)

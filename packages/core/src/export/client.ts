@@ -288,7 +288,11 @@ export interface MihomoOptions {
  * - DNS：fake-ip；国内域名用国内 DoH 解析；其余域名经所选节点用 Cloudflare / Google DoH 解析（不落国内 DNS）
  */
 export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string {
-  const hasCdn = exits.some((e) => e.entries.some((x) => x.kind === 'cdn'));
+  const validExits = exits.filter((e) => e.entries.length > 0);
+  if (validExits.length === 0) {
+    throw new Error('没有可导出到 Mihomo 的入口');
+  }
+  const hasCdn = validExits.some((e) => e.entries.some((x) => x.kind === 'cdn'));
   const config = {
     'mixed-port': 7890,
     'allow-lan': false,
@@ -358,10 +362,10 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
         QUIC: { ports: [443, 8443] },
       },
     },
-    proxies: exits.flatMap((e) => e.entries.map((x) => x.mihomo)),
+    proxies: validExits.flatMap((e) => e.entries.map((x) => x.mihomo)),
     'proxy-groups': [
-      { name: 'PROXY', type: 'select', proxies: exits.map((e) => e.name) },
-      ...exits.map((e) => ({
+      { name: 'PROXY', type: 'select', proxies: validExits.map((e) => e.name) },
+      ...validExits.map((e) => ({
         name: e.name,
         type: 'select',
         proxies: e.entries.map((x) => x.name),
@@ -575,27 +579,74 @@ export function singBoxConfigV2(exits: ClientExit[], opts: SingBoxOptions): stri
 }
 
 /**
- * sing-box 出站片段数组：所有入口的出站 + 每个出口一个 selector + 一个 proxy selector。
- * CDN（XHTTP）sing-box 不支持，不在其中。
+ * sing-box 出站片段数组：所有入口的出站 + 每个有效出口一个 selector + 一个 proxy selector。
+ * CDN（XHTTP）sing-box 不支持，不在其中；没有 sing-box 入口的出口自动跳过（不生成空 selector）。
  */
 export function singBoxOutboundsV2(exits: ClientExit[]): Record<string, unknown>[] {
+  const validExits = exits
+    .map((e) => ({ name: e.name, members: e.entries.filter((x) => x.singBox) }))
+    .filter((e) => e.members.length > 0);
+  if (validExits.length === 0) return [];
   const out: Record<string, unknown>[] = [];
   const selectors: Record<string, unknown>[] = [];
-  for (const e of exits) {
-    const members = e.entries.filter((x) => x.singBox);
-    for (const x of members) out.push(x.singBox as Record<string, unknown>);
+  for (const e of validExits) {
+    for (const x of e.members) out.push(x.singBox as Record<string, unknown>);
     selectors.push({
       type: 'selector',
       tag: e.name,
-      outbounds: members.map((x) => x.name),
-      default: members[0]?.name,
+      outbounds: e.members.map((x) => x.name),
+      default: e.members[0]?.name,
     });
   }
   return [
     ...out,
     ...selectors,
-    { type: 'selector', tag: 'proxy', outbounds: exits.map((e) => e.name) },
+    { type: 'selector', tag: 'proxy', outbounds: validExits.map((e) => e.name) },
   ];
+}
+
+/**
+ * 输出目录 README：说明每个文件给哪个客户端用、推荐哪个、包含哪些出口和入口。
+ */
+export function renderOutputsReadme(exits: ClientExit[], files: string[]): string {
+  const fileSet = new Set(files);
+  const lines: string[] = [
+    '# 客户端配置说明',
+    '',
+    '本目录由 `vps-pilot` 自动生成，所有文件均可直接用于对应客户端。',
+    '',
+    '## 文件清单',
+    '',
+  ];
+  if (fileSet.has('mihomo.yaml')) {
+    lines.push(
+      '- `mihomo.yaml`：**Clash Verge Rev / FlClash / Mihomo Party（推荐桌面端）** 完整配置，直接导入即可使用（含分流与 DNS 防泄漏）。',
+    );
+  }
+  if (fileSet.has('sing-box.json')) {
+    lines.push(
+      `- \`sing-box.json\`：**sing-box（${SING_BOX_MIN_VERSION}+，SFI / SFA / SFM 等官方客户端）** 完整配置，直接导入即可（不含 CDN XHTTP 入口）。`,
+    );
+  }
+  if (fileSet.has('share-links.txt')) {
+    lines.push(
+      '- `share-links.txt`：**v2rayN / v2rayNG / Shadowrocket / NekoBox** 分享链接列表（每行一条），复制整行或扫码导入。',
+    );
+  }
+  if (fileSet.has(ENTRIES_FILE)) {
+    lines.push('- `entries.json`：工具内部结构化入口清单（供 `vps-pilot show` 与本地界面使用）。');
+  }
+  lines.push('- `README.md`：本说明文档。', '', '## 出口与入口', '');
+  for (const e of exits) {
+    if (e.entries.length === 0) continue;
+    lines.push(`### ${e.name}`);
+    for (const x of e.entries) {
+      const tag = x.backup ? '（备用 / 慢速，sing-box 不支持）' : '';
+      lines.push(`- ${x.name}${tag}`);
+    }
+    lines.push('');
+  }
+  return `${lines.join('\n').replace(/\n+$/, '')}\n`;
 }
 
 export const ENTRIES_FILE = 'entries.json';

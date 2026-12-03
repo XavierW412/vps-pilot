@@ -187,8 +187,10 @@ const CLIENT_FILES = [
   'mihomo.yaml',
   'sing-box.json',
   'share-links.txt',
-  'share-link.txt',
+  'README.md',
   ENTRIES_FILE,
+  // 兼容旧版部署输出目录
+  'share-link.txt',
   'sing-box-outbounds.json',
   'sing-box-outbound.json',
 ];

@@ -44,7 +44,7 @@ describe('single-3xui（假 SSH）', () => {
     const hard = h.net.scripts.find((s) => s.stepId === 'single-3xui/xray-hardening')?.stdin ?? '';
     expect(hard).toMatch(/export WITH_INBOUND_PORT=24680\n/);
     expect(probes).toEqual([{ server: '10.0.0.9', port: 24680 }]);
-    const link = readFileSync(join(res.outputsDir, 'share-link.txt'), 'utf8').trim();
+    const link = readFileSync(join(res.outputsDir, 'share-links.txt'), 'utf8').trim();
     expect(link).toContain('@10.0.0.9:24680?');
     expect(link).toContain('#vps-pilot-reality');
   });
@@ -133,7 +133,7 @@ describe('single-3xui：Hysteria2', () => {
     );
   });
 
-  it('导出：Reality + Hysteria2 都在 share-links / mihomo / sing-box 里；share-link.txt 仍是 Reality', async () => {
+  it('导出：Reality + Hysteria2 都在 share-links / mihomo / sing-box 里', async () => {
     const h = await makeHarness({ root: playbooksDir(), hosts: { solo: '10.0.0.9' } });
     h.net.rules['solo/common/probe/system'] = { out: ['::fact::os_family=apt', '::result::ok'] };
     h.net.rules['solo/single-3xui/add-hysteria2'] = { out: hy2Facts };
@@ -147,7 +147,6 @@ describe('single-3xui：Hysteria2', () => {
     expect(links[1]).toBe(
       `hysteria2://${password}@10.0.0.9:24680/?sni=www.microsoft.com&insecure=0&pinSHA256=${PIN}#${encodeURIComponent('vps-pilot-reality · Hysteria2')}`,
     );
-    expect(readFileSync(join(res.outputsDir, 'share-link.txt'), 'utf8').trim()).toBe(links[0]);
 
     const mihomo = parse(readFileSync(join(res.outputsDir, 'mihomo.yaml'), 'utf8')) as {
       proxies: Array<Record<string, unknown>>;
@@ -161,37 +160,38 @@ describe('single-3xui：Hysteria2', () => {
       'skip-cert-verify': false,
       password,
     });
-    const outs = JSON.parse(
-      readFileSync(join(res.outputsDir, 'sing-box-outbounds.json'), 'utf8'),
-    ) as Array<{ type: string; tls: { certificate?: string } }>;
-    expect(outs.map((o) => o.type)).toEqual(['vless', 'hysteria2', 'selector', 'selector']);
-    expect(outs[1]?.tls.certificate).toBe(PEM);
-    // 单节点文件仍只含 Reality
-    expect(
-      JSON.parse(readFileSync(join(res.outputsDir, 'sing-box-outbound.json'), 'utf8')).type,
-    ).toBe('vless');
+    const sbRaw = readFileSync(join(res.outputsDir, 'sing-box.json'), 'utf8')
+      .split('\n')
+      .filter((l) => !l.startsWith('//'))
+      .join('\n');
+    const sb = JSON.parse(sbRaw) as {
+      outbounds: Array<{ type: string; tls?: { certificate?: string } }>;
+    };
+    expect(sb.outbounds.map((o) => o.type)).toEqual([
+      'vless',
+      'hysteria2',
+      'selector',
+      'selector',
+      'direct',
+    ]);
+    expect(sb.outbounds[1]?.tls?.certificate).toBe(PEM);
   });
 
-  it('导出文件齐全（0600），entries.json 按出口分组', async () => {
+  it('导出文件齐全（0600），entries.json 按出口分组，不再写碎片文件', async () => {
     const h = await makeHarness({ root: playbooksDir(), hosts: { solo: '10.0.0.9' } });
     h.net.rules['solo/common/probe/system'] = { out: ['::fact::os_family=apt', '::result::ok'] };
     h.net.rules['solo/single-3xui/add-hysteria2'] = { out: hy2Facts };
     const res = await h.orch.run(soloPlan());
     expect(res.ok, res.message).toBe(true);
-    const files = [
-      'share-link.txt',
-      'share-links.txt',
-      'entries.json',
-      'mihomo.yaml',
-      'sing-box.json',
-      'sing-box-outbounds.json',
-      'sing-box-outbound.json',
-    ];
+    const files = ['share-links.txt', 'entries.json', 'mihomo.yaml', 'sing-box.json', 'README.md'];
     for (const f of files) {
       expect(existsSync(join(res.outputsDir, f)), f).toBe(true);
       if (process.platform !== 'win32') {
         expect(statSync(join(res.outputsDir, f)).mode & 0o777, f).toBe(0o600);
       }
+    }
+    for (const legacy of ['share-link.txt', 'sing-box-outbounds.json', 'sing-box-outbound.json']) {
+      expect(existsSync(join(res.outputsDir, legacy)), legacy).toBe(false);
     }
     const entries = JSON.parse(readFileSync(join(res.outputsDir, 'entries.json'), 'utf8'));
     expect(entries.exits).toHaveLength(1);
