@@ -141,13 +141,15 @@ export function collectDeployedTargets(dataDir: string, hosts: HostStore): Probe
     const planTargets = targetsFromEntries(ref.key, entries.exits);
     out.push(...planTargets);
 
-    // 每台主机的 SSH 端口：归入“角色名 = 出口 id”的那个出口组，否则自成一组
+    // 每台主机的 SSH 端口：归入对应出口组（单机 / 老中转用角色名，多出口落地机为 landing:<id>，中转自有节点为 hostId），否则自成一组
     for (const [role, hostId] of Object.entries(state.hosts)) {
       if (sshSeen.has(hostId)) continue;
       const host = hosts.get(hostId);
       if (!host) continue;
       sshSeen.add(hostId);
-      const exitGroup = entries.exits.find((e) => e.id === role);
+      const exitGroup =
+        entries.exits.find((e) => e.id === role || role === `landing:${e.id}`) ??
+        entries.exits.find((e) => e.id === hostId);
       const group = exitGroup ? `${ref.key}/${exitGroup.id}` : `ssh/${hostId}`;
       out.push({
         id: targetId(group, 'ssh', host.address, host.sshPort),

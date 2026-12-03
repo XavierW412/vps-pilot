@@ -16,25 +16,50 @@ RELAY_SYSCTL=/etc/sysctl.d/90-vps-pilot-forward.conf
 # 路径跟着 RELAY_DIR 走（测试里会改 RELAY_DIR），所以用函数算而不是变量
 relay__exits_file() { printf '%s/relay-exits' "$RELAY_DIR"; }
 
-relay__landing_ip() {
-  local a="$WITH_LANDING_ADDRESS"
-  if [[ "$a" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    printf '%s' "$a"
-  else
-    getent ahostsv4 "$a" | awk 'NR == 1 {print $1}'
-  fi
+relay__valid_port() {
+  [[ "$1" =~ ^[0-9]+$ ]] && ((10#$1 >= 1 && 10#$1 <= 65535))
 }
 
 # 解析一个地址（IP 原样返回，域名解析成 IPv4）；解析不出来返回 1
 relay__resolve_ip() {
-  local a="$1" out
+  local a="$1" out=""
   if [[ "$a" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     printf '%s' "$a"
     return 0
   fi
-  out="$(getent ahostsv4 "$a" | awk 'NR == 1 {print $1}')"
+  out="$(getent ahostsv4 "$a" </dev/null 2>/dev/null | awk 'NR == 1 {print $1}')" || true
   [[ -n "$out" ]] || return 1
   printf '%s' "$out"
+  return 0
+}
+
+relay__landing_ip() {
+  relay__resolve_ip "$WITH_LANDING_ADDRESS"
+}
+
+# 解析并校验单条出口配置（"对外端口 落地机地址 落地机端口"）。
+# 成功时写入 RELAY_PARSED_ENTRY 并返回 0；空行返回 2；格式非法返回 3；域名解析失败返回 4（原因写入 RELAY_PARSE_ERR）。
+relay__parse_exit_entry() {
+  local entry="$1" cur_ip="${2:-}" port="" lip="" lport="" extra="" resolved=""
+  RELAY_PARSED_ENTRY=""
+  RELAY_PARSE_ERR=""
+  read -r port lip lport extra <<<"$entry" || true
+  if [[ -z "$port" && -z "$lip" && -z "$lport" && -z "$extra" ]]; then
+    return 2
+  fi
+  if [[ -n "$extra" ]] || ! relay__valid_port "$port" || [[ -z "$lip" ]] || ! relay__valid_port "$lport"; then
+    RELAY_PARSE_ERR="出口清单项格式非法：${entry}"
+    return 3
+  fi
+  if [[ -n "$cur_ip" && "$port" == "${WITH_LISTEN_PORT:-}" && "$lip" == "${WITH_LANDING_ADDRESS:-}" ]]; then
+    resolved="$cur_ip"
+  else
+    if ! resolved="$(relay__resolve_ip "$lip")"; then
+      RELAY_PARSE_ERR="无法解析落地机地址：${lip}"
+      return 4
+    fi
+  fi
+  RELAY_PARSED_ENTRY="${port} ${resolved} ${lport}"
   return 0
 }
 
@@ -61,29 +86,48 @@ relay__exits_read() {
 # WITH_EXITS 是本次计划的全部出口（"对外端口 落地机IP 落地机端口" 分号分隔）：
 # 文件里不在清单中的行会被丢弃，计划里删掉的出口不会留下残留转发规则。
 relay__exits_write() {
-  local ip="$1" tmp port lip lport resolved
+  local ip="$1" tmp sorted entry rc count=0
   mkdir -p "$RELAY_DIR"
   # 临时文件放在同一个目录：mv 是原子替换
   tmp="$(mktemp "${RELAY_DIR}/.relay-exits.XXXXXX")"
   if [[ -n "${WITH_EXITS:-}" ]]; then
     # 本次计划的清单是权威：计划里删掉的出口不会留下残留规则
-    # 清单里的地址可能是域名：nft 规则只认 IP，这里逐条解析
-    while read -r port lip lport; do
-      [[ -n "$port" ]] || continue
-      if [[ "$port" == "$WITH_LISTEN_PORT" ]]; then
-        resolved="$ip"
-      else
-        resolved="$(relay__resolve_ip "$lip")" || vp_fail E_RELAY_RESOLVE "无法解析落地机地址：${lip}"
+    # 在当前 shell 循环校验每项并写入临时文件（不在管道子 shell 内调用 vp_fail）
+    while IFS= read -r entry; do
+      rc=0
+      relay__parse_exit_entry "$entry" "$ip" || rc=$?
+      if ((rc == 2)); then
+        continue
       fi
-      printf '%s %s %s\n' "$port" "$resolved" "$lport"
-    done < <(printf '%s\n' "${WITH_EXITS//;/$'\n'}") | sort -n >"$tmp"
+      if ((rc == 3)); then
+        rm -f "$tmp"
+        vp_fail E_RELAY_EXITS "$RELAY_PARSE_ERR"
+      fi
+      if ((rc == 4)); then
+        rm -f "$tmp"
+        vp_fail E_RELAY_RESOLVE "$RELAY_PARSE_ERR"
+      fi
+      printf '%s\n' "$RELAY_PARSED_ENTRY" >>"$tmp"
+      count=$((count + 1))
+    done <<<"${WITH_EXITS//;/$'\n'}"
+    if ((count == 0)); then
+      rm -f "$tmp"
+      vp_fail E_RELAY_EXITS "出口清单为空或不包含有效出口"
+    fi
+    sorted="$(mktemp "${RELAY_DIR}/.relay-exits.XXXXXX")"
+    if ! sort -k1,1n -k2,2 -k3,3n -u "$tmp" >"$sorted"; then
+      rm -f "$tmp" "$sorted"
+      vp_fail E_RELAY_EXITS "出口清单排序失败"
+    fi
+    rm -f "$tmp"
+    mv "$sorted" "$(relay__exits_file)"
   else
     {
       relay__exits_read | awk -v p="$WITH_LISTEN_PORT" '$1 != p'
       printf '%s %s %s\n' "$WITH_LISTEN_PORT" "$ip" "$WITH_LANDING_PORT"
-    } | sort -n >"$tmp"
+    } | sed '/^[[:space:]]*$/d' | sort -k1,1n -k2,2 -k3,3n -u >"$tmp"
+    mv "$tmp" "$(relay__exits_file)"
   fi
-  mv "$tmp" "$(relay__exits_file)"
   chmod 600 "$(relay__exits_file)"
   # 计划里删掉的出口：中转机上残留的 ufw 放行规则也清掉（转发规则本身已随清单裁掉）
   relay__ufw_route_prune
@@ -95,32 +139,55 @@ relay__current_line() {
   if [[ -n "$ip" ]]; then
     printf '%s %s %s\n' "$WITH_LISTEN_PORT" "$ip" "$WITH_LANDING_PORT"
   else
-    relay__exits_read | awk -v p="$WITH_LISTEN_PORT" '$1 == p {print; exit}'
+    relay__exits_read | awk -v p="$WITH_LISTEN_PORT" '$1 == p && !f {print; f = 1}'
   fi
 }
 
-# 全部出口的行（其它出口的记录 + 本出口），按对外端口排序
+# 全部出口的期望清单（"对外端口 落地机IP 落地机端口"，排序去重，供 step_check / step_apply / step_verify 共用）。
+# WITH_EXITS 非空时直接解析 WITH_EXITS 作为权威清单；为空时退回合并磁盘旧文件与本出口。
+# 失败时返回非 0（不调用 vp_fail，可安全用于 $(...)）。
 relay__exits_lines() {
+  local ip="${1:-}" entry rc buf="" count=0
+  if [[ -n "${WITH_EXITS:-}" ]]; then
+    while IFS= read -r entry; do
+      rc=0
+      relay__parse_exit_entry "$entry" "$ip" || rc=$?
+      if ((rc == 2)); then
+        continue
+      fi
+      if ((rc != 0)); then
+        return 1
+      fi
+      buf+="${RELAY_PARSED_ENTRY}"$'\n'
+      count=$((count + 1))
+    done <<<"${WITH_EXITS//;/$'\n'}"
+    if ((count == 0)); then
+      return 1
+    fi
+    printf '%s' "$buf" | sort -k1,1n -k2,2 -k3,3n -u
+    return 0
+  fi
   {
     relay__exits_read | awk -v p="$WITH_LISTEN_PORT" '$1 != p'
-    relay__current_line "${1:-}"
-  } | sed '/^[[:space:]]*$/d' | sort -n
+    relay__current_line "$ip"
+  } | sed '/^[[:space:]]*$/d' | sort -k1,1n -k2,2 -k3,3n -u
 }
 
 # 规则集：按出口列表生成（多个落地机各一条 DNAT / masquerade 规则，共用一张表）
 # fib daddr type local：只改写目的地址是本机的包，避免本机上的容器访问外部同端口时被改写
 relay__ruleset() {
+  local lines port ip lport
+  lines="$(relay__exits_lines "${1:-}")" || return 1
   cat <<EOT
 # 由 vps-pilot 生成（relay-landing/relay-forward）
 table ip vps_pilot_relay {
   chain prerouting {
     type nat hook prerouting priority dstnat; policy accept;
 EOT
-  local port ip lport
   while read -r port ip lport; do
     [[ -n "$port" ]] || continue
     printf '    fib daddr type local meta l4proto { tcp, udp } th dport %s dnat ip to %s:%s\n' "$port" "$ip" "$lport"
-  done < <(relay__exits_lines "${1:-}")
+  done <<<"$lines"
   cat <<EOT
   }
   chain postrouting {
@@ -129,7 +196,7 @@ EOT
   while read -r port ip lport; do
     [[ -n "$port" ]] || continue
     printf '    ip daddr %s meta l4proto { tcp, udp } th dport %s masquerade\n' "$ip" "$lport"
-  done < <(relay__exits_lines "${1:-}")
+  done <<<"$lines"
   cat <<EOT
   }
 }
@@ -148,19 +215,23 @@ relay__ipt_rules() {
 
 # 全部出口的 iptables 放行规则（服务启动时插入）；第一个参数是本出口的落地机 IP
 relay__ipt_rules_all() {
-  local ip="$1" port lip lport
+  local ip="$1" lines port lip lport
+  lines="$(relay__exits_lines "$ip")" || return 1
   while read -r port lip lport; do
     [[ -n "$port" ]] || continue
     printf '%s\n' \
       "-d ${lip} -p tcp --dport ${lport} -m comment --comment ${RELAY_IPT_TAG} -j ACCEPT" \
       "-d ${lip} -p udp --dport ${lport} -m comment --comment ${RELAY_IPT_TAG} -j ACCEPT"
-  done < <(relay__exits_lines "$ip")
+  done <<<"$lines"
   printf '%s\n' "-m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment ${RELAY_IPT_TAG} -j ACCEPT"
 }
 
 # relay__unit <fw 方式> <本出口的落地机 IP>
 relay__unit() {
-  local mode="$1" ip="$2" rule
+  local mode="$1" ip="$2" rules="" rule
+  if [[ "$mode" == "iptables" ]]; then
+    rules="$(relay__ipt_rules_all "$ip")" || return 1
+  fi
   cat <<EOT
 [Unit]
 Description=vps-pilot relay forwarding (nftables)
@@ -176,8 +247,9 @@ EOT
   if [[ "$mode" == "iptables" ]]; then
     # iptables FORWARD 默认 DROP（Docker 等）：开机时插入放行规则，停止时删除
     while IFS= read -r rule; do
+      [[ -n "$rule" ]] || continue
       printf "ExecStartPost=/bin/sh -c 'iptables -C FORWARD %s || iptables -I FORWARD 1 %s'\n" "$rule" "$rule"
-    done < <(relay__ipt_rules_all "$ip")
+    done <<<"$rules"
   fi
   printf 'ExecStop=-/usr/sbin/nft delete table ip vps_pilot_relay\n'
   if [[ "$mode" == "iptables" ]]; then
@@ -212,18 +284,21 @@ relay__forward_ok() {
 
 # ufw：清掉不在本次清单里的出口的放行规则（计划里删掉出口时不留残留）
 relay__ufw_route_prune() {
-  local rec="${VP_STATE_DIR}/fw-route-allow" line ip port proto keep
+  local rec="${VP_STATE_DIR}/fw-route-allow" line ip rest port proto keep
   [[ -f "$rec" ]] || return 0
-  # 保留的落地机端口集合（前后加空格便于匹配）
-  keep=" $(relay__exits_read | awk '{print $3}' | tr '\n' ' ')"
+  # 保留的 "落地机IP:端口" 集合（前后加空格便于精确匹配，避免多出口共用同一 landingPort 时误保留）
+  keep=" $(relay__exits_read | awk '{print $2 ":" $3}' | tr '\n' ' ') "
   : >"$rec.keep"
   while read -r line; do
     [[ -n "$line" ]] || continue
-    ip="${line%% *}"; rest="${line#* }"; port="${rest%% *}"; proto="${rest##* }"
-    if [[ "$keep" == *" $port "* ]]; then
+    ip="${line%% *}"
+    rest="${line#* }"
+    port="${rest%% *}"
+    proto="${rest##* }"
+    if [[ "$keep" == *" ${ip}:${port} "* ]]; then
       printf '%s\n' "$line" >>"$rec.keep"
     else
-      fw_delete_route_allow "$ip" "$port" "$proto" || true
+      fw_delete_route_allow "$ip" "$port" "$proto" </dev/null || true
     fi
   done <"$rec"
   mv "$rec.keep" "$rec"
@@ -262,16 +337,20 @@ relay__flush_udp_conntrack() {
 }
 
 step_check() {
-  local ip mode
+  local ip mode expected_exits expected_nft expected_unit
   ip="$(relay__landing_ip || true)"
   [[ -n "$ip" ]] || return 1
   mode="$(relay__fw_mode)"
-  # 期望的规则集 = 已记录的其它出口 + 本出口（多出口时本出口还没记录时也不该判定为“已满足”）
-  [[ -f "$RELAY_NFT" && "$(cat "$RELAY_NFT")" == "$(relay__ruleset "$ip")" ]] &&
-    [[ -f "$RELAY_UNIT" && "$(cat "$RELAY_UNIT")" == "$(relay__unit "$mode" "$ip")" ]] &&
-    nft list table ip vps_pilot_relay >/dev/null 2>&1 &&
-    [[ "$(sysctl -n net.ipv4.ip_forward)" == "1" ]] &&
-    systemctl is-enabled --quiet vps-pilot-relay &&
+  expected_exits="$(relay__exits_lines "$ip")" || return 1
+  expected_nft="$(relay__ruleset "$ip")" || return 1
+  expected_unit="$(relay__unit "$mode" "$ip")" || return 1
+  # 期望的规则集：WITH_EXITS 非空时以计划清单为准（删除出口后会触发 apply 裁剪）；否则合并磁盘与本出口
+  [[ -f "$(relay__exits_file)" && "$(relay__exits_read)" == "$expected_exits" ]] &&
+    [[ -f "$RELAY_NFT" && "$(cat "$RELAY_NFT")" == "$expected_nft" ]] &&
+    [[ -f "$RELAY_UNIT" && "$(cat "$RELAY_UNIT")" == "$expected_unit" ]] &&
+    nft list table ip vps_pilot_relay </dev/null >/dev/null 2>&1 &&
+    [[ "$(sysctl -n net.ipv4.ip_forward </dev/null)" == "1" ]] &&
+    systemctl is-enabled --quiet vps-pilot-relay </dev/null &&
     relay__forward_ok "$ip" "$mode"
 }
 
@@ -317,23 +396,43 @@ step_apply() {
 }
 
 step_verify() {
-  local ip mode table egress
+  local ip mode table ip_re exits_lines egress_list="" lip seen_lips="" e
   ip="$(relay__landing_ip || true)"
   [[ -n "$ip" ]] || vp_fail E_RELAY_RESOLVE "无法解析落地机地址：${WITH_LANDING_ADDRESS}"
-  nft list table ip vps_pilot_relay >/dev/null 2>&1 || vp_fail E_RELAY_NOT_LOADED "转发规则没有加载"
-  [[ "$(sysctl -n net.ipv4.ip_forward)" == "1" ]] || vp_fail E_RELAY_FORWARD_OFF "ip_forward 没有开启"
+  nft list table ip vps_pilot_relay </dev/null >/dev/null 2>&1 || vp_fail E_RELAY_NOT_LOADED "转发规则没有加载"
+  [[ "$(sysctl -n net.ipv4.ip_forward </dev/null)" == "1" ]] || vp_fail E_RELAY_FORWARD_OFF "ip_forward 没有开启"
   table="$(nft list table ip vps_pilot_relay 2>/dev/null </dev/null)"
-  if ! grep -E 'l4proto \{ ?tcp, udp ?\}' <<<"$table" >/dev/null; then
+  if ! grep -E 'l4proto \{ ?"?tcp"?, ?"?udp"? ?\}' <<<"$table" >/dev/null; then
     vp_fail E_RELAY_NOT_LOADED "已加载的转发规则里没有同时覆盖 TCP 和 UDP 的 DNAT 规则"
+  fi
+  ip_re="${ip//./\\.}"
+  if ! grep -E "dport[[:space:]]+(\{[[:space:]]*)?\"?${WITH_LISTEN_PORT}\"?([[:space:]]*\})?[[:space:]].*dnat([[:space:]]+ip)?[[:space:]]+to[[:space:]]+\"?${ip_re}\"?[[:space:]]*:[[:space:]]*\"?${WITH_LANDING_PORT}\"?([^0-9]|\$)" <<<"$table" >/dev/null; then
+    vp_fail E_RELAY_NOT_LOADED "已加载的转发规则里缺少当前出口（${WITH_LISTEN_PORT} -> ${ip}:${WITH_LANDING_PORT}）的 DNAT 规则"
   fi
   mode="$(relay__fw_mode)"
   if ! relay__forward_ok "$ip" "$mode"; then
     vp_fail E_RELAY_FORWARD_BLOCKED "防火墙（${mode}）会拦截转发流量，但转发放行规则不存在"
   fi
   relay__landing_reachable "$ip" || vp_fail E_RELAY_LANDING_UNREACHABLE "中转机连不上落地机 ${ip}:${WITH_LANDING_PORT}"
-  egress="$(relay__egress_ip "$ip" || true)"
+  exits_lines="$(relay__exits_lines "$ip" || true)"
+  if [[ -z "$exits_lines" ]]; then
+    exits_lines="${WITH_LISTEN_PORT} ${ip} ${WITH_LANDING_PORT}"
+  fi
+  while read -r _ lip _; do
+    [[ -n "$lip" ]] || continue
+    case " ${seen_lips} " in
+      *" ${lip} "*) continue ;;
+    esac
+    seen_lips="${seen_lips:+${seen_lips} }${lip}"
+    e="$(relay__egress_ip "$lip" || true)"
+    [[ -n "$e" ]] || continue
+    case ",${egress_list}," in
+      *",${e},"*) ;;
+      *) egress_list="${egress_list:+${egress_list},}${e}" ;;
+    esac
+  done <<<"$exits_lines"
   vp_fact relay_landing_ip "$ip"
   vp_fact relay_listen_port "$WITH_LISTEN_PORT"
-  # 落地机看到的来源地址：放行名单要包含它（NAT / 多网卡时与中转机地址可能不同）
-  vp_fact relay_egress_ip "$egress"
+  # 落地机看到的来源地址（多出口多网卡时逗号分隔去重）：放行名单要包含它
+  vp_fact relay_egress_ip "$egress_list"
 }

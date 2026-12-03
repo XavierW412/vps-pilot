@@ -98,8 +98,8 @@ export async function cdnPrepare(ctx: RunContext, fetcher?: FetchLike) {
   const hostname = `${sub}.${cdn.domain}`;
   const log: string[] = [];
   const warnings: string[] = [];
-  // 域名一确定就记进密钥库并登记脱敏：之后任何一步失败，重跑都用同一个子域名（DNS 只会建一次，不会留下孤儿记录）
-  ctx.redactor.add('cdnHostname', hostname);
+  // 域名一确定就记进密钥库并登记脱敏（带角色前缀避免多出口互相覆盖）：之后任何一步失败，重跑都用同一个子域名
+  ctx.redactor.add(`${ctx.role}.cdnHostname`, hostname);
   if (prevHost !== hostname) {
     await ctx.vault.set(vkey(ctx, 'cdnHostname'), hostname);
     ctx.secrets.cdnHostname = hostname;
@@ -149,7 +149,7 @@ export async function cdnPrepare(ctx: RunContext, fetcher?: FetchLike) {
   let expires = reusableCert(ctx.secrets.cdnCert, ctx.secrets.cdnKey, hostname);
   if (expires) {
     log.push(`复用已有的 Origin CA 证书（主机名一致，到期 ${expires}）`);
-    addSecretValue(ctx.redactor, 'cdnKey', ctx.secrets.cdnKey);
+    addSecretValue(ctx.redactor, `${ctx.role}.cdnKey`, ctx.secrets.cdnKey);
   } else {
     try {
       const issued = await client.issueOriginCert(hostname, 5475, keygenImpl);
@@ -158,7 +158,7 @@ export async function cdnPrepare(ctx: RunContext, fetcher?: FetchLike) {
       // Cloudflare 的格式：2041-12-01 00:00:00 +0000 UTC
       const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/.exec(issued.expiresOn);
       expires = m ? `${m[1]}T${m[2]}Z` : issued.expiresOn;
-      addSecretValue(ctx.redactor, 'cdnKey', key);
+      addSecretValue(ctx.redactor, `${ctx.role}.cdnKey`, key);
       await ctx.vault.setMany({
         [vkey(ctx, 'cdnCert')]: cert,
         [vkey(ctx, 'cdnKey')]: key,

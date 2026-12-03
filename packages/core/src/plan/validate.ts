@@ -82,16 +82,15 @@ export function validatePlan(
       if (e.host === plan.hosts.relay) {
         errors.push(`出口 ${e.id} 的落地机不能是中转机自己`);
       }
+      if (plan.features.relayOwnNode && plan.hosts.relay && e.id === plan.hosts.relay) {
+        errors.push(
+          `开启“中转机自己的节点”时，出口 id 不能与中转机主机名（${plan.hosts.relay}）相同`,
+        );
+      }
       if (!plan.systemState[e.host]) {
         errors.push(`缺少主机的系统状态（fresh / existing）：${e.host}`);
       }
       if (e.cdn === 'true') {
-        if (plan.cdn?.subdomain && plan.exits.filter((x) => x.cdn === 'true').length > 1) {
-          errors.push(
-            '多个出口都开 CDN 时不能固定子域名（cdn.subdomain）：每个出口会拿到同一个域名，第二个必然冲突；' +
-              '请留空让工具按出口随机生成',
-          );
-        }
         if (!plan.features.cdn) {
           errors.push(`出口 ${e.id} 开了 CDN 备用入口，但计划里 features.cdn 没有打开`);
         }
@@ -99,6 +98,12 @@ export function validatePlan(
           errors.push(`出口 ${e.id} 开了 CDN 备用入口，需要填写域名（cdn.domain）`);
         }
       }
+    }
+    if (plan.cdn?.subdomain && plan.exits.filter((x) => x.cdn === 'true').length > 1) {
+      errors.push(
+        '多个出口都开 CDN 时不能固定子域名（cdn.subdomain）：每个出口会拿到同一个域名，第二个必然冲突；' +
+          '请留空让工具按出口随机生成',
+      );
     }
     if (plan.hosts.landing) errors.push('计划里同时写了 hosts.landing 和 exits，请只写一种');
   }

@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   writeFileSync,
 } from 'node:fs';
@@ -132,7 +133,7 @@ pkg_install() { echo "pkg_install $*" >>"$CASE/log"; }`;
     stub('ss', 'exit 0');
     stub(
       'nft',
-      'echo "nft $*" >>"$CASE/log"; if [ "$1" = list ]; then echo "meta l4proto { tcp, udp } th dport 24001 dnat"; fi',
+      'echo "nft $*" >>"$CASE/log"; if [ "$1" = list ]; then echo "fib daddr type local meta l4proto { tcp, udp } th dport 24001 dnat ip to 10.0.0.2:25001"; fi',
     );
     stub('systemctl', 'echo "systemctl $*" >>"$CASE/log"; exit 0');
     stub('sysctl', 'if [ "$1" = -n ]; then echo 1; else echo "sysctl $*" >>"$CASE/log"; fi');
@@ -245,6 +246,47 @@ exit 0`,
     });
     expect(resolve.out).toContain('E_RELAY_RESOLVE');
   });
+
+  it('step_verify：已加载表中缺少当前出口的监听端口或目标时失败；兼容带引号/空格的 nft 输出', () => {
+    commonStubs();
+    stub('ufw', 'echo "Status: inactive"');
+    stub('iptables', 'echo "-P FORWARD ACCEPT"');
+
+    // 缺少当前出口监听端口（只有 24002，没有 24001）
+    stub(
+      'nft',
+      'if [ "$1" = list ]; then echo "meta l4proto { tcp, udp } th dport 24002 dnat ip to 10.0.0.2:25001"; fi',
+    );
+    const missPort = run([RELAY], `${setup()}\nstep_verify`, relayEnv);
+    expect(missPort.status).not.toBe(0);
+    expect(missPort.out).toContain('E_RELAY_NOT_LOADED');
+
+    // 缺少目标 IP:端口（目标 IP 不一致）
+    stub(
+      'nft',
+      'if [ "$1" = list ]; then echo "meta l4proto { tcp, udp } th dport 24001 dnat ip to 10.0.0.9:25001"; fi',
+    );
+    const missIp = run([RELAY], `${setup()}\nstep_verify`, relayEnv);
+    expect(missIp.status).not.toBe(0);
+    expect(missIp.out).toContain('E_RELAY_NOT_LOADED');
+
+    // 缺少目标端口（目标端口不一致）
+    stub(
+      'nft',
+      'if [ "$1" = list ]; then echo "meta l4proto { tcp, udp } th dport 24001 dnat ip to 10.0.0.2:25009"; fi',
+    );
+    const missLport = run([RELAY], `${setup()}\nstep_verify`, relayEnv);
+    expect(missLport.status).not.toBe(0);
+    expect(missLport.out).toContain('E_RELAY_NOT_LOADED');
+
+    // 兼容带引号和空格的输出格式
+    stub(
+      'nft',
+      'if [ "$1" = list ]; then echo \'meta l4proto { "tcp", "udp" } th dport "24001" dnat to "10.0.0.2" : "25001"\'; fi',
+    );
+    const quoted = run([RELAY], `${setup()}\nstep_verify`, relayEnv);
+    expect(quoted.status, quoted.err).toBe(0);
+  });
 });
 
 describe.skipIf(!hasBash)('relay-forward：多个落地机（出口）', () => {
@@ -256,7 +298,7 @@ pkg_install() { echo "pkg_install $*" >>"$CASE/log"; }`;
     stub('ss', 'exit 0');
     stub(
       'nft',
-      'echo "nft $*" >>"$CASE/log"; if [ "$1" = list ]; then echo "meta l4proto { tcp, udp } th dport 24001 dnat"; fi',
+      'echo "nft $*" >>"$CASE/log"; if [ "$1" = list ]; then echo "fib daddr type local meta l4proto { tcp, udp } th dport 24001 dnat ip to 10.0.0.2:25001"; fi',
     );
     stub('systemctl', 'echo "systemctl $*" >>"$CASE/log"; exit 0');
     stub('sysctl', 'if [ "$1" = -n ]; then echo 1; else echo "sysctl $*" >>"$CASE/log"; fi');
@@ -300,6 +342,8 @@ step_apply`,
 
   it('计划里删掉的出口：残留的转发规则会被裁掉', () => {
     commonStubs();
+    stub('ufw', 'echo "Status: inactive"');
+    stub('iptables', 'echo "-P FORWARD ACCEPT"');
     // 机器上有历史残留（两个出口），新计划只剩一个
     const r = run(
       [RELAY],
@@ -312,6 +356,125 @@ step_apply`,
     expect(exitsFile(r.dir)).toContain('24001 10.0.0.2 25001');
     expect(exitsFile(r.dir)).not.toContain('24002');
     expect(nftFile(r.dir)).not.toContain('24002');
+  });
+
+  it('删除出口后重跑 step_check 返回非 0，走 vp_main 进入 step_apply 裁剪残留规则', () => {
+    commonStubs();
+    stub('ufw', 'echo "Status: inactive"');
+    stub('iptables', 'echo "-P FORWARD ACCEPT"');
+    stub(
+      'nft',
+      'echo "nft $*" >>"$CASE/log"; if [ "$1" = list ]; then cat "$CASE/etc/relay.nft"; fi',
+    );
+    const r = run(
+      [RELAY],
+      `${setup()}
+# 先按两个出口部署完成
+WITH_EXITS='24001 10.0.0.2 25001;24002 10.0.0.3 25001'
+step_apply
+step_check && echo BEFORE_OK
+# 删除第二个出口后，step_check 必须返回非 0，不能误判 satisfied
+WITH_EXITS='24001 10.0.0.2 25001'
+if step_check; then echo UNEXPECTED_CHECK_OK; else echo AFTER_DELETE_CHECK_FAIL; fi
+# 走完整 vp_main 会进入 step_apply 裁剪旧规则并输出 ::result::ok
+vp_main`,
+      relayEnv,
+    );
+    expect(r.status, r.err).toBe(0);
+    expect(r.out).toContain('BEFORE_OK');
+    expect(r.out).toContain('AFTER_DELETE_CHECK_FAIL');
+    expect(r.out).not.toContain('UNEXPECTED_CHECK_OK');
+    expect(r.out).toContain('::result::ok');
+    expect(r.out).not.toContain('::result::satisfied');
+    expect(exitsFile(r.dir).trim()).toBe('24001 10.0.0.2 25001');
+    expect(nftFile(r.dir)).toContain('th dport 24001 dnat ip to 10.0.0.2:25001');
+    expect(nftFile(r.dir)).not.toContain('24002');
+    expect(nftFile(r.dir)).not.toContain('10.0.0.3');
+  });
+
+  it('ufw 模式下两台不同 IP 共用同一 landingPort：删掉一台只删被删 IP 的 ufw 规则，保留另一台', () => {
+    commonStubs();
+    stub('iptables', 'echo "-P FORWARD ACCEPT"');
+    stub(
+      'ufw',
+      `echo "ufw $*" >>"$CASE/log"
+case "$1" in
+  status) echo "Status: active"; [ -f "$CASE/rules" ] && cat "$CASE/rules" ;;
+  route) [ "$2" = allow ] && echo "$6 $8/$4          ALLOW FWD   Anywhere" >>"$CASE/rules" ;;
+esac
+exit 0`,
+    );
+    const r = run(
+      [RELAY],
+      `${setup()}
+mkdir -p "$VP_STATE_DIR"
+printf '10.0.0.2 25001 tcp\n10.0.0.2 25001 udp\n10.0.0.3 25001 tcp\n10.0.0.3 25001 udp\n' >"$VP_STATE_DIR/fw-route-allow"
+printf '10.0.0.2 25001/tcp          ALLOW FWD   Anywhere\n10.0.0.2 25001/udp          ALLOW FWD   Anywhere\n10.0.0.3 25001/tcp          ALLOW FWD   Anywhere\n10.0.0.3 25001/udp          ALLOW FWD   Anywhere\n' >"$CASE/rules"
+rest=GLOBAL_REST
+step_apply
+echo "REST_AFTER=$rest"`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001' },
+    );
+    expect(r.status, r.err).toBe(0);
+    // rest 已声明为 local，不能覆盖外层变量
+    expect(r.out).toContain('REST_AFTER=GLOBAL_REST');
+    const log = readFileSync(join(r.dir, 'log'), 'utf8');
+    expect(log).toContain('ufw --force route delete allow proto tcp to 10.0.0.3 port 25001');
+    expect(log).toContain('ufw --force route delete allow proto udp to 10.0.0.3 port 25001');
+    expect(log).not.toContain('route delete allow proto tcp to 10.0.0.2');
+    expect(log).not.toContain('route delete allow proto udp to 10.0.0.2');
+    const rec = readFileSync(join(r.dir, 'state', 'fw-route-allow'), 'utf8')
+      .trim()
+      .split('\n');
+    expect(rec).toEqual(['10.0.0.2 25001 tcp', '10.0.0.2 25001 udp']);
+  });
+
+  it('WITH_EXITS 含非法项时报错退出且不在目录遗留临时文件', () => {
+    commonStubs();
+    stub('ufw', 'echo "Status: inactive"');
+    stub('iptables', 'echo "-P FORWARD ACCEPT"');
+
+    // 格式非法项
+    const badFmt = run([RELAY], `${setup()}\nstep_apply`, {
+      ...relayEnv,
+      WITH_EXITS: '24001 10.0.0.2 25001;not-a-valid-exit',
+    });
+    expect(badFmt.status).not.toBe(0);
+    expect(badFmt.out).toContain('E_RELAY_EXITS');
+    expect(
+      readdirSync(join(badFmt.dir, 'etc')).filter((f) => f.startsWith('.relay-exits.')),
+    ).toEqual([]);
+
+    // 域名无法解析
+    const badDns = run([RELAY], `${setup()}\ngetent() { return 2; }\nstep_apply`, {
+      ...relayEnv,
+      WITH_EXITS: '24001 10.0.0.2 25001;24002 nope.invalid 25001',
+    });
+    expect(badDns.status).not.toBe(0);
+    expect(badDns.out).toContain('E_RELAY_RESOLVE');
+    expect(
+      readdirSync(join(badDns.dir, 'etc')).filter((f) => f.startsWith('.relay-exits.')),
+    ).toEqual([]);
+  });
+
+  it('多出口多网卡时 step_verify 汇总全部出口的 relay_egress_ip（逗号分隔去重）', () => {
+    commonStubs();
+    stub('ufw', 'echo "Status: inactive"');
+    stub('iptables', 'echo "-P FORWARD ACCEPT"');
+    stub(
+      'ip',
+      `case "$4" in
+  1.2.3.4) echo "1.2.3.4 via 192.6.121.1 dev eth0 src 192.6.121.92 uid 0" ;;
+  10.0.0.2) echo "10.0.0.2 via 10.0.0.1 dev eth1 src 10.0.0.5 uid 0" ;;
+  *) echo "$4 via 192.6.121.1 dev eth0 src 192.6.121.92 uid 0" ;;
+esac`,
+    );
+    const r = run([RELAY], `${setup()}\nstep_verify`, {
+      ...relayEnv,
+      WITH_EXITS: '24001 10.0.0.2 25001;24002 1.2.3.4 25001;24003 5.6.7.8 25002',
+    });
+    expect(r.status, r.err).toBe(0);
+    expect(r.out).toContain('::fact::relay_egress_ip=10.0.0.5,192.6.121.92');
   });
 });
 
@@ -361,6 +524,26 @@ describe.skipIf(!hasBash)('landing-allow-relay：规则文本', () => {
     expect(set({ WITH_LANDING_ADDRESS: '8.8.8.8', WITH_RELAY_EGRESS_IP: '10.0.0.1' })).toBe(
       '10.0.0.1',
     );
+  });
+
+  it('WITH_RELAY_EGRESS_IP 含逗号分隔多个地址（公网 + 私网）：公网落地机只放行公网项，私网落地机同时放行两项', () => {
+    const set = (extra: Record<string, string>) =>
+      run([ALLOW], 'allow__relay_set', {
+        ...env,
+        WITH_RELAY_EGRESS_IP: '192.6.121.92,10.0.0.5',
+        ...extra,
+      }).out;
+    // 公网落地机：只放行公网项 192.6.121.92，过滤私网项 10.0.0.5
+    expect(set({ WITH_LANDING_ADDRESS: '8.8.8.8' })).toBe('10.0.0.1, 192.6.121.92');
+    // 私网落地机：同时放行两项
+    expect(set({ WITH_LANDING_ADDRESS: '10.0.0.2' })).toBe('10.0.0.1, 192.6.121.92, 10.0.0.5');
+    // 支持空格、重复项、忽略非法项
+    expect(
+      set({
+        WITH_LANDING_ADDRESS: '10.0.0.2',
+        WITH_RELAY_EGRESS_IP: ' 192.6.121.92, not-an-ip, 10.0.0.5, 192.6.121.92 ',
+      }),
+    ).toBe('10.0.0.1, 192.6.121.92, 10.0.0.5');
   });
 
   it('公网地址与配置地址不一致时 apply 警告', () => {

@@ -41,7 +41,7 @@ function allEntries(plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'
     // 多出口：每个落地机一组入口（经中转 / 直连 / CDN 备用），外加中转机自己的节点
     const total = exits.length;
     for (const ex of exits) {
-      const role = exitRoleName(ex.id, total);
+      const role = exitRoleName(ex.id, total, true);
       out.push(
         {
           id: `${ex.id}-reality-via-relay`,

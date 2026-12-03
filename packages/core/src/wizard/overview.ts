@@ -141,7 +141,7 @@ export function buildOverview(
       ? { id: h.id, address: h.address, sshPort: String(h.sshPort), username: h.username }
       : {};
   };
-  const tctx = (role: string): TemplateContext => ({
+  const tctx = (role: string, exitRole?: string): TemplateContext => ({
     inputs,
     facts: {},
     lock: scheme.lock,
@@ -151,7 +151,7 @@ export function buildOverview(
     roleFacts: {},
     security: securityTemplateValues(plan.security, layout.hosts[role] as string),
     features: featuresTemplateValues(plan.features),
-    exit: exitFieldsOf(layout, role),
+    exit: exitFieldsOf(layout, exitRole ?? role, hosts),
   });
 
   const perRole: Record<string, { steps: OverviewStep[]; estimateSec: number }> =
@@ -160,18 +160,23 @@ export function buildOverview(
   for (const stage of scheme.stages) {
     let stageMax = 0;
     for (const role of stageRoles(stage, scheme, layout)) {
-      const ctx = tctx(role);
-      const stageVerdict = evalStatic(stage.whenRaw, ctx);
-      if (stageVerdict === 'no') continue;
+      const iterations: Array<string | undefined> = stage.forEach
+        ? (layout.groups[stage.forEach] ?? [])
+        : [undefined];
       let roleSec = 0;
-      for (const step of stage.steps) {
-        const v = both(stageVerdict, evalStatic(step.whenRaw, ctx));
-        if (v === 'no') continue;
-        const entry = perRole[role] as { steps: OverviewStep[]; estimateSec: number };
-        entry.steps.push(toOverviewStep(step, v === 'maybe'));
-        const sec = step.estimateSec ?? DEFAULT_STEP_SEC;
-        entry.estimateSec += sec;
-        roleSec += sec;
+      for (const exitRole of iterations) {
+        const ctx = tctx(role, exitRole);
+        const stageVerdict = evalStatic(stage.whenRaw, ctx);
+        if (stageVerdict === 'no') continue;
+        for (const step of stage.steps) {
+          const v = both(stageVerdict, evalStatic(step.whenRaw, ctx));
+          if (v === 'no') continue;
+          const entry = perRole[role] as { steps: OverviewStep[]; estimateSec: number };
+          entry.steps.push(toOverviewStep(step, v === 'maybe'));
+          const sec = step.estimateSec ?? DEFAULT_STEP_SEC;
+          entry.estimateSec += sec;
+          roleSec += sec;
+        }
       }
       stageMax = Math.max(stageMax, roleSec);
     }
@@ -263,6 +268,7 @@ export function buildOverview(
 function exitFieldsOf(
   layout: ReturnType<typeof layoutFor>,
   role: string,
+  hosts: Record<string, HostRecord>,
 ): Record<string, string> | undefined {
   const found = layout.exits.find((e) => e.role === role);
   if (!found) return undefined;
@@ -270,6 +276,7 @@ function exitFieldsOf(
     id: found.spec.id,
     role: found.role,
     host: found.spec.host,
+    address: hosts[found.spec.host]?.address ?? '',
     relayPort: found.spec.relayPort,
     direct: found.spec.direct,
     cdn: found.spec.cdn,

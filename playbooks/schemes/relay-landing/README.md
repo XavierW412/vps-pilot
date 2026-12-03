@@ -52,7 +52,7 @@
 - **check**：规则文件与 unit 一致、表已加载、ip_forward=1、服务已启用。
 - **apply 前置检查**：中转机本地没有程序占用该端口；中转机能连上落地机。
 - **verify**：表已加载、ip_forward=1、中转机能连上落地机；FORWARD 放行规则真实存在。
-- **错误码**：`E_RELAY_RESOLVE`、`E_PORT_IN_USE`、`E_RELAY_LANDING_UNREACHABLE`、`E_RELAY_NFT`、`E_RELAY_NOT_LOADED`、`E_RELAY_FORWARD_OFF`、`E_RELAY_FORWARD_BLOCKED`
+- **错误码**：`E_RELAY_RESOLVE`、`E_RELAY_EXITS`、`E_PORT_IN_USE`、`E_RELAY_LANDING_UNREACHABLE`、`E_RELAY_NFT`、`E_RELAY_NOT_LOADED`、`E_RELAY_FORWARD_OFF`、`E_RELAY_FORWARD_BLOCKED`
 
 ### landing-allow-relay（落地机）
 

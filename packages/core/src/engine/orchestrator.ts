@@ -557,10 +557,11 @@ export class Orchestrator {
     // 复用上次状态时，任何角色换了主机都要求重新开始：别的角色的步骤可能用过它的地址或事实
     // （例如中转机转发到落地机地址），只清掉被换角色的进度会让这些步骤被错误地跳过。
     if (reuse) {
-      const changed = roles.filter((role) => previous.hosts[role] !== layout.hosts[role]);
+      const allRoles = [...new Set([...roles, ...Object.keys(previous.hosts)])];
+      const changed = allRoles.filter((role) => previous.hosts[role] !== layout.hosts[role]);
       if (changed.length) {
         const detail = changed
-          .map((r) => `${r}：${previous.hosts[r] ?? '（无）'} → ${layout.hosts[r]}`)
+          .map((r) => `${r}：${previous.hosts[r] ?? '（无）'} → ${layout.hosts[r] ?? '（无）'}`)
           .join('；');
         throw new Error(`计划里的主机变了（${detail}），不能续跑，请用 --fresh 重新开始`);
       }
@@ -692,9 +693,9 @@ export class Orchestrator {
       type: 'run_start',
       scheme: scheme.def.id,
       schemeVersion: scheme.def.version,
-      host: Object.values(plan.hosts).join(','),
+      host: Object.values(layout.hosts).join(','),
       plan: plan.name,
-      hosts: { ...plan.hosts },
+      hosts: { ...layout.hosts },
       options: {
         resume: Boolean(opts.resume),
         from: opts.from,

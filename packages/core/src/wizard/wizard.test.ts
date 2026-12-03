@@ -13,6 +13,7 @@ import {
   buildTree,
   type Draft,
   defaultPlanName,
+  draftToPlan,
   newDraft,
   suggestedPorts,
   suggestSshPort,
@@ -595,6 +596,7 @@ describe('向导：中转 + 落地', () => {
     });
     const { plan } = await runRelay({}, ctx);
     expect(plan.inputs.landingPort).toBe('8443');
+    expect(plan.exits?.[0]?.relayPort).toBe('443');
     expect(calls.every((h) => h.relay && h['landing:landing1'])).toBe(true);
     // 状态属于另一组主机组合（h2 / h1）：不沿用
     const swapped = ctxRelay({
@@ -707,13 +709,93 @@ describe('向导：中转 + 落地', () => {
     const { plan, asked } = await runRelay({
       securityMode: 'custom',
       'security:sshPort:relay': '12000',
-      'security:sshPort:landing': '13000',
+      'security:sshPort:landing1': '13000',
     });
     expect(asked).not.toContain('security:sshPort');
-    // 两台机器各问一次，端口互不相同（具体值随流程变化）
-    expect(Object.keys(plan.security.sshPorts).sort()).toEqual(['h1', 'h2']);
-    expect(plan.security.sshPorts.h1).not.toBe(plan.security.sshPorts.h2);
+    expect(plan.security.sshPorts).toEqual({ h1: 12000, h2: 13000 });
     expect(plan.security.sshPort).toBe(12000);
+  });
+
+  it('多出口自定义端口：不问全局 relayPort，并拦下与落地机 2 SSH 端口冲突的 landingPort', async () => {
+    const { plan, asked } = await runRelay({
+      'relay:exitCount:relay-landing': '2',
+      'host:relay-landing:landing1': 'h2',
+      'host:relay-landing:landing2': 'h3',
+      securityMode: 'custom',
+      'security:sshPort:relay': '12000',
+      'security:sshPort:landing1': '13000',
+      'security:sshPort:landing2': '25000',
+      'ports:custom': true,
+      'ports:input:relay-landing:landingPort': '25001',
+    });
+    expect(asked).not.toContain('ports:input:relay-landing:relayPort');
+    expect(asked).toContain('ports:input:relay-landing:landingPort');
+    expect(plan.inputs.landingPort).toBe('25001');
+    expect(plan.inputs.relayPort).toBeUndefined();
+
+    // 验证校验函数：填落地机 2 的 SSH 端口 25000 会被拦下
+    const ctx = ctxRelay();
+    const landingNode = buildTree(ctx).find(
+      (n) => n.id === 'ports:input:relay-landing:landingPort',
+    ) as Extract<WizardNode, { kind: 'text' }>;
+    const draft: Draft = {
+      ...newDraft(),
+      topology: 'relay',
+      scheme: 'relay-landing',
+      hosts: { relay: 'h1', landing1: 'h2', landing2: 'h3' },
+      exits: [
+        { id: 'landing1', host: 'h2', direct: false, cdn: false },
+        { id: 'landing2', host: 'h3', direct: false, cdn: true },
+      ],
+      securityMode: 'custom',
+      customPorts: true,
+      security: {
+        ...newDraft().security,
+        sshPort: 12000,
+        sshPorts: { h1: 12000, h2: 13000, h3: 25000 },
+      },
+      inputs: { cdnPort: '2087' },
+    };
+    expect(landingNode.validate?.('25000', draft, ctx)).toMatch(/SSH 端口/);
+    expect(landingNode.validate?.('2087', draft, ctx)).toMatch(/不能重复/);
+    expect(landingNode.validate?.('25001', draft, ctx)).toBeUndefined();
+  });
+
+  it('draftToPlan：多出口 features.cdn 与 exits 一致，并沿用上次部署记录的旧 relayPort', () => {
+    const baseDraft: Draft = {
+      ...newDraft(),
+      name: 'relay-cdn-consistency',
+      topology: 'relay',
+      scheme: 'relay-landing',
+      hosts: { relay: 'h1', landing1: 'h2', landing2: 'h3' },
+      exits: [
+        { id: 'landing1', host: 'h2', direct: false, cdn: false },
+        { id: 'landing2', host: 'h3', direct: false, cdn: false },
+      ],
+      systemState: { h1: 'fresh', h2: 'fresh', h3: 'fresh' },
+      // 模拟用户曾开启过某个出口的 CDN（残留 features.cdn = true 与 cdnDomain），随后关闭了所有出口的 CDN
+      features: { cdn: true, relayOwnNode: false },
+      cdnDomain: 'example.com',
+    };
+    const planNoCdn = draftToPlan(baseDraft, ctxRelay());
+    expect(planNoCdn.features.cdn).toBe(false);
+    expect(planNoCdn.cdn).toBeUndefined();
+
+    // 通过 previousExitPorts 沿用上次各出口的旧 relayPort
+    const ctxWithPrev = ctxRelay({
+      previousExitPorts: (schemeId, hosts) =>
+        schemeId === 'relay-landing' &&
+        hosts.relay === 'h1' &&
+        hosts['landing:landing1'] === 'h2' &&
+        hosts['landing:landing2'] === 'h3'
+          ? { landing1: '18443', landing2: '19443' }
+          : undefined,
+    });
+    const planReused = draftToPlan(baseDraft, ctxWithPrev);
+    expect(planReused.exits?.map((e) => [e.id, e.relayPort])).toEqual([
+      ['landing1', '18443'],
+      ['landing2', '19443'],
+    ]);
   });
 
   it('不用密钥登录：sshPorts 清空、端口 22', async () => {

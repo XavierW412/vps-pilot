@@ -159,7 +159,11 @@ export function udpProbeNote(ctx: RunContext): string[] {
  * 本机网络不通（代理、回环、被墙）不等于落地机的直连入口不可用，
  * 所以这里只提示，让维护者自己决定要不要在云厂商安全组放行。
  */
-registerLocalAction('client-probe-direct', async (ctx, _step, withParams) => {
+export async function clientProbeDirect(
+  ctx: RunContext,
+  _step: unknown,
+  withParams: Record<string, string>,
+) {
   const node = realityNode(ctx, withParams);
   if (!Number.isInteger(node.port) || node.port <= 0) {
     return failed('E_CLIENT_PROBE', '缺少连接端口（with.port 或 with.inboundPort）');
@@ -184,7 +188,11 @@ registerLocalAction('client-probe-direct', async (ctx, _step, withParams) => {
     });
   }
   return outcome('ok', { facts: { client_probe_direct: 'ok' }, warnings: [], log: [tls.detail] });
-});
+}
+
+registerLocalAction('client-probe-direct', (ctx, step, withParams) =>
+  clientProbeDirect(ctx, step, withParams),
+);
 
 registerLocalAction('client-probe', async (ctx, _step, withParams) => {
   const node = realityNode(ctx, withParams);
@@ -296,7 +304,15 @@ export function multiExitSpecs(
     const entries: ClientExitSpec['entries'] = [];
 
     // 经中转：连中转机的转发端口，出口 IP 是这台落地机
-    if (relayHost && sec.clientUuid && sec.realityPublicKey && sec.realityShortId) {
+    const relayPort = Number(ex.spec.relayPort);
+    if (
+      relayHost &&
+      Number.isInteger(relayPort) &&
+      relayPort > 0 &&
+      sec.clientUuid &&
+      sec.realityPublicKey &&
+      sec.realityShortId
+    ) {
       const reality = realityNode(
         ctx,
         {},
@@ -312,7 +328,15 @@ export function multiExitSpecs(
     }
 
     // 直连：连落地机自己的地址和节点端口
-    if (isTruthy(ex.spec.direct) && host && sec.clientUuid && sec.realityPublicKey) {
+    if (
+      isTruthy(ex.spec.direct) &&
+      host &&
+      Number.isInteger(landingPort) &&
+      landingPort > 0 &&
+      sec.clientUuid &&
+      sec.realityPublicKey &&
+      sec.realityShortId
+    ) {
       const reality = realityNode(
         ctx,
         {},
@@ -337,35 +361,54 @@ export function multiExitSpecs(
       if (cdn) entries.push({ kind: 'cdn', label: 'CDN 备用', cdn });
     }
 
-    specs.push({ id: ex.spec.id, name: ex.spec.id, entries });
+    if (entries.length > 0) specs.push({ id: ex.spec.id, name: ex.spec.id, entries });
   }
 
   // 中转机自己的节点（出口 IP 是中转机）
   if (isTruthy(withParams.ownEnabled ?? 'false') && relayRole && relayHost) {
     const ownPort = Number(ctx.state.inputs[withParams.ownPortInput ?? 'relayOwnPort']);
-    const reality = realityNode(
-      ctx,
-      {},
-      {
-        server: relayHost.address,
-        port: String(ownPort),
-        exitRole: relayRole,
-        name: relayHost.id,
-      },
-    );
-    const hy2 = hysteria2NodeFor(ctx, reality, relayRole);
-    specs.push({
-      id: relayHost.id,
-      name: relayHost.id,
-      entries: [{ kind: 'reality', label: '直连', reality, hysteria2: hy2 }],
-    });
+    const ownSec = secretsOfRole(ctx, relayRole);
+    if (
+      Number.isInteger(ownPort) &&
+      ownPort > 0 &&
+      ownSec.clientUuid &&
+      ownSec.realityPublicKey &&
+      ownSec.realityShortId
+    ) {
+      const reality = realityNode(
+        ctx,
+        {},
+        {
+          server: relayHost.address,
+          port: String(ownPort),
+          exitRole: relayRole,
+          name: relayHost.id,
+        },
+      );
+      const hy2 = hysteria2NodeFor(ctx, reality, relayRole);
+      // 兜底防重名：避免中转自有节点组名与某个出口 id 冲突
+      const usedIds = new Set(specs.map((s) => s.id));
+      let ownId = relayHost.id;
+      let ownName = relayHost.id;
+      if (usedIds.has(ownId)) {
+        ownId = `${relayHost.id}-own`;
+        for (let n = 2; usedIds.has(ownId); n++) ownId = `${relayHost.id}-own-${n}`;
+        ownName = relayExitName(relayHost.id);
+      }
+      specs.push({
+        id: ownId,
+        name: ownName,
+        entries: [{ kind: 'reality', label: '直连', reality, hysteria2: hy2 }],
+      });
+    }
   }
   return specs;
 }
 
 /** 多出口的导出（写到输出目录，返回 ok）。 */
-async function exportMulti(ctx: RunContext, withParams: Record<string, string>) {
+export async function exportMulti(ctx: RunContext, withParams: Record<string, string>) {
   const specs = multiExitSpecs(ctx, withParams);
+  if (!specs.length) return failed('E_EXPORT', '没有可导出的入口');
   const exits = buildClientExitsFrom(specs);
   const entries = exits.flatMap((e) => e.entries);
   if (!entries.length) return failed('E_EXPORT', '没有可导出的入口');

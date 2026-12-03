@@ -130,4 +130,26 @@ describe('多出口计划：危险组合', () => {
     const p = plan({ hosts: { relay: 'h-relay', landing: 'h-lisa' } });
     expect(validatePlan(p, scheme, hosts).join()).toMatch(/只写一种/);
   });
+
+  it('开启 relayOwnNode 时出口 id 与中转机主机名相同则报错', () => {
+    const p = plan({
+      exits: [{ id: 'h-relay', host: 'h-rack', relayPort: '24001', direct: 'false', cdn: 'false' }],
+      systemState: { 'h-relay': 'fresh', 'h-rack': 'fresh' },
+      features: { cdn: false, relayOwnNode: true },
+      cdn: undefined,
+    });
+    expect(validatePlan(p, scheme, hosts).join()).toMatch(/不能与中转机主机名（h-relay）相同/);
+  });
+
+  it('多个出口都开 CDN 且固定 cdn.subdomain 时只报一条错误（不重复报错）', () => {
+    const p = plan({
+      exits: [
+        { id: 'rack', host: 'h-rack', relayPort: '24001', direct: 'false', cdn: 'true' },
+        { id: 'lisa', host: 'h-lisa', relayPort: '24002', direct: 'false', cdn: 'true' },
+      ],
+      cdn: { domain: 'example.com', subdomain: 'static-1234' },
+    });
+    const subErrors = validatePlan(p, scheme, hosts).filter((e) => e.includes('cdn.subdomain'));
+    expect(subErrors).toHaveLength(1);
+  });
 });

@@ -293,3 +293,91 @@ describe('buildOverview：只显示方案声明支持的入口', () => {
     expect(o.openPorts[0]?.tcp).toEqual([2053, 12345, 23456]);
   });
 });
+
+describe('buildOverview：多出口 relay-landing', () => {
+  const relayScheme = loadScheme('relay-landing');
+  const relayHosts: Record<string, HostRecord> = {
+    'h-relay': { ...host, id: 'h-relay', address: '198.51.100.1' },
+    'h-rack': { ...host, id: 'h-rack', address: '203.0.113.10' },
+    'h-lisa': { ...host, id: 'h-lisa', address: '203.0.113.20' },
+  };
+
+  it('显式 exits 只有 1 个出口（开 direct + cdn）：openPorts 与直连入口 connectHostId / connectAddress 正确', () => {
+    const p = PlanSchema.parse({
+      schemaVersion: 2,
+      name: 'one-exit',
+      topology: 'relay',
+      scheme: 'relay-landing',
+      hosts: { relay: 'h-relay' },
+      exits: [{ id: 'rack', host: 'h-rack', relayPort: '24001', direct: 'true', cdn: 'true' }],
+      systemState: { 'h-relay': 'fresh', 'h-rack': 'fresh' },
+      security: { sshPort: 10001, sshPorts: { 'h-relay': 10001, 'h-rack': 10002 } },
+      features: { cdn: true, relayOwnNode: false },
+      cdn: { domain: 'example.com' },
+      inputs: { landingPort: '25001', cdnPort: '2087' },
+    });
+    const o = buildOverview(p, relayScheme, relayHosts);
+    const landingPorts = o.openPorts.find((x) => x.role === 'landing:rack');
+    expect(landingPorts).toEqual({
+      role: 'landing:rack',
+      hostId: 'h-rack',
+      address: '203.0.113.10',
+      tcp: [2087, 10002, 25001],
+      udp: [25001],
+      cloudflareOnly: [2087],
+    });
+    const directEntries = o.entries.filter((e) => e.id.includes('-direct'));
+    expect(directEntries).toHaveLength(2);
+    for (const d of directEntries) {
+      expect(d.connectRole).toBe('landing:rack');
+      expect(d.connectHostId).toBe('h-rack');
+      expect(d.connectAddress).toBe('203.0.113.10');
+      expect(d.port).toBe('25001');
+    }
+  });
+
+  it('展开 stage.forEach：按出口统计 relay-forward 与各探测步骤，关闭 direct/cdn 时不误报 maybe', () => {
+    const p = PlanSchema.parse({
+      schemaVersion: 2,
+      name: 'two-exits',
+      topology: 'relay',
+      scheme: 'relay-landing',
+      hosts: { relay: 'h-relay' },
+      exits: [
+        { id: 'rack', host: 'h-rack', relayPort: '24001', direct: 'true', cdn: 'true' },
+        { id: 'lisa', host: 'h-lisa', relayPort: '24002', direct: 'false', cdn: 'false' },
+      ],
+      systemState: { 'h-relay': 'fresh', 'h-rack': 'fresh', 'h-lisa': 'fresh' },
+      security: { sshKeyLogin: false, disablePassword: false, sshPort: 22 },
+      features: { cdn: true, relayOwnNode: false },
+      cdn: { domain: 'example.com' },
+      inputs: { landingPort: '25001', cdnPort: '2087' },
+    });
+    const o = buildOverview(p, relayScheme, relayHosts);
+    const relaySteps = o.hosts.find((h) => h.role === 'relay')?.steps ?? [];
+    const count = (suffix: string) => relaySteps.filter((s) => s.key.endsWith(suffix));
+    expect(count('/relay-forward')).toHaveLength(2);
+    expect(count('/client-probe')).toHaveLength(2);
+    expect(count('/client-probe-direct')).toHaveLength(1);
+    expect(count('/client-probe-direct')[0]?.maybe).toBe(false);
+    expect(count('/cdn-probe')).toHaveLength(1);
+    expect(count('/cdn-probe')[0]?.maybe).toBe(false);
+
+    // 两个出口都不开 direct / cdn：不应包含 client-probe-direct 与 cdn-probe（无 maybe 误报）
+    const pOff = PlanSchema.parse({
+      ...p,
+      exits: [
+        { id: 'rack', host: 'h-rack', relayPort: '24001', direct: 'false', cdn: 'false' },
+        { id: 'lisa', host: 'h-lisa', relayPort: '24002', direct: 'false', cdn: 'false' },
+      ],
+      features: { cdn: false, relayOwnNode: false },
+      cdn: undefined,
+    });
+    const oOff = buildOverview(pOff, relayScheme, relayHosts);
+    const offSteps = oOff.hosts.find((h) => h.role === 'relay')?.steps ?? [];
+    expect(offSteps.filter((s) => s.key.endsWith('/relay-forward'))).toHaveLength(2);
+    expect(offSteps.filter((s) => s.key.endsWith('/client-probe'))).toHaveLength(2);
+    expect(offSteps.filter((s) => s.key.endsWith('/client-probe-direct'))).toHaveLength(0);
+    expect(offSteps.filter((s) => s.key.endsWith('/cdn-probe'))).toHaveLength(0);
+  });
+});

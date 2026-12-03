@@ -63,6 +63,7 @@
 | D55 | 后台三件套的边界                                  | 本地界面（P8，`vps-pilot ui`）= 只监听 127.0.0.1 + 一次性启动 Token → HttpOnly / SameSite=Strict 会话 cookie + Host / Origin / CSRF 检查，只是 CLI 的另一个外壳（同一决策树、同一编排器，进度经 `Ui` 接口推给前端）；常驻服务（P9）另做，不复用界面的启动 Token；服务端（P10）只接收用户主动上报的脱敏数据，不下发指令、不碰 VPS 凭据。契约见 docs/specs/ui-api.md                                                                                                                                  |
 | D56 | 常驻服务只做本机轻量巡检                          | 不读密钥库、不登录 VPS；Reality 测 TCP + TLS、CDN 测 TLS + HTTPS（CF 回源失败算失败）、SSH 只测 TCP、UDP 不测；直连与 SSH 都超时而 CDN 通才报“疑似被墙”；全部失败再测参照点，参照也不通才视为本机断网。见 README 的 daemon 一节                                                                                                                                                                                                                                                                     |
 | D57 | 服务端边界：只收主动上报的脱敏数据                | `packages/server`（Cloudflare Worker + D1）只收用户 `telemetry enable` 后主动上报的脱敏错题包和运行摘要（无日志全文、主机、地址、计划名、密钥）；**不记录来源 IP**，限流只按匿名 installId + 全局上限；服务端对文本再检查一次（IP / 邮箱 / 长随机串），命中则 422 拒绝整个请求且只返回字段路径；manifest 只用来**提示**，客户端从不自动更新；上报默认关闭、只接受 https；维护者接口用 `ADMIN_TOKEN`（常量时间比较）。见 packages/server/README.md                                                   |
+| D58 | 一台中转 + 多个落地机                             | 中转方案支持 1 中转 + N 落地：计划用 `exits` 列出每个落地机（主机、中转端口、直连、CDN），各出口独立角色与密钥；剧本阶段支持 `forEach` 与 `${exit.*}`，转发规则按计划累加并裁剪残留，导出按出口分组。见 docs/test-reports/2026-12-03-three-vps-relay.md                                                                                                                                                                                                                                             |
 
 ## 0. 目标
 
@@ -329,7 +330,6 @@ absorbed_in: null # 例如 playbooks/common/init@v1.3
 | 出站优化         | IPv4/IPv6 优先级；IP 质量差时可选 WARP 出站，用于流媒体和 AI 服务分流 |
 | 路由规则         | 屏蔽 BT、国内 IP 直连等（服务端和客户端两侧）                         |
 | DNS              | 服务端 DNS 设置                                                       |
-| D58              | 一台中转 + 多个落地机                                                 | 中转方案支持 1 台中转 + N 台落地机：计划里 `exits` 列出每个落地机（主机、中转端口、是否允许直连、是否开 CDN），每台落地机各有角色、密钥与事实；剧本的阶段可以 `forEach` 角色组、参数用 `${exit.*}` 取当前出口；中转机的转发规则按出口清单累加（计划里删掉出口会裁掉残留规则）；客户端配置按出口分组（直连 / CDN / 经中转）。见 docs/test-reports/2026-12-03-three-vps-relay.md |
 | 优化后验证       | 优化前后各测一次速度，有数据对比，没有提升就回滚                      |
 
 ---

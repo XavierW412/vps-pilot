@@ -113,6 +113,18 @@ export function wizardContextFor(env: Env, playbooksRoot?: string): WizardContex
     existingPlanNames: env.plans.names(),
     previousInputs: (hostId, schemeId) => env.deployments.load(hostId, schemeId)?.inputs,
     previousPlanInputs: (schemeId, hosts) => env.deployments.findPlanState(schemeId, hosts)?.inputs,
+    previousExitPorts: (schemeId, hosts) => {
+      const st = env.deployments.findPlanState(schemeId, hosts);
+      if (!st) return undefined;
+      try {
+        const exits = env.plans.load(st.planName)?.exits;
+        return exits?.length
+          ? Object.fromEntries(exits.map((e) => [e.id, e.relayPort]))
+          : undefined;
+      } catch {
+        return undefined;
+      }
+    },
     previousSshPort: (hostId, schemeId) => {
       // 单机状态按“主机 + 方案”存放；多主机计划（中转 + 落地）的状态在 _plans/ 下，按包含该主机的计划查
       const state =

@@ -177,4 +177,95 @@ describe('collectDeployedTargets', () => {
     const ssh = ts.filter((t) => t.kind === 'ssh');
     expect(ssh.map((t) => t.group).sort()).toEqual(['planA/landing', 'ssh/relay1']);
   });
+
+  it('多出口计划：各落地机 SSH 归入各自出口组（landing:<id>）；中转自有节点按 hostId 归组', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vp-targets-multi-'));
+    const hosts = new HostStore(dir);
+    hosts.upsert(host('h-relay', '198.51.100.1', 15022));
+    hosts.upsert(host('h-rack', '203.0.113.7', 16022));
+    hosts.upsert(host('h-lisa', '203.0.113.8', 17022));
+    const store = new DeploymentStore(dir);
+    store.save({
+      ...state('multi', {
+        relay: 'h-relay',
+        'landing:rack': 'h-rack',
+        'landing:lisa': 'h-lisa',
+      }),
+      schemeId: 'relay-landing',
+    });
+    const out = store.outputsDir({ planName: 'multi' });
+    mkdirSync(out, { recursive: true });
+    writeFileSync(
+      join(out, 'entries.json'),
+      JSON.stringify({
+        exits: [
+          {
+            id: 'rack',
+            name: 'rack',
+            entries: [
+              { kind: 'reality', name: 'rack · 经中转 Reality', backup: false, shareLink: REALITY },
+            ],
+          },
+          {
+            id: 'lisa',
+            name: 'lisa',
+            entries: [
+              { kind: 'reality', name: 'lisa · 经中转 Reality', backup: false, shareLink: REALITY },
+            ],
+          },
+          {
+            id: 'h-relay',
+            name: 'h-relay',
+            entries: [
+              {
+                kind: 'reality',
+                name: 'h-relay · 直连 Reality',
+                backup: false,
+                shareLink: REALITY,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const ts = collectDeployedTargets(dir, hosts);
+    const ssh = ts.filter((t) => t.kind === 'ssh');
+    expect(ssh.map((t) => [t.host, t.group]).sort()).toEqual([
+      ['198.51.100.1', 'multi/h-relay'],
+      ['203.0.113.7', 'multi/rack'],
+      ['203.0.113.8', 'multi/lisa'],
+    ]);
+    expect(ssh.some((t) => t.group.startsWith('ssh/'))).toBe(false);
+
+    // 未开启中转自有节点时：两台落地机归入各自出口组，中转机 SSH 归入 ssh/h-relay
+    writeFileSync(
+      join(out, 'entries.json'),
+      JSON.stringify({
+        exits: [
+          {
+            id: 'rack',
+            name: 'rack',
+            entries: [
+              { kind: 'reality', name: 'rack · 经中转 Reality', backup: false, shareLink: REALITY },
+            ],
+          },
+          {
+            id: 'lisa',
+            name: 'lisa',
+            entries: [
+              { kind: 'reality', name: 'lisa · 经中转 Reality', backup: false, shareLink: REALITY },
+            ],
+          },
+        ],
+      }),
+    );
+    const tsNoOwn = collectDeployedTargets(dir, hosts);
+    const sshNoOwn = tsNoOwn.filter((t) => t.kind === 'ssh');
+    expect(sshNoOwn.map((t) => [t.host, t.group]).sort()).toEqual([
+      ['198.51.100.1', 'ssh/h-relay'],
+      ['203.0.113.7', 'multi/rack'],
+      ['203.0.113.8', 'multi/lisa'],
+    ]);
+  });
 });
