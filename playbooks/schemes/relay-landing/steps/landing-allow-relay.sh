@@ -147,7 +147,7 @@ step_check() {
 }
 
 step_apply() {
-  local srcs set ip
+  local srcs set ip tmp_dir tmp_nft
   if allow__direct_enabled; then
     # 允许直连：撤掉限制（节点端口对所有来源开放，中转机照常能连）
     systemctl stop vps-pilot-landing-allow >/dev/null 2>&1 || true
@@ -166,9 +166,16 @@ step_apply() {
   set="$(allow__port_set)" || vp_fail E_ALLOW_PORTS "端口列表不合法：${WITH_PORTS:-（空）}"
   allow__warn_mismatch "$ip"
   pkg_install nftables
-  mkdir -p "$ALLOW_DIR"
-  allow__ruleset "$srcs" "$set" >"$ALLOW_NFT"
-  nft -c -f "$ALLOW_NFT" || vp_fail E_ALLOW_NFT "nftables 规则校验失败"
+  tmp_dir="$(dirname "$ALLOW_NFT")"
+  mkdir -p "$ALLOW_DIR" "$tmp_dir"
+  tmp_nft="$(mktemp "${tmp_dir}/.landing-allow.nft.XXXXXX")"
+  allow__ruleset "$srcs" "$set" >"$tmp_nft"
+  if ! nft -c -f "$tmp_nft"; then
+    rm -f "$tmp_nft"
+    vp_fail E_ALLOW_NFT "nftables 规则校验失败"
+  fi
+  chmod 644 "$tmp_nft"
+  mv -f "$tmp_nft" "$ALLOW_NFT"
   allow__unit >"$ALLOW_UNIT"
   systemctl daemon-reload
   systemctl enable vps-pilot-landing-allow >/dev/null 2>&1
