@@ -39,7 +39,7 @@
 
 ### timezone：设置时区
 
-- `auto`：依次查询 `ipinfo.io/timezone`、`ip-api.com`，得到 VPS 公网 IP 所在地的时区。
+- `auto`：依次通过 HTTPS 查询 `ipinfo.io/timezone`、`get.geojs.io/v1/ip/geo.json`，得到 VPS 公网 IP 所在地的时区。
 - 查不到：保持当前时区，只警告，不失败。
 - 设置：`timedatectl set-timezone`；容器里不可用时改用 `/etc/localtime` 软链接。
 - **输出的事实**：`timezone`

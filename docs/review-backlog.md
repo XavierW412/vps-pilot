@@ -46,6 +46,7 @@
 - [ ] 〔低〕`packages/core/src/playbook/install-3xui.test.ts:208-227` —— 正常路径测试未显式断言 `$XUI_MARK` 覆写为时间戳、`step_check` 返回 0、`systemctl.log` 顺序及 `FACT_ARCH` 为空回退分支 —— 覆盖可再补强 —— #49 第 1 轮审查
 - [ ] 〔低〕`docs/design.md:24`（D15）、`playbooks/README.md:23,55` —— 仍描述“用官方安装脚本 `install.sh` 校验 sha256” —— 文档/决策描述需总审决定是否更新为压缩包本地安装（范围外发现） —— #49 第 1 轮审查
 - [ ] 〔低〕`playbooks/schemes/single-3xui/steps/panel-lockdown.sh:5-6,74-79` —— 仍保留轮换 `install.sh` 的 `"install"` API Token 的注释与调用 —— 已无 `install.sh` 输出该 Token，静默执行仅略过时（范围外发现） —— #49 第 1 轮审查
+- [ ] 〔低〕`packages/core/src/playbook/timezone.test.ts:13` —— `mkdtempSync` 创建的临时目录未在 `afterAll` 清理 —— 多次运行会残留临时目录 —— #50 第 1 轮审查
 
 ### N2 客户端导出
 

@@ -1,5 +1,5 @@
 id: common/init
-version: 1.1.0
+version: 1.1.1
 title: 系统初始化
 description: |
   准备包管理器、升级系统（必要时重启）、安装基础依赖、设置时区与时间同步、

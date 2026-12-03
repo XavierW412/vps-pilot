@@ -10,16 +10,19 @@ tz__valid() {
 }
 
 tz__detect() {
-  local tz
-  tz="$(curl -fsS --max-time 6 https://ipinfo.io/timezone 2>/dev/null | tr -d '[:space:]' || true)"
+  local tz body
+  tz="$(curl -fsS --max-time 6 https://ipinfo.io/timezone </dev/null 2>/dev/null | tr -d '[:space:]' || true)"
   if tz__valid "$tz"; then
     printf '%s' "$tz"
     return 0
   fi
-  tz="$(curl -fsS --max-time 6 'http://ip-api.com/line/?fields=timezone' 2>/dev/null | tr -d '[:space:]' || true)"
-  if tz__valid "$tz"; then
-    printf '%s' "$tz"
-    return 0
+  if vp_have jq; then
+    body="$(curl -fsS --max-time 6 https://get.geojs.io/v1/ip/geo.json </dev/null 2>/dev/null || true)"
+    tz="$(jq -r '.timezone // empty' <<<"$body" 2>/dev/null | tr -d '[:space:]' || true)"
+    if tz__valid "$tz"; then
+      printf '%s' "$tz"
+      return 0
+    fi
   fi
   return 1
 }
