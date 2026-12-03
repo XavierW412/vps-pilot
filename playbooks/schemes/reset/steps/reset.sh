@@ -85,6 +85,9 @@ reset__our_files_present() {
       [[ -e "$f" ]] && return 0
     done
   fi
+  for f in "${RESET_UNIT_DIR}"/vps-pilot-rollback-*.timer "${RESET_UNIT_DIR}"/vps-pilot-rollback-*.service; do
+    [[ -e "$f" ]] && return 0
+  done
   return 1
 }
 
@@ -508,6 +511,29 @@ reset__firewall() {
   systemctl stop 'vps-pilot-rollback-*.timer' >/dev/null 2>&1 || true
 }
 
+reset__rollback_units() {
+  local f base
+  systemctl stop 'vps-pilot-rollback-*.timer' >/dev/null 2>&1 || true
+  for f in "${RESET_UNIT_DIR}"/vps-pilot-rollback-*.timer; do
+    if [[ -e "$f" ]]; then
+      base="${f##*/}"
+      systemctl disable --now "$base" >/dev/null 2>&1 || true
+      systemctl clean --what=state "$base" >/dev/null 2>&1 || true
+      rm -f "$f"
+    fi
+  done
+  rm -f "${RESET_UNIT_DIR}"/timers.target.wants/vps-pilot-rollback-*.timer
+  for f in "${RESET_UNIT_DIR}"/vps-pilot-rollback-*.service; do
+    if [[ -e "$f" ]]; then
+      base="${f##*/}"
+      systemctl stop "$base" >/dev/null 2>&1 || true
+      systemctl reset-failed "$base" >/dev/null 2>&1 || true
+      rm -f "$f"
+    fi
+  done
+  rm -rf "${VP_STATE_DIR}/rollback"
+}
+
 # 本工具可能安装的软件包。只卸载其中“基线里没有”的，避免误删系统升级带进来的依赖。
 OUR_PACKAGES=(curl ca-certificates openssl tar socat cron tzdata jq iproute2 procps
   systemd-timesyncd unattended-upgrades fail2ban python3-systemd ufw nftables conntrack)
@@ -551,6 +577,7 @@ step_apply() {
     vp_log "保留原有服务：web=${web:-无} docker=${docker:-0}（本工具不会停止或卸载它们）"
   fi
   reset__firewall
+  reset__rollback_units
   reset__cert_dirs
   reset__swap
   reset__exit_fingerprint
