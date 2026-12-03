@@ -144,12 +144,38 @@ relay__exits_compute() {
 # 把出口清单写入磁盘（原子替换；调用方已经算好并校验过内容）
 relay__exits_install() {
   local content="$1" tmp
-  mkdir -p "$RELAY_DIR"
+  mkdir -p "$RELAY_DIR" || return 1
   # 临时文件放在同一个目录：mv 是原子替换
-  tmp="$(mktemp "${RELAY_DIR}/.relay-exits.XXXXXX")"
-  printf '%s\n' "$content" >"$tmp"
-  chmod 600 "$tmp"
-  mv "$tmp" "$(relay__exits_file)"
+  tmp="$(mktemp "${RELAY_DIR}/.relay-exits.XXXXXX")" || return 1
+  if ! printf '%s\n' "$content" >"$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  chmod 600 "$tmp" || true
+  mv "$tmp" "$(relay__exits_file)" || {
+    rm -f "$tmp"
+    return 1
+  }
+  return 0
+}
+
+# 原子写转发服务的 unit 文件（写失败不会把旧 unit 截断）
+relay__unit_install() {
+  local mode="$1" ip="$2" content="$3" tmp
+  tmp="$(mktemp "${RELAY_UNIT}.XXXXXX")" || return 1
+  RELAY_TMP_UNIT="$tmp"
+  if ! relay__unit "$mode" "$ip" "$content" >"$tmp"; then
+    rm -f "$tmp"
+    RELAY_TMP_UNIT=""
+    return 1
+  fi
+  if ! mv -f "$tmp" "$RELAY_UNIT"; then
+    rm -f "$tmp"
+    RELAY_TMP_UNIT=""
+    return 1
+  fi
+  RELAY_TMP_UNIT=""
+  return 0
 }
 
 # 本出口那一行（给了落地机 IP 就用它，否则取状态文件里已记录的）
@@ -312,6 +338,7 @@ relay__ufw_route_prune() {
 # ufw：先记录再放行（中途中断时 reset 也能撤销），记录到状态目录
 relay__ufw_route_apply() {
   local ip="$1" proto rec="${VP_STATE_DIR}/fw-route-allow" line
+  RELAY_FW_ALLOW_ERR=""
   mkdir -p "$VP_STATE_DIR"
   for proto in tcp udp; do
     line="${ip} ${WITH_LANDING_PORT} ${proto}"
@@ -319,9 +346,13 @@ relay__ufw_route_apply() {
       if ! { [[ -f "$rec" ]] && grep -Fx -- "$line" "$rec" >/dev/null; }; then
         printf '%s\n' "$line" >>"$rec"
       fi
-      fw_route_allow "$ip" "$WITH_LANDING_PORT" "$proto"
+      if ! fw_route_allow "$ip" "$WITH_LANDING_PORT" "$proto"; then
+        RELAY_FW_ALLOW_ERR="ufw route allow proto ${proto} to ${ip} port ${WITH_LANDING_PORT} 失败"
+        return 1
+      fi
     fi
   done
+  return 0
 }
 
 # 中转机访问落地机时使用的本机出口地址（落地机看到的来源；NAT 环境下可能与公网地址不同）
@@ -359,37 +390,41 @@ step_check() {
     relay__forward_ok "$ip" "$mode"
 }
 
-# 替换前把旧文件备份下来（放在 RELAY_DIR 里，apply 失败时用来恢复）
+# 替换前把旧文件备份下来（放在 RELAY_DIR/.bak 里，apply 失败时用来恢复）
 RELAY_OLD_NFT=""
 RELAY_OLD_EXITS=""
 RELAY_OLD_UNIT=""
+RELAY_TMP_UNIT=""
+RELAY_TMP_NFT=""
+# 恢复时是否本来就有旧部署（0 = 本来就没有，只是清理半成品）
+RELAY_RESTORE_HAD_OLD=0
+# 替换窗口是否处于“旧服务已停、新规则未就绪”的危险期（1 = 是）
+RELAY_REPLACE_ACTIVE=0
 
 relay__backup_old() {
-  local tmp
+  local tmp dir="${RELAY_DIR}/.bak"
   RELAY_OLD_NFT=""
   RELAY_OLD_EXITS=""
   RELAY_OLD_UNIT=""
-  mkdir -p "$RELAY_DIR"
+  RELAY_TMP_UNIT=""
+  # 清掉上次中断留下的备份
+  rm -rf "$dir"
+  mkdir -p "$dir" || return 1
   if [[ -f "$RELAY_NFT" ]]; then
-    tmp="$(mktemp "${RELAY_DIR}/.relay-nft.bak.XXXXXX")"
-    cp -f "$RELAY_NFT" "$tmp"
-    RELAY_OLD_NFT="$tmp"
+    tmp="$(mktemp "${dir}/nft.XXXXXX")" && cp -f "$RELAY_NFT" "$tmp" && RELAY_OLD_NFT="$tmp"
   fi
   if [[ -f "$(relay__exits_file)" ]]; then
-    tmp="$(mktemp "${RELAY_DIR}/.relay-exits.bak.XXXXXX")"
-    cp -f "$(relay__exits_file)" "$tmp"
-    RELAY_OLD_EXITS="$tmp"
+    tmp="$(mktemp "${dir}/exits.XXXXXX")" && cp -f "$(relay__exits_file)" "$tmp" && RELAY_OLD_EXITS="$tmp"
   fi
   if [[ -f "$RELAY_UNIT" ]]; then
-    tmp="$(mktemp "${RELAY_DIR}/.relay-unit.bak.XXXXXX")"
-    cp -f "$RELAY_UNIT" "$tmp"
-    RELAY_OLD_UNIT="$tmp"
+    tmp="$(mktemp "${dir}/unit.XXXXXX")" && cp -f "$RELAY_UNIT" "$tmp" && RELAY_OLD_UNIT="$tmp"
   fi
+  return 0
 }
 
 relay__cleanup_backups() {
   local f
-  for f in "$RELAY_OLD_NFT" "$RELAY_OLD_EXITS" "$RELAY_OLD_UNIT"; do
+  for f in "$RELAY_OLD_NFT" "$RELAY_OLD_EXITS" "$RELAY_OLD_UNIT" "$RELAY_TMP_UNIT" "$RELAY_TMP_NFT"; do
     if [[ -n "$f" ]]; then
       rm -f "$f"
     fi
@@ -397,37 +432,80 @@ relay__cleanup_backups() {
   RELAY_OLD_NFT=""
   RELAY_OLD_EXITS=""
   RELAY_OLD_UNIT=""
+  RELAY_TMP_UNIT=""
+  RELAY_TMP_NFT=""
+  rm -rf "${RELAY_DIR}/.bak"
 }
 
-# 新规则加载失败时恢复旧文件并重新拉起旧服务（已有出口继续可用）
+# 恢复旧文件并重新拉起旧服务；全部成功返回 0，失败返回 1（失败 = 转发仍然是断的）
 relay__restore_old() {
-  local had_old=0
+  local had_old=0 ok=0
   if [[ -n "$RELAY_OLD_NFT" || -n "$RELAY_OLD_UNIT" ]]; then
     had_old=1
   fi
+  RELAY_RESTORE_HAD_OLD="$had_old"
   if [[ -n "$RELAY_OLD_NFT" && -f "$RELAY_OLD_NFT" ]]; then
-    cp -f "$RELAY_OLD_NFT" "$RELAY_NFT"
+    cp -f "$RELAY_OLD_NFT" "$RELAY_NFT" || true
   else
     rm -f "$RELAY_NFT"
   fi
   if [[ -n "$RELAY_OLD_EXITS" && -f "$RELAY_OLD_EXITS" ]]; then
-    cp -f "$RELAY_OLD_EXITS" "$(relay__exits_file)"
+    cp -f "$RELAY_OLD_EXITS" "$(relay__exits_file)" || true
   else
     rm -f "$(relay__exits_file)"
   fi
   if [[ -n "$RELAY_OLD_UNIT" && -f "$RELAY_OLD_UNIT" ]]; then
-    cp -f "$RELAY_OLD_UNIT" "$RELAY_UNIT"
+    cp -f "$RELAY_OLD_UNIT" "$RELAY_UNIT" || true
   else
     rm -f "$RELAY_UNIT"
   fi
   systemctl daemon-reload >/dev/null 2>&1 || true
   if ((had_old)); then
-    systemctl enable vps-pilot-relay >/dev/null 2>&1 || true
-    systemctl restart vps-pilot-relay >/dev/null 2>&1 || true
+    if systemctl enable vps-pilot-relay >/dev/null 2>&1 &&
+      systemctl restart vps-pilot-relay >/dev/null 2>&1 &&
+      nft list table ip vps_pilot_relay </dev/null >/dev/null 2>&1; then
+      ok=1
+    fi
   else
+    # 本来就没有旧部署：把半成品收干净
     systemctl disable --now vps-pilot-relay >/dev/null 2>&1 || true
+    ok=1
   fi
   relay__cleanup_backups
+  return $((1 - ok))
+}
+
+# 替换窗口内失败：先恢复旧状态，再如实报错（恢复不成功要说清楚转发仍然中断）
+relay__replace_fail() {
+  local msg="$1" code="${2:-E_RELAY_LOAD}" restored=0
+  RELAY_REPLACE_ACTIVE=0
+  vp_warn "转发规则替换失败：${msg}；正在恢复旧规则"
+  if relay__restore_old; then
+    restored=1
+  fi
+  if ((restored)); then
+    if ((RELAY_RESTORE_HAD_OLD)); then
+      vp_fail "$code" "${msg}；已恢复旧规则（旧出口不受影响）"
+    fi
+    vp_fail "$code" "${msg}；此前没有转发规则，已清理未完成的安装"
+  fi
+  vp_fail E_RELAY_RECOVER "${msg}；恢复旧规则后服务仍起不来，转发仍然中断，请人工检查 systemctl status vps-pilot-relay 与 /etc/vps-pilot/relay.nft"
+}
+
+# 替换窗口被意外中断（未捕获的错误 / Ctrl+C / SIGTERM）：恢复旧状态
+relay__replace_exit() {
+  local rc="${1:-0}"
+  if ((RELAY_REPLACE_ACTIVE != 1)); then
+    return 0
+  fi
+  RELAY_REPLACE_ACTIVE=0
+  vp_warn "转发规则替换被中断（退出码 ${rc}），正在恢复旧规则"
+  if relay__restore_old; then
+    vp_warn "已恢复旧规则（旧出口不受影响）"
+  else
+    vp_warn "恢复旧规则失败：转发仍然中断，请人工检查 systemctl status vps-pilot-relay 与 /etc/vps-pilot/relay.nft"
+  fi
+  return 0
 }
 
 step_apply() {
@@ -460,43 +538,70 @@ step_apply() {
   relay__exits_compute "$ip" || vp_fail "$RELAY_EXITS_ERR_CODE" "$RELAY_EXITS_ERR_MSG"
   content="$RELAY_EXITS_CONTENT"
   tmp_nft="$(mktemp "${RELAY_DIR}/.relay-nft.XXXXXX")"
+  RELAY_TMP_NFT="$tmp_nft"
   relay__ruleset "$ip" "$content" >"$tmp_nft"
   if ! nft_err="$(nft -c -f "$tmp_nft" 2>&1)"; then
     rm -f "$tmp_nft"
     vp_fail E_RELAY_NFT "nftables 规则校验失败（现有转发规则未改动）：${nft_err//$'\n'/ }"
   fi
 
-  # FORWARD 放行规则只是新增（不影响已有转发），放在替换之前：失败时旧服务还在跑
-  if [[ "$mode" == "ufw" ]]; then
-    relay__ufw_route_apply "$ip"
-  fi
-
+  # FORWARD 放行规则放在新规则加载成功之后（只是新增权限，不影响已有转发）；
+  # 提前写会在后续失败时留下“给不存在的落地机开的口子”。
   # === 第二步：再换（校验通过之后才动线上的转发）===
-  relay__backup_old
+  relay__backup_old || vp_fail E_RELAY_LOAD "备份旧转发规则失败，未改动现有转发规则"
+  # 从这里开始，任何失败（包括 Ctrl+C / SIGTERM）都要先恢复旧状态再退出
+  RELAY_REPLACE_ACTIVE=1
+  trap 'relay__replace_exit $?' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
   # 换 unit 之前先停旧服务：停止时执行的是旧 unit 的 ExecStop，能清掉防火墙方式变化前留下的 iptables 规则
   if [[ -f "$RELAY_UNIT" ]]; then
     systemctl stop vps-pilot-relay >/dev/null 2>&1 || true
   fi
-  # 先记录本出口，再按全部出口生成规则（多个落地机共存，互不覆盖）
-  relay__exits_install "$content"
-  chmod 644 "$tmp_nft"
-  mv -f "$tmp_nft" "$RELAY_NFT"
-  relay__unit "$mode" "$ip" "$content" >"$RELAY_UNIT"
-  systemctl daemon-reload
-  systemctl enable vps-pilot-relay >/dev/null 2>&1
-  if ! systemctl restart vps-pilot-relay; then
-    # 新规则起不来：恢复旧规则和旧清单，重新拉起旧服务（已有出口继续可用）
-    relay__restore_old
-    vp_fail E_RELAY_NFT "新的转发规则加载失败，已恢复旧规则（旧出口不受影响）"
+  # 三个文件都原子替换（写临时文件再 mv）：写失败不会把旧文件截断
+  if ! relay__exits_install "$content"; then
+    relay__replace_fail "写入出口清单失败"
   fi
+  if ! mv -f "$tmp_nft" "$RELAY_NFT"; then
+    relay__replace_fail "写入转发规则失败"
+  fi
+  RELAY_TMP_NFT=""
+  if ! relay__unit_install "$mode" "$ip" "$content"; then
+    relay__replace_fail "写入转发服务配置失败"
+  fi
+  if ! systemctl daemon-reload; then
+    relay__replace_fail "systemd 重新加载配置失败"
+  fi
+  if ! systemctl enable vps-pilot-relay >/dev/null 2>&1; then
+    relay__replace_fail "启用转发服务开机自启失败"
+  fi
+  if ! systemctl restart vps-pilot-relay; then
+    relay__replace_fail "新的转发规则加载失败"
+  fi
+  # 替换完成：解除恢复钩子
+  RELAY_REPLACE_ACTIVE=0
+  trap - EXIT INT TERM
   relay__cleanup_backups
+
+  if [[ "$mode" == "ufw" ]]; then
+    relay__ufw_route_apply "$ip" ||
+      vp_fail E_RELAY_FWD_ALLOW "放行转发的 FORWARD 规则失败（${RELAY_FW_ALLOW_ERR:-未知原因}）；转发规则已就位，但流量可能被防火墙拦截"
+  fi
   # 计划里删掉的出口：中转机上残留的 ufw 放行规则也清掉（转发规则本身已随清单裁掉）
   relay__ufw_route_prune
   relay__flush_udp_conntrack
 }
 
+# 已加载的表里是否有某个出口的 DNAT 规则（对外端口 / 目标地址 / 目标端口都要对上）
+relay__table_has_dnat() {
+  local table="$1" port="$2" lip="$3" lport="$4" lip_re
+  lip_re="${lip//./\\.}"
+  grep -E "dport[[:space:]]+(\{[[:space:]]*)?\"?${port}\"?([[:space:]]*\})?[[:space:]].*dnat([[:space:]]+ip)?[[:space:]]+to[[:space:]]+\"?${lip_re}\"?[[:space:]]*:[[:space:]]*\"?${lport}\"?([^0-9]|\$)" <<<"$table" >/dev/null
+}
+
 step_verify() {
-  local ip mode table ip_re exits_lines egress_list="" lip seen_lips="" e
+  local ip mode table ip_re exits_lines egress_list="" lip seen_lips="" e vport vlip vlport
   ip="$(relay__landing_ip || true)"
   [[ -n "$ip" ]] || vp_fail E_RELAY_RESOLVE "无法解析落地机地址：${WITH_LANDING_ADDRESS}"
   nft list table ip vps_pilot_relay </dev/null >/dev/null 2>&1 || vp_fail E_RELAY_NOT_LOADED "转发规则没有加载"
@@ -509,15 +614,22 @@ step_verify() {
   if ! grep -E "dport[[:space:]]+(\{[[:space:]]*)?\"?${WITH_LISTEN_PORT}\"?([[:space:]]*\})?[[:space:]].*dnat([[:space:]]+ip)?[[:space:]]+to[[:space:]]+\"?${ip_re}\"?[[:space:]]*:[[:space:]]*\"?${WITH_LANDING_PORT}\"?([^0-9]|\$)" <<<"$table" >/dev/null; then
     vp_fail E_RELAY_NOT_LOADED "已加载的转发规则里缺少当前出口（${WITH_LISTEN_PORT} -> ${ip}:${WITH_LANDING_PORT}）的 DNAT 规则"
   fi
+  exits_lines="$(relay__exits_lines "$ip" || true)"
+  if [[ -z "$exits_lines" ]]; then
+    exits_lines="${WITH_LISTEN_PORT} ${ip} ${WITH_LANDING_PORT}"
+  fi
+  # 每一个出口都要有对应的 DNAT 规则（加落地机时不能把旧出口挤掉）
+  while read -r vport vlip vlport; do
+    [[ -n "$vport" && -n "$vlip" && -n "$vlport" ]] || continue
+    if ! relay__table_has_dnat "$table" "$vport" "$vlip" "$vlport"; then
+      vp_fail E_RELAY_NOT_LOADED "已加载的转发规则里缺少出口（${vport} -> ${vlip}:${vlport}）的 DNAT 规则"
+    fi
+  done <<<"$exits_lines"
   mode="$(relay__fw_mode)"
   if ! relay__forward_ok "$ip" "$mode"; then
     vp_fail E_RELAY_FORWARD_BLOCKED "防火墙（${mode}）会拦截转发流量，但转发放行规则不存在"
   fi
   relay__landing_reachable "$ip" || vp_fail E_RELAY_LANDING_UNREACHABLE "中转机连不上落地机 ${ip}:${WITH_LANDING_PORT}"
-  exits_lines="$(relay__exits_lines "$ip" || true)"
-  if [[ -z "$exits_lines" ]]; then
-    exits_lines="${WITH_LISTEN_PORT} ${ip} ${WITH_LANDING_PORT}"
-  fi
   while read -r _ lip _; do
     [[ -n "$lip" ]] || continue
     case " ${seen_lips} " in

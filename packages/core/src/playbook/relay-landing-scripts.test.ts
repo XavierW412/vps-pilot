@@ -462,6 +462,15 @@ echo "REST_AFTER=$rest"`,
     stub('ufw', 'echo "Status: inactive"');
     stub('iptables', 'echo "-P FORWARD ACCEPT"');
     stub(
+      'nft',
+      `case "$1" in
+  list)
+    echo "fib daddr type local meta l4proto { tcp, udp } th dport 24001 dnat ip to 10.0.0.2:25001"
+    echo "fib daddr type local meta l4proto { tcp, udp } th dport 24002 dnat ip to 1.2.3.4:25001"
+    echo "fib daddr type local meta l4proto { tcp, udp } th dport 24003 dnat ip to 5.6.7.8:25002" ;;
+esac`,
+    );
+    stub(
       'ip',
       `case "$4" in
   1.2.3.4) echo "1.2.3.4 via 192.6.121.1 dev eth0 src 192.6.121.92 uid 0" ;;
@@ -572,9 +581,12 @@ step_apply`,
 
   it('新规则加载失败：恢复旧规则和旧清单，并重新拉起旧服务', () => {
     commonStubs();
+    // 只让第一次 restart 失败（模拟新规则加载失败），恢复时的 restart 应该成功
     stub(
       'systemctl',
-      'echo "systemctl $*" >>"$CASE/log"; case "$1 $2" in "restart vps-pilot-relay") exit 1;; esac; exit 0',
+      `echo "systemctl $*" >>"$CASE/log"
+if [ "$1" = restart ] && [ ! -f "$CASE/restarted" ]; then touch "$CASE/restarted"; exit 1; fi
+exit 0`,
     );
     const r = run(
       [RELAY],
@@ -584,12 +596,83 @@ step_apply`,
       { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001;24002 10.0.0.3 25001' },
     );
     expect(r.status).not.toBe(0);
-    expect(r.out).toContain('E_RELAY_NFT');
+    expect(r.out).toContain('E_RELAY_LOAD');
+    expect(r.out).toContain('已恢复旧规则');
+    // 规则文件、出口清单、unit 都恢复成旧内容
+    expect(nftFile(r.dir)).toBe('OLD RULES\n');
+    expect(exitsFile(r.dir)).toBe('24001 10.0.0.2 25001\n');
+    expect(readFileSync(join(r.dir, 'relay.service'), 'utf8')).toBe('OLD UNIT\n');
+    const log = logOf(r.dir);
+    // 两次 restart：一次加载新规则失败，一次恢复旧服务
+    expect(log.match(/systemctl restart vps-pilot-relay/g)).toHaveLength(2);
+  });
+
+  it('替换窗口内失败（daemon-reload 失败）：旧服务被重新拉起，旧规则恢复', () => {
+    commonStubs();
+    stub(
+      'systemctl',
+      `echo "systemctl $*" >>"$CASE/log"
+if [ "$1" = daemon-reload ]; then exit 1; fi
+exit 0`,
+    );
+    const r = run(
+      [RELAY],
+      `${setup()}
+${deployed}
+step_apply`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001;24002 10.0.0.3 25001' },
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RELAY_LOAD');
+    expect(r.out).toContain('已恢复旧规则');
     expect(nftFile(r.dir)).toBe('OLD RULES\n');
     expect(exitsFile(r.dir)).toBe('24001 10.0.0.2 25001\n');
     const log = logOf(r.dir);
-    // 一次是加载新规则失败，一次是恢复旧规则后重新拉起
-    expect(log.match(/systemctl restart vps-pilot-relay/g)).toHaveLength(2);
+    // 旧服务被停过之后失败 → 恢复时重新拉起
+    expect(log).toContain('systemctl stop vps-pilot-relay');
+    expect(log).toContain('systemctl restart vps-pilot-relay');
+  });
+
+  it('落地机域名解析不出来时报 E_RELAY_RESOLVE，旧规则和旧服务都不动', () => {
+    commonStubs();
+    const r = run(
+      [RELAY],
+      `${setup()}
+${deployed}
+getent() { return 2; }
+step_apply`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001;24002 nope.invalid 25001' },
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RELAY_RESOLVE');
+    expect(nftFile(r.dir)).toBe('OLD RULES\n');
+    expect(exitsFile(r.dir)).toBe('24001 10.0.0.2 25001\n');
+    expect(logOf(r.dir)).not.toContain('systemctl stop vps-pilot-relay');
+  });
+
+  it('替换窗口内被 Ctrl+C 中断（SIGINT）：恢复旧规则并重新拉起旧服务', () => {
+    commonStubs();
+    // 停旧服务时收到 SIGINT（模拟部署中途 Ctrl+C）
+    stub(
+      'systemctl',
+      `echo "systemctl $*" >>"$CASE/log"
+if [ "$1" = stop ]; then kill -INT $PPID; fi
+exit 0`,
+    );
+    const r = run(
+      [RELAY],
+      `${setup()}
+${deployed}
+step_apply`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001;24002 10.0.0.3 25001' },
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('已恢复旧规则');
+    expect(nftFile(r.dir)).toBe('OLD RULES\n');
+    expect(exitsFile(r.dir)).toBe('24001 10.0.0.2 25001\n');
+    const log = logOf(r.dir);
+    expect(log).toContain('systemctl stop vps-pilot-relay');
+    expect(log).toContain('systemctl restart vps-pilot-relay');
   });
 });
 
