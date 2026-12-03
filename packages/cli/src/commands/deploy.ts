@@ -3,8 +3,10 @@ import { join } from 'node:path';
 import * as p from '@clack/prompts';
 import {
   allocatePorts,
+  type DeploymentState,
   defaultSshPort,
   ENTRIES_FILE,
+  entriesFromOutputs,
   type InputDef,
   LEGACY_SECURITY,
   type LoadedScheme,
@@ -27,6 +29,7 @@ import {
 import { type Command, InvalidArgumentError } from 'commander';
 import pc from 'picocolors';
 import QRCode from 'qrcode';
+import { buildBundleForState } from '../delivery.js';
 import type { Env } from '../env.js';
 import { clearHostDeployments } from '../plan-flow.js';
 import { askConfirm, askSelect, askText, validators } from '../prompts.js';
@@ -221,6 +224,48 @@ export function resolveShowTarget(
     }
   }
   return { dir, via: 'host' };
+}
+
+/** `show` 用的部署状态：按计划名或主机名找。 */
+export function resolveShowState(
+  env: Pick<Env, 'plans' | 'deployments'>,
+  name: string,
+  schemeId: string,
+  via: 'plan' | 'host',
+): DeploymentState | null {
+  try {
+    if (via === 'plan') {
+      const plan = env.plans.load(name);
+      if (!plan) return null;
+      return env.deployments.load(refFor(plan, loadScheme(plan.scheme)));
+    }
+    return env.deployments.load(name, schemeId);
+  } catch {
+    return null;
+  }
+}
+
+/** 端口表：每台主机的 SSH 端口 + 客户端要连的入口端口。 */
+export function portTableLines(
+  env: Pick<Env, 'hosts'>,
+  state: DeploymentState | null,
+  outputsDir: string,
+): string[] {
+  const lines: string[] = [];
+  if (state) {
+    for (const [role, id] of Object.entries(state.hosts)) {
+      const host = env.hosts.get(id);
+      if (!host) continue;
+      lines.push(`${host.id}（${role}）SSH 端口 ${host.sshPort}  ${host.username}@${host.address}`);
+    }
+  }
+  for (const e of entriesFromOutputs(outputsDir)) {
+    lines.push(
+      `${e.name}：${e.server ?? ''}:${e.port ?? ''}  ${KIND_LABEL[e.kind] ?? e.kind}` +
+        `${e.backup ? '（备用 / 慢速）' : ''}`,
+    );
+  }
+  return lines;
 }
 
 export interface DeployCliOptions {
@@ -601,6 +646,18 @@ export async function printRunResult(
   p.log.success('部署完成');
   const hostIds = Object.values(result.state.hosts);
   if (result.state.schemeId !== 'reset') {
+    // 交付包：私钥 / ssh_config / known_hosts / 服务器信息 / 客户端配置 / 二维码
+    try {
+      const bundle = await buildBundleForState(env, result.state, {
+        outputsDir: result.outputsDir,
+      });
+      if (bundle) {
+        p.log.info(`交付包：${pc.cyan(bundle.dir)}`);
+        for (const w of bundle.warnings) p.log.warn(w);
+      }
+    } catch (e) {
+      p.log.warn(`交付包没有生成：${e instanceof Error ? e.message : String(e)}`);
+    }
     for (const id of hostIds) {
       const record = env.hosts.get(id);
       if (!record) continue;
@@ -728,14 +785,39 @@ export function registerDeployCommands(program: Command, getEnv: () => Promise<E
     .option('-s, --scheme <id>', '按主机名查找时的方案 ID', 'single-3xui')
     .option('--no-qr', '不显示二维码，只打印链接')
     .option('--json', '输出 entries.json 的内容（JSON）')
-    .action(async (name: string, o: { scheme: string; qr: boolean; json?: boolean }) => {
-      const env = await getEnv();
-      const target = resolveShowTarget(env, name, o.scheme);
-      if ('hint' in target) {
-        p.log.warn(target.hint);
-        process.exitCode = 1;
-        return;
-      }
-      await printOutputs(target.dir, '客户端配置', { qr: o.qr, json: o.json });
-    });
+    .option('--no-ports', '不打印端口表')
+    .option('--export <目录>', '重新生成交付包到指定目录（私钥 / ssh_config / 服务器信息等）')
+    .action(
+      async (
+        name: string,
+        o: { scheme: string; qr: boolean; json?: boolean; ports: boolean; export?: string },
+      ) => {
+        const env = await getEnv();
+        const target = resolveShowTarget(env, name, o.scheme);
+        if ('hint' in target) {
+          p.log.warn(target.hint);
+          process.exitCode = 1;
+          return;
+        }
+        const state = resolveShowState(env, name, o.scheme, target.via);
+        if (o.export) {
+          const bundle = await buildBundleForState(
+            env,
+            state ?? { planName: name, hosts: {}, schemeId: o.scheme },
+            { outputsDir: target.dir, dir: o.export },
+          );
+          p.log.success(`交付包已生成：${bundle.dir}`);
+          for (const f of bundle.files) p.log.info(`  ${f}`);
+          for (const w of bundle.warnings) p.log.warn(w);
+          return;
+        }
+        if (o.ports) {
+          const lines = portTableLines(env, state, target.dir);
+          if (lines.length) {
+            p.log.message(['端口：', ...lines.map((l) => `  ${l}`)].join('\n'));
+          }
+        }
+        await printOutputs(target.dir, '客户端配置', { qr: o.qr, json: o.json });
+      },
+    );
 }

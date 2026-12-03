@@ -15,6 +15,8 @@ export interface SshConfigEntry {
   port: number;
   username: string;
   identityFile: string;
+  /** 主机密钥别名（写进 known_hosts 时用它做键名，换 IP 也不用重新确认指纹） */
+  hostKeyAlias?: string;
 }
 
 /** ssh_config 里路径统一用正斜杠（Windows 的 OpenSSH 也接受），含空格时加引号。 */
@@ -32,6 +34,7 @@ export function renderSshConfigBlock(e: SshConfigEntry): string {
     `  User ${e.username}`,
     `  IdentityFile ${configPath(e.identityFile)}`,
     '  IdentitiesOnly yes',
+    ...(e.hostKeyAlias ? [`  HostKeyAlias ${e.hostKeyAlias}`] : []),
     '',
   ].join('\n');
 }

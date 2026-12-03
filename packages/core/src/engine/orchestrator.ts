@@ -26,7 +26,7 @@ import {
 import { cloudflareSecretKeys } from '../secrets/keys.js';
 import { addSecretValue, isRevealable, Redactor, scrubForIncident } from '../secrets/redact.js';
 import type { Vault } from '../secrets/vault.js';
-import { type SshLike, SshSession, type SshTarget } from '../ssh/client.js';
+import { type HostPublicKey, type SshLike, SshSession, type SshTarget } from '../ssh/client.js';
 import {
   type DeploymentRef,
   type DeploymentState,
@@ -718,7 +718,7 @@ export class Orchestrator {
         `连接 ${multi ? `[${role}] ` : ''}${host.username}@${host.address}:${host.sshPort} …`,
       );
       const session = await connect(await this.targetFor(host.id));
-      this.rememberHostKey(host, session.hostKey);
+      this.rememberHostKey(host, session.hostKey, session.hostPublicKey);
       return session;
     };
     const settled = await Promise.allSettled(roles.map(connectRole));
@@ -1200,7 +1200,7 @@ export class Orchestrator {
           `预检 ${multi ? `[${role}] ` : ''}${host.username}@${host.address}:${host.sshPort} …`,
         );
         const session = await connect(await this.targetFor(host.id));
-        this.rememberHostKey(host, session.hostKey);
+        this.rememberHostKey(host, session.hostKey, session.hostPublicKey);
         try {
           ctx = await this.buildContext({
             runId,
@@ -1292,8 +1292,15 @@ export class Orchestrator {
     return sshTargetFor(this.deps.hosts.require(hostId), this.deps.vault);
   }
 
-  private rememberHostKey(host: HostRecord, key: string): void {
-    if (!host.hostKey && key) this.deps.hosts.upsert({ ...host, hostKey: key });
+  private rememberHostKey(host: HostRecord, key: string, publicKey?: HostPublicKey): void {
+    const patch: Partial<HostRecord> = {};
+    if (!host.hostKey && key) patch.hostKey = key;
+    // 主机公钥（写 known_hosts 用）：有就记下来
+    if (publicKey?.base64 && !host.hostKeyBase64) {
+      patch.hostKeyType = publicKey.type;
+      patch.hostKeyBase64 = publicKey.base64;
+    }
+    if (Object.keys(patch).length) this.deps.hosts.upsert({ ...host, ...patch });
   }
 
   /** 失败立即写入状态和一条未解决的错题，返回错题 id。 */

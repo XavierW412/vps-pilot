@@ -10,6 +10,7 @@ import {
 import { ensureCloudflareToken } from '../cloudflare.js';
 import { hasOutputs } from '../commands/deploy.js';
 import { completePlanPorts } from '../commands/plan.js';
+import { buildBundleForState } from '../delivery.js';
 import {
   clearHostDeployments,
   loadPlanScheme,
@@ -176,6 +177,18 @@ export async function executeRun(
       signal,
       runId: session.runId,
     });
+    // 交付包（与命令行一致）：私钥 / ssh_config / known_hosts / 服务器信息 / 客户端配置 / 二维码
+    if (result.ok && result.state.completedAt && result.state.schemeId !== 'reset') {
+      try {
+        const bundle = await buildBundleForState(env, result.state, {
+          outputsDir: result.outputsDir,
+        });
+        ui.info(`交付包：${bundle.dir}`);
+        for (const w of bundle.warnings) ui.warn(w);
+      } catch (e) {
+        ui.warn(`交付包没有生成：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
     session.end(runEndOf(result, redact, action));
   } catch (err) {
     session.end({

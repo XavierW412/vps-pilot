@@ -1,9 +1,13 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { LEGACY_SECURITY, loadScheme } from '@vps-pilot/core';
 import { describe, expect, it } from 'vitest';
 import {
   allocateDeployPorts,
   failureSummary,
   parseSshPort,
+  portTableLines,
   recoverySummaryLines,
   resolveSecurity,
   securityArgs,
@@ -259,5 +263,42 @@ describe('recoverySummaryLines', () => {
     expect(lines[1]).toContain('[relay]');
     expect(lines[1]).toContain('已修复');
     expect(lines[2]).toContain('需要用户处理');
+  });
+});
+
+describe('portTableLines（show 的端口表）', () => {
+  it('列出每台主机的 SSH 端口和客户端入口端口', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vp-show-'));
+    writeFileSync(
+      join(dir, 'entries.json'),
+      JSON.stringify({
+        exits: [
+          {
+            id: 'main',
+            name: 'lisa',
+            entries: [
+              {
+                kind: 'reality',
+                name: 'lisa · Reality',
+                backup: false,
+                shareLink: 'vless://uuid@203.0.113.10:24001?type=tcp#lisa',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const lines = portTableLines(
+      {
+        hosts: {
+          get: (id: string) => ({ id, address: '203.0.113.10', sshPort: 16498, username: 'root' }),
+        } as never,
+      },
+      { planName: 'p', hosts: { main: 'lisa' }, schemeId: 'single-3xui' } as never,
+      dir,
+    );
+    expect(lines.join('\n')).toContain('SSH 端口 16498');
+    expect(lines.join('\n')).toContain('24001');
+    rmSync(dir, { recursive: true, force: true });
   });
 });
