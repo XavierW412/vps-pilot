@@ -205,8 +205,9 @@ describe('printOutputs', () => {
     const text = capture();
     await printOutputs(out, '客户端配置', { qr: false });
     const s = text();
-    expect(s).toContain('sing-box 完整配置');
-    expect(s).toContain('share-links.txt');
+    const flat = s.replace(/[│\s]+/g, '');
+    expect(flat).toContain('sing-box完整配置');
+    expect(flat).toContain('share-links.txt');
   });
 
   it('默认每个入口一个二维码（含入口名）', async () => {
