@@ -148,6 +148,19 @@ export type {
   SchemeDef,
 } from './playbook/types.js';
 export { panelAccess } from './schemes/single-3xui.js';
+export {
+  type BackupFile,
+  backupSize,
+  collectFiles,
+  createBackup,
+  missingCriticalFiles,
+  openBackup,
+  REQUIRED_BACKUP_FILES,
+  type RestoreResult,
+  readBackupFile,
+  restoreFiles,
+  writeBackupFile,
+} from './secrets/backup.js';
 export { CLOUDFLARE_TOKEN_PERMISSIONS, cloudflareSecretKeys } from './secrets/keys.js';
 export { addSecretValue, Redactor } from './secrets/redact.js';
 export type { KeyringEntryFactory, VaultOpenOptions } from './secrets/vault.js';
