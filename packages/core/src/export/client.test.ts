@@ -174,20 +174,30 @@ describe('mihomoConfigV2', () => {
     expect(yaml).not.toMatch(/url-test|fallback|load-balance|geodata-mode|GEOSITE|GEOIP/);
   });
 
-  it('每个出口一个 select 组；PROXY 只列出出口（没有 DIRECT）；CDN 在出口组最后', () => {
+  it('每个出口一个 select 组 + 用途组（AI / 流媒体 / Telegram）；PROXY 只列出出口（没有 DIRECT）；CDN 在出口组最后', () => {
     const { cfg } = cfgOf(relay(true));
     expect(cfg['proxy-groups'].every((g) => g.type === 'select')).toBe(true);
-    expect(cfg['proxy-groups'].map((g) => g.name)).toEqual(['PROXY', 'tokyo', 'tokyo-中转']);
+    expect(cfg['proxy-groups'].map((g) => g.name)).toEqual([
+      'PROXY',
+      'AI',
+      '流媒体',
+      'Telegram',
+      'tokyo',
+      'tokyo-中转',
+    ]);
     expect(cfg['proxy-groups'][0]?.proxies).toEqual(['tokyo', 'tokyo-中转']);
-    expect(cfg['proxy-groups'][1]?.proxies).toEqual([
+    for (const g of cfg['proxy-groups'].slice(1, 4)) {
+      expect(g.proxies).toEqual(['PROXY', 'tokyo', 'tokyo-中转']);
+    }
+    expect(cfg['proxy-groups'][4]?.proxies).toEqual([
       'tokyo · Reality',
       'tokyo · Hysteria2',
       'tokyo · CDN 备用',
     ]);
     expect(cfg.proxies).toHaveLength(5);
-    // 每个组成员都是真实存在的节点
+    // 每个出口组成员都是真实存在的节点
     const names = new Set(cfg.proxies.map((p) => p.name));
-    for (const m of cfg['proxy-groups'].slice(1).flatMap((g) => g.proxies)) {
+    for (const m of cfg['proxy-groups'].slice(4).flatMap((g) => g.proxies)) {
       expect(names.has(m)).toBe(true);
     }
   });
@@ -199,6 +209,8 @@ describe('mihomoConfigV2', () => {
       'private_ip',
       'overseas_domain',
       'ai_domain',
+      'streaming_domain',
+      'telegram_domain',
       'telegram_ip',
       'cn_domain',
       'cn_ip',
@@ -236,22 +248,26 @@ describe('mihomoConfigV2', () => {
       'DST-PORT,3478,PROXY',
       'DST-PORT,5349,PROXY',
       'DST-PORT,19302,PROXY',
-      'RULE-SET,ai_domain,PROXY',
+      'RULE-SET,ai_domain,AI',
+      'RULE-SET,streaming_domain,流媒体',
+      'RULE-SET,telegram_domain,Telegram',
+      'RULE-SET,telegram_ip,Telegram,no-resolve',
       'RULE-SET,overseas_domain,PROXY',
-      'RULE-SET,telegram_ip,PROXY,no-resolve',
       'RULE-SET,cn_domain,DIRECT',
       'RULE-SET,cn_ip,DIRECT,no-resolve',
       'MATCH,PROXY',
     ]);
   });
 
-  it('海外 / AI 规则排在国内直连之前（国内白名单不会误伤海外站点）', () => {
+  it('海外 / 用途规则排在国内直连之前（国内白名单不会误伤海外站点）', () => {
     const { cfg } = cfgOf(single(false));
     const at = (rule: string) => cfg.rules.indexOf(rule);
     expect(at('RULE-SET,overseas_domain,PROXY')).toBeGreaterThan(-1);
     expect(at('RULE-SET,overseas_domain,PROXY')).toBeLessThan(at('RULE-SET,cn_domain,DIRECT'));
-    expect(at('RULE-SET,ai_domain,PROXY')).toBeLessThan(at('RULE-SET,cn_domain,DIRECT'));
-    expect(at('RULE-SET,telegram_ip,PROXY,no-resolve')).toBeLessThan(
+    expect(at('RULE-SET,ai_domain,AI')).toBeLessThan(at('RULE-SET,cn_domain,DIRECT'));
+    expect(at('RULE-SET,streaming_domain,流媒体')).toBeLessThan(at('RULE-SET,cn_domain,DIRECT'));
+    expect(at('RULE-SET,telegram_domain,Telegram')).toBeLessThan(at('RULE-SET,cn_domain,DIRECT'));
+    expect(at('RULE-SET,telegram_ip,Telegram,no-resolve')).toBeLessThan(
       at('RULE-SET,cn_ip,DIRECT,no-resolve'),
     );
   });
@@ -339,7 +355,13 @@ describe('mihomoConfigV2', () => {
     const cfg = parse(mihomoConfigV2(exits, { rules })) as {
       'proxy-groups': Array<{ name: string; proxies: string[] }>;
     };
-    expect(cfg['proxy-groups'].map((g) => g.name)).toEqual(['PROXY', 'tokyo']);
+    expect(cfg['proxy-groups'].map((g) => g.name)).toEqual([
+      'PROXY',
+      'AI',
+      '流媒体',
+      'Telegram',
+      'tokyo',
+    ]);
     expect(() => mihomoConfigV2([{ id: 'empty', name: 'empty', entries: [] }], { rules })).toThrow(
       'Mihomo',
     );
@@ -482,6 +504,13 @@ describe('singBoxConfigV2', () => {
       outbounds: ['tokyo', 'tokyo-中转'],
       default: 'tokyo',
     });
+    for (const tag of ['AI', '流媒体', 'Telegram']) {
+      expect(cfg.outbounds.find((o) => o.tag === tag)).toMatchObject({
+        type: 'selector',
+        outbounds: ['PROXY', 'tokyo', 'tokyo-中转'],
+        default: 'PROXY',
+      });
+    }
     expect(cfg.outbounds.find((o) => o.tag === 'direct')).toEqual({
       type: 'direct',
       tag: 'direct',
@@ -493,6 +522,8 @@ describe('singBoxConfigV2', () => {
       'private_ip',
       'overseas_domain',
       'ai_domain',
+      'streaming_domain',
+      'telegram_domain',
       'telegram_ip',
       'cn_domain',
       'cn_ip',
@@ -509,7 +540,10 @@ describe('singBoxConfigV2', () => {
       { ip_version: 6, action: 'reject' },
       { rule_set: ['private_domain', 'private_ip'], outbound: 'direct' },
       { port: [3478, 5349, 19302], outbound: 'PROXY' },
-      { rule_set: ['ai_domain', 'overseas_domain', 'telegram_ip'], outbound: 'PROXY' },
+      { rule_set: ['ai_domain'], outbound: 'AI' },
+      { rule_set: ['streaming_domain'], outbound: '流媒体' },
+      { rule_set: ['telegram_domain', 'telegram_ip'], outbound: 'Telegram' },
+      { rule_set: ['overseas_domain'], outbound: 'PROXY' },
       { rule_set: ['cn_domain', 'cn_ip'], outbound: 'direct' },
     ]);
     expect(cfg.route.final).toBe('PROXY');
@@ -587,6 +621,9 @@ describe('safeExitName', () => {
   it('与 PROXY / DIRECT 等保留名重名时加后缀，其他名字不变', () => {
     expect(safeExitName('PROXY')).toBe('PROXY-节点');
     expect(safeExitName('direct')).toBe('direct-节点');
+    expect(safeExitName('AI')).toBe('AI-节点');
+    expect(safeExitName('流媒体')).toBe('流媒体-节点');
+    expect(safeExitName('Telegram')).toBe('Telegram-节点');
     expect(safeExitName('home')).toBe('home');
   });
 });

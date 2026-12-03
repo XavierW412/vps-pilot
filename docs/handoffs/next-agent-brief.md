@@ -57,7 +57,7 @@
 - ✅ #52 **N2-2**〔普通〕计划 2.4 CDN 端口前后矛盾：真机已证实客户端连的是 `cdnPort`（例如 2087），把总览、注释、`plan/entries.ts` 里“连 443”的说法统一成 `cdnPort`。
 - ✅ #53 **N2-3**〔普通〕计划 2.5 CDN 入口补 `client-fingerprint: chrome`（Mihomo）和 `fp=chrome`（分享链接），单测断言。
 - ✅ #54 **N2-4**〔普通〕计划 2.7 出口没有入口时不生成空组；输出文件名改得好认；输出目录加 README（改名要兼容 `show --export` 和交付包里的引用）。
-- ⬜ **N2-5**〔普通〕计划 2.6 按用途分组（AI、流媒体、Telegram 各自选出口，默认跟随 PROXY），Mihomo 和 sing-box 两边都做。
+- ✅ #55 **N2-5**〔普通〕计划 2.6 按用途分组（AI、流媒体、Telegram 各自选出口，默认跟随 PROXY），Mihomo 和 sing-box 两边都做。
 - ⬜ **N2-6**〔普通〕计划 2.2 小火箭 `.conf`（节点 + 国内白名单分流 + DNS）；`docs/guides/client-setup.md` 加 Stash / Loon / Quantumult X / Surge 支持情况表和 v2rayN / v2rayNG 导入指引。
 - ⬜ **N2-7**〔普通〕计划 2.3 客户端兼容说明（XHTTP、Hysteria2 pinSHA256、X25519MLKEM768 各从哪个客户端版本起支持），写进配置文件头和文档（界面部分留给 N3）。
 - ⬜ **N2-8**〔普通〕计划 2.8 + 2.9：单独的 CI 工作流检查固定 commit 下 4 个 `.mrs` 返回 200（不放进 `pnpm check`，它不能依赖外网）；可选广告拦截规则集；更新完美清单第 11 节过时的 DNS 描述。

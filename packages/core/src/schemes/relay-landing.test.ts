@@ -326,6 +326,9 @@ describe('relay-landing 编排（假 SSH）：relayOwnNode 开', () => {
       'selector:vps-pilot-relay',
       'selector:vps-pilot-relay-中转',
       'selector:PROXY',
+      'selector:AI',
+      'selector:流媒体',
+      'selector:Telegram',
       'direct:direct',
     ]);
 

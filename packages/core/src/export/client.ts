@@ -95,7 +95,10 @@ function withFragment(link: string, name: string): string {
   return `${i < 0 ? link : link.slice(0, i)}#${encodeURIComponent(name)}`;
 }
 
-/** Mihomo 内置策略名、本工具的 PROXY 组和 sing-box 的 proxy selector：出口组不能与它们重名 */
+/** 按用途手动分流的选择组（默认跟随 PROXY，不做自动测速）。 */
+export const PURPOSE_GROUPS = ['AI', '流媒体', 'Telegram'] as const;
+
+/** Mihomo 内置策略名、本工具的 PROXY / 用途组和 sing-box 的 proxy selector：出口组不能与它们重名 */
 const RESERVED_GROUP_NAMES = new Set([
   'proxy',
   'direct',
@@ -104,6 +107,9 @@ const RESERVED_GROUP_NAMES = new Set([
   'pass',
   'global',
   'compatible',
+  'ai',
+  '流媒体',
+  'telegram',
 ]);
 
 /** 出口组名与保留名冲突（不区分大小写）时加后缀“-节点”。 */
@@ -238,6 +244,8 @@ const RULE_SETS: Array<[string, 'domain' | 'ipcidr', string]> = [
   ['private_ip', 'ipcidr', 'geo/geoip/private.mrs'],
   ['overseas_domain', 'domain', 'geo/geosite/geolocation-!cn.mrs'],
   ['ai_domain', 'domain', 'geo/geosite/category-ai-!cn.mrs'],
+  ['streaming_domain', 'domain', 'geo/geosite/category-entertainment.mrs'],
+  ['telegram_domain', 'domain', 'geo/geosite/telegram.mrs'],
   ['telegram_ip', 'ipcidr', 'geo/geoip/telegram.mrs'],
   ['cn_domain', 'domain', 'geo/geosite/cn.mrs'],
   ['cn_ip', 'ipcidr', 'geo/geoip/cn.mrs'],
@@ -365,6 +373,11 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
     proxies: validExits.flatMap((e) => e.entries.map((x) => x.mihomo)),
     'proxy-groups': [
       { name: 'PROXY', type: 'select', proxies: validExits.map((e) => e.name) },
+      ...PURPOSE_GROUPS.map((name) => ({
+        name,
+        type: 'select',
+        proxies: ['PROXY', ...validExits.map((e) => e.name)],
+      })),
       ...validExits.map((e) => ({
         name: e.name,
         type: 'select',
@@ -393,10 +406,13 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
       'DST-PORT,3478,PROXY',
       'DST-PORT,5349,PROXY',
       'DST-PORT,19302,PROXY',
+      // 按用途分流（默认跟随 PROXY，可单独指定出口；放在海外全集与国内规则之前）
+      'RULE-SET,ai_domain,AI',
+      'RULE-SET,streaming_domain,流媒体',
+      'RULE-SET,telegram_domain,Telegram',
+      'RULE-SET,telegram_ip,Telegram,no-resolve',
       // 热门海外站点固定走代理（放在国内规则之前）
-      'RULE-SET,ai_domain,PROXY',
       'RULE-SET,overseas_domain,PROXY',
-      'RULE-SET,telegram_ip,PROXY,no-resolve',
       // 国内白名单直连
       'RULE-SET,cn_domain,DIRECT',
       'RULE-SET,cn_ip,DIRECT,no-resolve',
@@ -408,7 +424,7 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
       ? [`CDN 备用入口使用 XHTTP，需要 Mihomo ${MIHOMO_XHTTP_MIN_VERSION} 或更新；不影响其他入口`]
       : []),
     `Reality 入口需要客户端支持 X25519MLKEM768 混合密钥交换，否则报“REALITY authentication failed”：Mihomo 需 ${MIHOMO_MLKEM_MIN_VERSION} 或更新（本文件已开启 support-x25519mlkem768；更早的 Mihomo 会忽略这个键）；sing-box 需 1.12 或更新（默认已开启）`,
-    '分流：国内域名 / IP 直连，其余全部走代理；热门海外站点（AI、流媒体、代码托管等）由 overseas_domain / ai_domain 规则集固定走代理',
+    '分流：国内域名 / IP 直连，其余全部走代理；AI / 流媒体 / Telegram 可单独选出口（默认跟随 PROXY）',
     'DNS：fake-ip；国内域名用国内 DoH 解析，其余域名经所选节点用 Cloudflare / Google DoH 解析（查询不落国内 DNS）',
     'PROXY 组内没有 DIRECT：节点全断时海外站点直接打不开，不会退回本地 IP；需要临时全直连请在客户端切“直连”模式（此时 DNS 走国内 DoH）',
     '客户端设置（Clash Verge Rev）：「DNS 覆写」关、「IPv6」关、「局域网连接」关；要防 WebRTC / DNS 泄漏请开 TUN 模式（严格路由开）。详见 docs/guides/client-setup.md',
@@ -532,6 +548,12 @@ export function singBoxConfigV2(exits: ClientExit[], opts: SingBoxOptions): stri
         outbounds: exitNames,
         default: exitNames[0],
       },
+      ...PURPOSE_GROUPS.map((tag) => ({
+        type: 'selector',
+        tag,
+        outbounds: ['PROXY', ...exitNames],
+        default: 'PROXY',
+      })),
       { type: 'direct', tag: 'direct' },
     ],
     route: {
@@ -542,7 +564,10 @@ export function singBoxConfigV2(exits: ClientExit[], opts: SingBoxOptions): stri
         { ip_version: 6, action: 'reject' },
         { rule_set: ['private_domain', 'private_ip'], outbound: 'direct' },
         { port: [3478, 5349, 19302], outbound: 'PROXY' },
-        { rule_set: ['ai_domain', 'overseas_domain', 'telegram_ip'], outbound: 'PROXY' },
+        { rule_set: ['ai_domain'], outbound: 'AI' },
+        { rule_set: ['streaming_domain'], outbound: '流媒体' },
+        { rule_set: ['telegram_domain', 'telegram_ip'], outbound: 'Telegram' },
+        { rule_set: ['overseas_domain'], outbound: 'PROXY' },
         { rule_set: ['cn_domain', 'cn_ip'], outbound: 'direct' },
       ],
       rule_set: singRuleSets.map(([tag, path]) => ({
@@ -569,7 +594,7 @@ export function singBoxConfigV2(exits: ClientExit[], opts: SingBoxOptions): stri
     `要求 sing-box ${SING_BOX_MIN_VERSION} 或更新版本（支持类型化 DNS、route action 与 Reality X25519MLKEM768）`,
     ...(hasCdn ? ['CDN 备用入口使用 XHTTP，sing-box 暂不支持，本配置已自动忽略'] : []),
     '节点全部手动选择：PROXY → 出口组 → 入口（不做自动测速 / 切换）',
-    '分流：国内域名 / IP 直连，其余全部走代理；WebRTC / STUN 端口固定走代理防泄漏',
+    '分流：国内域名 / IP 直连，其余全部走代理；AI / 流媒体 / Telegram 可单独选出口（默认跟随 PROXY）；WebRTC / STUN 端口固定走代理防泄漏',
     ...(opts.notes ?? []),
   ]
     .map((l) => `// ${l}\n`)
