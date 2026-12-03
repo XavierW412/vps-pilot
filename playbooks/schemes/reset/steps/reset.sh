@@ -189,8 +189,10 @@ reset__exit_fingerprint() {
   # 无论 unit 文件在不在都停：文件可能已被删，但服务还在跑（表还在，开机还会加载）
   systemctl disable --now "$unit" >/dev/null 2>&1 || true
   reset__nft_delete inet vps_pilot_exit || vp_fail E_RESET_NFT "$RESET_NFT_ERR"
-  if [[ -e /etc/sysctl.d/90-vps-pilot-exit.conf ]]; then
-    sysctl -w "net.ipv4.tcp_timestamps=$(reset__tcp_timestamps_baseline)" >/dev/null 2>&1 || true
+  # 出口指纹：TCP 时间戳恢复为基线原值（读不到用 1）；不依赖本工具的 sysctl 文件还在不在
+  if [[ -f "${BASELINE_DIR}/sysctl.txt" ]]; then
+    sysctl -w "net.ipv4.tcp_timestamps=$(reset__tcp_timestamps_baseline)" >/dev/null 2>&1 ||
+      vp_warn "tcp_timestamps 恢复为基线值失败，请手动检查"
   fi
 }
 
@@ -208,8 +210,17 @@ reset__baseline_sysctl() {
 
 # 删除 relay-forward 为转发加的 ufw route 规则（记录在 fw-route-allow：每行 "IP 端口 协议"）。
 # iptables（Docker）方式的规则由 vps-pilot-relay 服务的 ExecStop 删除。必须在删除 /var/lib/vps-pilot 之前完成。
-# 删掉的条目记在 RESET_FW_ROUTE_ENTRIES 里，verify 时确认真的没了。
-RESET_FW_ROUTE_ENTRIES=""
+# 删掉的条目记在 RESET_FW_RULES 里，verify 时确认真的没了。
+RESET_FW_RULES=""
+
+# 记一条“本次删掉的 ufw 规则”：
+#   route <ip> <port> <proto>   转发放行规则
+#   allow <port> <proto>        对任意来源的端口放行
+#   from  <cidr> <port>         只放行某个网段的端口
+reset__fw_rule_record() {
+  RESET_FW_RULES+="$*"$'\n'
+}
+
 reset__fw_route() {
   local f="${VP_STATE_DIR}/fw-route-allow" ip port proto
   [[ -f "$f" ]] || return 0
@@ -217,45 +228,45 @@ reset__fw_route() {
   while read -r ip port proto || [[ -n "${ip:-}" ]]; do
     if [[ "$ip" =~ ^[0-9.]+$ && "$port" =~ ^[0-9]+$ && "$proto" =~ ^(tcp|udp)$ ]]; then
       fw_delete_route_allow "$ip" "$port" "$proto"
-      RESET_FW_ROUTE_ENTRIES+="${ip} ${port} ${proto}"$'\n'
+      reset__fw_rule_record "route ${ip} ${port} ${proto}"
     fi
   done <"$f"
 }
 
 # 把删过的条目记到基线目录旁边（/var/lib/vps-pilot 会被删掉，verify 要靠它确认规则真的没了）。
 # 路径可覆盖（测试用），默认在基线目录的上一级。
-RESET_FW_ROUTE_KEEP=""
-reset__fw_route_keep() {
+RESET_FW_RULES_KEEP=""
+reset__fw_rules_keep() {
   local dir f
-  if [[ -z "$RESET_FW_ROUTE_KEEP" ]]; then
+  if [[ -z "$RESET_FW_RULES_KEEP" ]]; then
     dir="$(dirname "${BASELINE_DIR}")"
-    f="${dir}/fw-route-allow.txt"
+    f="${dir}/fw-rules.txt"
   else
-    f="$RESET_FW_ROUTE_KEEP"
+    f="$RESET_FW_RULES_KEEP"
   fi
-  mkdir -p "$(dirname "$f")" 2>/dev/null || return 0
-  # 每次都重写（没有条目就写空）：否则上一次 reset 的旧条目会一直留着，下次误报残留；
   # 从来没有过条目时不建文件（不往机器上乱写东西）
-  if [[ -n "$RESET_FW_ROUTE_ENTRIES" || -f "$f" ]]; then
-    printf '%s' "$RESET_FW_ROUTE_ENTRIES" >"$f" 2>/dev/null || return 0
+  if [[ -n "$RESET_FW_RULES" || -f "$f" ]]; then
+    mkdir -p "$(dirname "$f")" 2>/dev/null || return 0
+    # 每次都重写（没有条目就写空）：否则上一次 reset 的旧条目会一直留着，下次误报残留
+    printf '%s' "$RESET_FW_RULES" >"$f" 2>/dev/null || return 0
   fi
   return 0
 }
 
 # 读回删过的条目（文件优先，其次进程内的变量；单独跑 verify 时也能查）
-reset__fw_route_entries() {
+reset__fw_rules_entries() {
   local dir f
-  if [[ -z "$RESET_FW_ROUTE_KEEP" ]]; then
+  if [[ -z "$RESET_FW_RULES_KEEP" ]]; then
     dir="$(dirname "${BASELINE_DIR}")"
-    f="${dir}/fw-route-allow.txt"
+    f="${dir}/fw-rules.txt"
   else
-    f="$RESET_FW_ROUTE_KEEP"
+    f="$RESET_FW_RULES_KEEP"
   fi
   if [[ -f "$f" ]]; then
     cat "$f"
     return 0
   fi
-  printf '%s' "$RESET_FW_ROUTE_ENTRIES"
+  printf '%s' "$RESET_FW_RULES"
 }
 
 # 删除 nftables 表：表本来就不存在不算失败；删不掉（表还在）返回 1，原因写进 RESET_NFT_ERR
@@ -336,37 +347,31 @@ reset__units_active() {
 # 否则（这个 drop-in 是公钥登录的唯一保障）保留并提示：删掉可能让人和工具都再也进不去。
 RESET_PUBKEY_REMOVED=0
 reset__pubkey_dropin() {
-  local eff tmp
+  local eff bak
   [[ -e "$RESET_PUBKEY_CONF" ]] || return 0
-  tmp="$(mktemp "${TMPDIR:-/tmp}/vps-pilot-pubkey.XXXXXX")" || return 0
-  if ! cp -f "$RESET_PUBKEY_CONF" "$tmp" 2>/dev/null; then
-    rm -f "$tmp"
-    return 0
-  fi
-  # 先把 drop-in 移开，看 sshd 的生效配置里公钥登录还成不成立（移开的文件不以 .conf 结尾，不会被 Include）
-  rm -f "$RESET_PUBKEY_CONF"
+  bak="${RESET_PUBKEY_CONF}.vps-pilot-reset"
+  # 改名而不是删除：判断期间文件始终在盘上（中途断线也不会留下“文件没了”的状态）
+  mv "$RESET_PUBKEY_CONF" "$bak" 2>/dev/null || return 0
   eff="$(sshd -T 2>/dev/null </dev/null || true)"
   if grep -Fx 'pubkeyauthentication yes' <<<"$eff" >/dev/null; then
-    rm -f "$tmp"
+    rm -f "$bak"
     RESET_PUBKEY_REMOVED=1
     vp_log "已删除打开公钥登录的 sshd 配置（公钥登录本来就允许，删掉不影响登录方式）"
     return 0
   fi
-  # 删掉就只剩密码登录了：恢复文件并提示
-  cp -f "$tmp" "$RESET_PUBKEY_CONF" 2>/dev/null || true
-  rm -f "$tmp"
-  vp_warn "删掉 ${RESET_PUBKEY_CONF} 后公钥登录就不成立了（只剩密码登录），已保留该文件；确认能用密码登录后可以手动删除"
+  # 删掉就不成立了：改回去并提示
+  mv "$bak" "$RESET_PUBKEY_CONF" 2>/dev/null || true
+  vp_warn "删掉 ${RESET_PUBKEY_CONF} 后公钥登录就不成立了，已保留该文件；确认能用密码登录后可以手动删除"
   return 0
 }
 
 # 撤销 relay-landing 的转发 / 放行：停止并禁用三个服务、删除三张 nft 表，ip_forward 恢复为基线值。
 # 文件由 OUR_FILES 统一删除；只处理本工具创建的服务、表和 sysctl 文件。
 reset__relay_landing() {
-  local unit had=0
+  local unit
   reset__fw_route
   for unit in vps-pilot-relay vps-pilot-landing-allow vps-pilot-cdn-allow; do
     if [[ -e "${RESET_UNIT_DIR}/${unit}.service" ]]; then
-      had=1
       vp_log "撤销 ${unit}：停止并禁用服务"
     fi
     # 无论 unit 文件在不在都要停：文件可能已被删，但服务还在跑（表还在，开机还会加载）
@@ -379,17 +384,15 @@ reset__relay_landing() {
     reset__nft_delete inet vps_pilot_landing || vp_fail E_RESET_NFT "$RESET_NFT_ERR"
     reset__nft_delete inet vps_pilot_cdn || vp_fail E_RESET_NFT "$RESET_NFT_ERR"
   fi
-  if [[ -e "$RESET_FORWARD_SYSCTL" ]]; then
-    local base
-    base="$(reset__baseline_sysctl net.ipv4.ip_forward)"
-    if [[ "$base" =~ ^[01]$ ]]; then
-      vp_log "ip_forward 恢复为基线值 ${base}"
-      sysctl -w "net.ipv4.ip_forward=${base}" >/dev/null 2>&1 || true
-    else
-      vp_warn "基线里没有 ip_forward 的记录，保持当前值（如不需要转发可手动关闭：sysctl -w net.ipv4.ip_forward=0）"
-    fi
-  elif ((had == 1)); then
-    vp_log "没有找到 90-vps-pilot-forward.conf，不改动 ip_forward"
+  # 内核参数：只要基线里有记录就恢复（不依赖本工具的 sysctl 文件还在不在）
+  local base
+  base="$(reset__baseline_sysctl net.ipv4.ip_forward)"
+  if [[ "$base" =~ ^[01]$ ]]; then
+    vp_log "ip_forward 恢复为基线值 ${base}"
+    sysctl -w "net.ipv4.ip_forward=${base}" >/dev/null 2>&1 ||
+      vp_warn "ip_forward 恢复为基线值失败，请手动检查：sysctl -w net.ipv4.ip_forward=${base}"
+  elif [[ -e "$RESET_FORWARD_SYSCTL" ]]; then
+    vp_warn "基线里没有 ip_forward 的记录，保持当前值（如不需要转发可手动关闭：sysctl -w net.ipv4.ip_forward=0）"
   fi
 }
 
@@ -426,6 +429,7 @@ reset__fw_inbound() {
   while IFS= read -r port || [[ -n "$port" ]]; do
     if [[ "$port" =~ ^[0-9]+$ ]]; then
       fw_delete_allow_tcp "$port"
+      reset__fw_rule_record "allow ${port} tcp"
     fi
   done <"$f"
 }
@@ -437,6 +441,7 @@ reset__fw_inbound_udp() {
   while IFS= read -r port || [[ -n "$port" ]]; do
     if [[ "$port" =~ ^[0-9]+$ ]]; then
       fw_delete_allow_udp "$port"
+      reset__fw_rule_record "allow ${port} udp"
     fi
   done <"$f"
 }
@@ -448,6 +453,7 @@ reset__fw_cdn() {
   while read -r port cidr || [[ -n "${port:-}" ]]; do
     if [[ "$port" =~ ^[0-9]+$ && "${cidr:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]]; then
       fw_delete_allow_from_tcp "$cidr" "$port"
+      reset__fw_rule_record "from ${cidr} ${port}"
     fi
   done <"$f"
 }
@@ -517,9 +523,6 @@ step_apply() {
   reset__firewall
   reset__cert_dirs
   reset__swap
-  if [[ -e /etc/sysctl.d/90-vps-pilot-exit.conf ]]; then
-    RESET_EXIT_FP=1 # 供 verify 检查 tcp_timestamps 是否恢复
-  fi
   reset__exit_fingerprint
   reset__relay_landing
   if [[ -e /etc/fail2ban/jail.d/90-vps-pilot-sshd.local || -e /etc/fail2ban/jail.d/vps-pilot-sshd-port.local ]]; then
@@ -531,8 +534,8 @@ step_apply() {
   rm -f ${OUR_FILES[@]+"${OUR_FILES[@]}"}
   # 厂商镜像关了公钥登录时本工具写的 drop-in：只有它多余的时候才删（删了会失联）
   reset__pubkey_dropin
-  # 记录本次删过的 ufw 转发放行规则（verify 靠它确认真的没了）
-  reset__fw_route_keep
+  # 记录本次删过的 ufw 规则（verify 靠它确认真的没了）
+  reset__fw_rules_keep
   # 老版本 reset 删过 unit 文件时可能留下悬空的 .wants 软链（开机时报 Unit not found）
   for unit in vps-pilot-relay vps-pilot-landing-allow vps-pilot-cdn-allow vps-pilot-exit-fingerprint; do
     rm -f "/etc/systemd/system/multi-user.target.wants/${unit}.service" 2>/dev/null || true
@@ -566,7 +569,7 @@ step_apply() {
 }
 
 step_verify() {
-  local family table unit ip port proto
+  local family table unit
   if reset__xui_ours; then
     vp_fail E_RESET_XUI "3x-ui 没有卸载干净"
   fi
@@ -593,19 +596,44 @@ step_verify() {
   if reset__ipt_forward_left; then
     vp_fail E_RESET_FWD "iptables FORWARD 链里还有带 ${RESET_IPT_TAG} 标记的放行规则"
   fi
-  # ufw 的转发放行规则（本次删掉的那些）必须真的没了
-  while read -r ip port proto || [[ -n "${ip:-}" ]]; do
-    [[ -n "${ip:-}" ]] || continue
-    if fw_route_allows "$ip" "$port" "$proto"; then
-      vp_fail E_RESET_FWD "ufw 里还有到 ${ip}:${port}/${proto} 的转发放行规则"
-    fi
-  done <<<"$(reset__fw_route_entries)"
-  # 出口指纹：tcp_timestamps 已恢复（容器等改不了内核参数的环境，当前值读不到时不判失败）
-  local ts_now ts_want
+  # 本次删掉的 ufw 规则必须真的没了（转发放行、节点端口放行、CDN 网段放行）
+  local kind a b c
+  while read -r kind a b c || [[ -n "${kind:-}" ]]; do
+    case "$kind" in
+      route)
+        if fw_route_allows "$a" "$b" "$c"; then
+          vp_fail E_RESET_FWD "ufw 里还有到 ${a}:${b}/${c} 的转发放行规则"
+        fi
+        ;;
+      allow)
+        if [[ "$b" == "udp" ]]; then
+          if fw_allows_udp_anywhere "$a"; then
+            vp_fail E_RESET_FWD "ufw 里还有 ${a}/${b} 的端口放行规则"
+          fi
+        else
+          if fw_allows_tcp_anywhere "$a"; then
+            vp_fail E_RESET_FWD "ufw 里还有 ${a}/${b} 的端口放行规则"
+          fi
+        fi
+        ;;
+      from)
+        if fw_allows_from_tcp "$a" "$b"; then
+          vp_fail E_RESET_FWD "ufw 里还有从 ${a} 到 ${b}/tcp 的放行规则"
+        fi
+        ;;
+    esac
+  done <<<"$(reset__fw_rules_entries)"
+  # 内核参数：恢复成基线值（基线里是 0 而当前是 1 = 转发没关掉；基线 1 而当前 0 = 时间戳没恢复）
+  local fw_now fw_base ts_now ts_want
+  fw_now="$(sysctl -n net.ipv4.ip_forward 2>/dev/null </dev/null || true)"
+  fw_base="$(reset__baseline_sysctl net.ipv4.ip_forward)"
+  if [[ "$fw_now" == "1" && "$fw_base" == "0" ]]; then
+    vp_fail E_RESET_FILES "net.ipv4.ip_forward 没有恢复：当前 1，基线 0"
+  fi
   ts_now="$(sysctl -n net.ipv4.tcp_timestamps 2>/dev/null </dev/null || true)"
   ts_want="$(reset__tcp_timestamps_baseline)"
-  if [[ -n "$ts_now" && "$ts_now" != "$ts_want" && "${RESET_EXIT_FP:-0}" == "1" ]]; then
-    vp_fail E_RESET_FILES "net.ipv4.tcp_timestamps 没有恢复：当前 ${ts_now}，基线 ${ts_want}"
+  if [[ "$ts_now" == "0" && "$ts_want" == "1" ]]; then
+    vp_fail E_RESET_FILES "net.ipv4.tcp_timestamps 没有恢复：当前 0，基线 1"
   fi
   vp_fact reset_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }

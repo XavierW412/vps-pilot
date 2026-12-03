@@ -288,7 +288,9 @@ EOT
   if [[ "$mode" == "iptables" ]]; then
     # 按注释标记清理 FORWARD 里所有本工具的规则（不管之前是哪个落地机 / 端口加的）；$$ 是 systemd 对 $ 的转义。
     # iptables -S 的输出里注释可能带引号（老版本），不去掉引号删不掉（参数里的引号不会被 shell 去掉）。
-    printf '%s\n' "ExecStop=-/bin/sh -c 'iptables -S FORWARD | grep -F -- ${RELAY_IPT_TAG} | sed \"s/^-A /-D /; s/\\\"//g\" | while IFS= read -r r; do iptables \$\$r; done'"
+    # 注意：systemd 会把 Exec= 里的 \\ 变成 \，所以 unit 文件里要写两个反斜杠（\\"），
+    # 否则 /bin/sh 收到的是 s/"//g（引号没闭合，整条命令静默失效）。
+    printf '%s\n' "ExecStop=-/bin/sh -c 'iptables -S FORWARD | grep -F -- ${RELAY_IPT_TAG} | sed \"s/^-A /-D /; s/\\\\\"//g\" | while IFS= read -r r; do iptables \$\$r; done'"
   fi
   cat <<EOT
 

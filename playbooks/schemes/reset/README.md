@@ -26,7 +26,7 @@ vps-pilot reset <主机>
 4. 删除本工具写入的配置：`/etc/sysctl.d/90-vps-pilot-*`、needrestart、journald、fail2ban 的配置文件，
    以及基线里没有的 `/etc/apt/apt.conf.d/20auto-upgrades`；
    4b. 撤销出口指纹（[common/exit-fingerprint](../../common/exit-fingerprint/README.md)）：停止并禁用 `vps-pilot-exit-fingerprint` 服务、删除 nftables 表 `inet vps_pilot_exit`、删除规则文件和服务文件，并把 `net.ipv4.tcp_timestamps` 恢复为基线 `sysctl.txt` 里的原值（读不到时用 1）；
-   4c. 撤销 relay-landing 的转发 / 放行：停止并禁用 `vps-pilot-relay`、`vps-pilot-landing-allow`、`vps-pilot-cdn-allow` 三个服务（**无论服务文件在不在都停**：文件可能已被删，但服务还在跑，表也还在），删除 nftables 表 `ip vps_pilot_relay`、`inet vps_pilot_landing`、`inet vps_pilot_cdn`，删掉 FORWARD 链里带 `vps-pilot-relay` 注释标记的 iptables 放行规则（服务文件不在时它的 ExecStop 不会执行），删除 `/etc/vps-pilot/relay.nft`、`landing-allow.nft`、服务文件和 `/etc/sysctl.d/90-vps-pilot-forward.conf`；`net.ipv4.ip_forward` 恢复为基线（`/var/backups/vps-pilot/baseline/sysctl.txt`）里的值，基线没有记录则保持当前值并警告；
+   4c. 撤销 relay-landing 的转发 / 放行：停止并禁用 `vps-pilot-relay`、`vps-pilot-landing-allow`、`vps-pilot-cdn-allow` 三个服务（**无论服务文件在不在都停**：文件可能已被删，但服务还在跑，表也还在），删除 nftables 表 `ip vps_pilot_relay`、`inet vps_pilot_landing`、`inet vps_pilot_cdn`，删掉 FORWARD 链里带 `vps-pilot-relay` 注释标记的 iptables 放行规则（服务文件不在时它的 ExecStop 不会执行），删除 `/etc/vps-pilot/relay.nft`、`landing-allow.nft`、服务文件和 `/etc/sysctl.d/90-vps-pilot-forward.conf`；`net.ipv4.ip_forward` 按基线恢复（基线里没记录就保持当前值并警告）；
    4d. 删掉 ssh-port 写的 fail2ban 端口 jail `/etc/fail2ban/jail.d/vps-pilot-sshd-port.local`（只影响 fail2ban 监控哪个端口，不影响 SSH 连通性）；ssh-key 写的 `/etc/ssh/sshd_config.d/00-vps-pilot-pubkey.conf`（厂商镜像关闭了公钥登录时本工具写的）**只有在这个 drop-in 多余时才删**（把它移开后 `sshd -T` 里仍然是 `pubkeyauthentication yes`），否则保留并提示——它是公钥登录的唯一保障，删掉可能让人和工具都进不去；
 5. 删除 sshd-harden 写入的 `/etc/ssh/sshd_config.d/01-vps-pilot.conf` 并重载 sshd，**恢复密码登录**；
 6. 重新加载 sysctl、journald、fail2ban；
@@ -39,9 +39,10 @@ vps-pilot reset <主机>
   - 本工具写入的文件全部没了（`E_RESET_FILES`）；
   - 四张 nftables 表都没了：`ip vps_pilot_relay`、`inet vps_pilot_landing`、`inet vps_pilot_cdn`、`inet vps_pilot_exit`（`E_RESET_NFT`）；
   - 四个服务既没在运行、也没处于开机自启状态（`E_RESET_UNIT`）——否则重启机器表又会回来；
-  - FORWARD 链里带 `vps-pilot-relay` 标记的 iptables 规则、ufw 里到落地机的转发放行规则都没了（`E_RESET_FWD`）；
-  - （本次删除了出口指纹时）`net.ipv4.tcp_timestamps` 已恢复为基线值，否则 `E_RESET_FILES`。
-- **错误码**：`E_RESET_XUI`、`E_RESET_FILES`、`E_RESET_NFT`（nftables 表删不掉）、`E_RESET_UNIT`（服务还在运行 / 开机自启）、`E_RESET_FWD`（转发放行规则残留）
+  - FORWARD 链里带 `vps-pilot-relay` 标记的 iptables 规则没了（`E_RESET_FWD`）；
+  - 本次删掉的 ufw 规则真的没了（`E_RESET_FWD`）：转发放行规则（`route`）、节点端口放行（`allow`）、CDN 网段放行（`from`）——删过的条目会记在基线目录旁边的 `fw-rules.txt`，单独跑 verify 也查得到；
+  - 内核参数恢复成基线值（`E_RESET_FILES`）：`net.ipv4.ip_forward`（基线 0 而当前 1 = 转发没关掉）、`net.ipv4.tcp_timestamps`（基线 1 而当前 0 = 没恢复）。
+- **错误码**：`E_RESET_XUI`、`E_RESET_FILES`、`E_RESET_NFT`（nftables 表删不掉）、`E_RESET_UNIT`（服务还在运行 / 开机自启）、`E_RESET_FWD`（放行规则残留）
 
 ### 现状模式下 reset 的边界
 

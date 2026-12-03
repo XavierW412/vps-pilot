@@ -120,8 +120,15 @@ describe.skipIf(!hasBash)('relay-forward：规则文本', () => {
     expect(start.every((l) => l.includes('--comment vps-pilot-relay'))).toBe(true);
     // 停止时按注释标记清理所有本工具的 FORWARD 规则（$$ 是 systemd 对 $ 的转义）
     expect(stop[0]).toContain('iptables -S FORWARD | grep -F -- vps-pilot-relay');
-    expect(stop[0]).toContain('sed "s/^-A /-D /; s/\\"//g"');
+    // unit 文件里要写两个反斜杠（systemd 会把 \\ 变成 \，再交给 sh）
+    expect(stop[0]).toContain('sed "s/^-A /-D /; s/\\\\"//g"');
     expect(stop[0]).toContain('iptables $$r');
+    // 模拟 systemd 的 Exec= 转义（\\ → \，\" → "）后，命令必须是合法 shell（否则 ExecStop 静默失效）
+    const m = stop[0].match(/^ExecStop=-.*\/bin\/sh -c '(.*)'$/);
+    expect(m, stop[0]).not.toBeNull();
+    const systemdArg = (m as RegExpMatchArray)[1].replace(/\\(["'\\])/g, (_all, c: string) => c);
+    const sh = spawnSync('sh', ['-n', '-c', systemdArg], { encoding: 'utf8' });
+    expect(sh.status, `ExecStop 命令语法错误：${sh.stderr}`).toBe(0);
   });
 });
 
@@ -1085,7 +1092,7 @@ reset__our_files_present() { return 1; }`;
       [RESET],
       `${setup()}
 ${hermetic()}
-RESET_FW_ROUTE_ENTRIES="10.0.0.2 25001 tcp"
+RESET_FW_RULES="route 10.0.0.2 25001 tcp"
 step_verify`,
     );
     expect(r.status).not.toBe(0);
@@ -1141,17 +1148,17 @@ exit 0`,
     stub('iptables', 'exit 1');
     stub('ufw', 'echo "Status: active"; echo "10.0.0.2 25001/tcp          ALLOW FWD   Anywhere"');
     const dir = mkdtempSync(join(tmpdir(), 'vp-reset-keep-'));
-    const keep = join(dir, 'fw-route-allow.txt');
+    const keep = join(dir, 'fw-rules.txt');
     try {
       // 第一次：apply 里删规则并把条目落盘
       const first = run(
         [RESET],
         `${setup()}
-RESET_FW_ROUTE_KEEP="${keep}"
+RESET_FW_RULES_KEEP="${keep}"
 mkdir -p "$VP_STATE_DIR"
 printf '10.0.0.2 25001 tcp\\n' >"$VP_STATE_DIR/fw-route-allow"
 reset__fw_route
-reset__fw_route_keep`,
+reset__fw_rules_keep`,
       );
       expect(first.status, first.err).toBe(0);
       expect(existsSync(keep)).toBe(true);
@@ -1160,7 +1167,7 @@ reset__fw_route_keep`,
         [RESET],
         `${setup()}
 ${hermetic()}
-RESET_FW_ROUTE_KEEP="${keep}"
+RESET_FW_RULES_KEEP="${keep}"
 step_verify`,
       );
       expect(second.status).not.toBe(0);
