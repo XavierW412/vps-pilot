@@ -46,7 +46,7 @@
   范围：只改端口来源；不改回滚机制（那是 N1-3）。测试：事实缺失 + `sshd -T` 有一个 / 多个 / 没有端口几种路径。
 - ✅ #48 **N1-3**〔强〕计划 4.5 回滚定时器重启后不丢。`playbooks/lib/common.sh` 的 `vp_schedule_rollback` 现在用 `systemd-run`（临时 unit，VPS 重启就没了）。改成持久 unit：回滚命令用 `printf '%q '` 写进 root 专用脚本文件（例如 `/var/lib/vps-pilot/rollback/<name>.sh`，0700），`/etc/systemd/system/` 下写 `.service`（`ExecStart=/bin/bash 那个脚本`，**不要把命令拼进 Exec 行**——4.2 就栽在 systemd 转义上）和 `.timer`（`OnCalendar=<绝对时间>` + `Persistent=true` + `AccuracySec=1s`，重启后错过的也会马上执行），`daemon-reload` + `enable --now`。`vp_cancel_rollback` 停掉、disable、删 unit 和脚本、`daemon-reload`；`vp_rollback_pending` 跟着改。
   范围：函数名和参数不变，调用方不改；reset 里清理残留回滚 unit 要补上（只加这一条）。测试：生成的 unit 文本、脚本里的命令能被 `bash -n` 解析、取消后文件都删了。
-- ⬜ **N1-4**〔强〕计划 4.7 版本锁补 sha256。先读 `playbooks/schemes/single-3xui/steps/install-3xui.sh` 和固定版本的 3x-ui `install.sh`，确认面板包从哪下载、Xray 内核是不是包在面板包里。方案：由我们自己按 `versions.lock.yaml` 里的固定地址下载面板包（amd64 / arm64 各一个 sha256），校验通过后再交给安装脚本（或照它的步骤本地安装）；sha256 在开发机上下载算出来写进锁文件。方案先写在 PR 描述里。
+- ✅ #49 **N1-4**〔强〕计划 4.7 版本锁补 sha256。先读 `playbooks/schemes/single-3xui/steps/install-3xui.sh` 和固定版本的 3x-ui `install.sh`，确认面板包从哪下载、Xray 内核是不是包在面板包里。方案：由我们自己按 `versions.lock.yaml` 里的固定地址下载面板包（amd64 / arm64 各一个 sha256），校验通过后再交给安装脚本（或照它的步骤本地安装）；sha256 在开发机上下载算出来写进锁文件。方案先写在 PR 描述里。
   范围：只管 3x-ui 面板包和 Xray；不升级版本。PR 里写明“需要真机验证安装”。
 - ⬜ **N1-5**〔普通〕计划 4.9 时区探测改 HTTPS（`playbooks/common/init/timezone.sh:19`），失败时照旧跳过。
 - ⏸ **节点 N1 结束**：停下，告诉维护者可以叫 Claude 总审 N1。
