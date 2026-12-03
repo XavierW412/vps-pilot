@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { expiryLabel, parseExpiry } from './host.js';
+import { expiryLabel, fingerprintLines, parseExpiry } from './host.js';
 
 describe('parseExpiry', () => {
   it('接受真实日期，none 清除', () => {
@@ -25,5 +25,23 @@ describe('expiryLabel', () => {
     expect(expiryLabel('2026-12-31', now)).toContain('2026-12-31');
     expect(expiryLabel('2026-06-04', now)).toContain('剩 3 天');
     expect(expiryLabel('2026-05-30', now)).toContain('已于 2026-05-30 到期');
+  });
+});
+
+describe('fingerprintLines（确认主机指纹时显示的内容）', () => {
+  it('显示 OpenSSH 的 SHA256:base64 写法和十六进制', () => {
+    const blob = Buffer.from('hello-host-key');
+    const lines = fingerprintLines('abcdef', {
+      type: 'ssh-ed25519',
+      base64: blob.toString('base64'),
+    });
+    expect(lines[0]).toMatch(/^主机指纹：SHA256:[A-Za-z0-9+/]+$/);
+    expect(lines[1]).toContain('abcdef');
+    expect(lines[2]).toContain('厂商控制台');
+  });
+
+  it('没有公钥时退回十六进制指纹', () => {
+    const lines = fingerprintLines('abcdef', { type: '', base64: '' });
+    expect(lines[0]).toContain('abcdef');
   });
 });

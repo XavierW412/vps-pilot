@@ -5,7 +5,9 @@ import * as p from '@clack/prompts';
 import {
   daysUntil,
   exportHostKey,
+  fetchHostKeyInfo,
   type HostRecord,
+  hostKeyFingerprint,
   hostSecretKeys,
   sshTargetFor,
 } from '@vps-pilot/core';
@@ -57,6 +59,49 @@ export async function testHost(
   return { isRoot: r.isRoot, os: r.os };
 }
 
+/** 指纹的显示文本（纯函数，便于测试）。 */
+export function fingerprintLines(
+  fingerprintHex: string,
+  publicKey: { type: string; base64: string },
+): string[] {
+  const fp = publicKey.base64
+    ? hostKeyFingerprint(Buffer.from(publicKey.base64, 'base64'))
+    : fingerprintHex;
+  return [
+    `主机指纹：${fp}`,
+    `（十六进制：${fingerprintHex}）`,
+    '请和 VPS 厂商控制台里的 SSH 指纹对照。',
+  ];
+}
+
+/**
+ * 取主机指纹（只握手，不发任何凭据）并让用户确认。
+ * 确认后才发密码：避免把密码发给冒充的服务器。
+ * 返回指纹信息（已存进主机记录）。
+ */
+export async function confirmHostFingerprint(
+  address: string,
+  sshPort: number,
+): Promise<{ fingerprint: string; publicKey: { type: string; base64: string } }> {
+  const spin = p.spinner();
+  spin.start('取主机指纹（不会发送密码）…');
+  let info: Awaited<ReturnType<typeof fetchHostKeyInfo>>;
+  try {
+    info = await fetchHostKeyInfo({ host: address, port: sshPort });
+  } catch (err) {
+    spin.stop(pc.red('取指纹失败'));
+    throw new Error(
+      `取不到主机指纹：${err instanceof Error ? err.message : String(err)}。` +
+        '请检查 IP、SSH 端口是否正确，以及云厂商安全组是否放行。',
+    );
+  }
+  spin.stop('已取到主机指纹');
+  p.log.message(fingerprintLines(info.fingerprint, info.publicKey).join('\n'));
+  const ok = await askConfirm('指纹对得上吗？（对不上就不要继续，会把密码发给冒充的服务器）', true);
+  if (!ok) throw new Error('已取消：主机指纹没有确认');
+  return { fingerprint: info.fingerprint, publicKey: info.publicKey };
+}
+
 export async function addHostInteractive(env: Env): Promise<HostRecord> {
   p.log.info('填写 VPS 厂商提供的信息（刚购买或刚重装系统的机器）');
   const address = await askText('IP 或域名', { validate: validators.required });
@@ -88,6 +133,13 @@ export async function addHostInteractive(env: Env): Promise<HostRecord> {
     createdAt: new Date().toISOString(),
   };
   if (auth === 'password') {
+    // 先取指纹、用户确认，再问密码：确认之前不向这台机器发送任何凭据
+    const info = await confirmHostFingerprint(address, sshPort);
+    host.hostKey = info.fingerprint;
+    if (info.publicKey.base64) {
+      host.hostKeyType = info.publicKey.type;
+      host.hostKeyBase64 = info.publicKey.base64;
+    }
     await env.vault.set(hostSecretKeys.sshPassword(id), await askPassword('SSH 密码'));
   } else {
     const keyPath = expandHome(
@@ -167,7 +219,14 @@ export function registerHostCommands(program: Command, getEnv: () => Promise<Env
     .action(async (id: string) => {
       const env = await getEnv();
       const h = env.hosts.require(id);
-      env.hosts.upsert({ ...h, hostKey: undefined });
+      // 先把新指纹给用户看，确认后再记录并重连
+      const info = await confirmHostFingerprint(h.address, h.sshPort);
+      env.hosts.upsert({
+        ...h,
+        hostKey: info.fingerprint,
+        hostKeyType: info.publicKey.type,
+        hostKeyBase64: info.publicKey.base64 || h.hostKeyBase64,
+      });
       const r = await testHost(env, env.hosts.require(id));
       p.log.success(`已重新记录指纹：${r.os}`);
     });
