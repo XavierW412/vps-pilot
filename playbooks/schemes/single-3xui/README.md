@@ -89,21 +89,15 @@ SSH 与防火墙相关的选项由部署计划的 `security` 提供（模板 `${
   1. 已经有 3x-ui 但不是本工具装的（没有标记文件）→ 失败，要求重装系统；
   2. 面板端口被占用 → 失败；
   3. 通过上面两项检查后、运行安装脚本之前，先写标记文件（内容 `pending`）：安装被中断后重跑，不会把本工具装了一半的 3x-ui 当成外来的；
-  4. 从 GitHub 下载**对应 tag 的** `install.sh`，**校验 sha256**，不一致就停止（防篡改）；
-  5. 用官方脚本的非交互模式安装：
-
-     ```
-     XUI_NONINTERACTIVE=1 XUI_USERNAME=… XUI_PASSWORD=… XUI_PANEL_PORT=… XUI_WEB_BASE_PATH=…
-     XUI_SSL_MODE=none XUI_DB_TYPE=sqlite  bash install.sh v3.12.0
-     ```
-  6. 删除安装脚本留下的 `/etc/x-ui/install-result.env`（里面有明文密码和 Token，我们自己已经保存）；
+  4. 从 GitHub 下载对应架构（amd64 / arm64）的**固定版本官方 release 压缩包**（内含面板二进制、Xray 内核、`x-ui.sh` 与 systemd unit），**校验 sha256**，不一致就停止（防篡改）；
+  5. 解压安装到 `/usr/local/x-ui/`、`/usr/bin/x-ui` 与 `/etc/systemd/system/x-ui.service`，调用 `x-ui setting` 写入随机面板账号、密码、端口与路径，并启用启动 `x-ui` 服务；
+  6. 清理临时目录与 `/etc/x-ui/install-result.env`；
   7. 安装完成后把标记文件 `/var/lib/vps-pilot/xui-installed` 覆盖为时间戳。
 - **verify**：二进制存在，版本一致，服务在运行（最多等 30 秒）。
 - **输出的事实**：`xui_version`
-- **错误码**：`E_XUI_FOREIGN`、`E_PORT_IN_USE`、`E_DOWNLOAD`、`E_CHECKSUM`、`E_XUI_INSTALL`、`E_XUI_VERSION`、`E_XUI_NOT_RUNNING`
+- **错误码**：`E_XUI_FOREIGN`、`E_PORT_IN_USE`、`E_ARCH_UNSUPPORTED`、`E_DOWNLOAD`、`E_CHECKSUM`、`E_XUI_INSTALL`、`E_XUI_VERSION`、`E_XUI_NOT_RUNNING`
 
-> 官方脚本在非交互模式下会让面板先监听所有网卡（HTTP，无证书）。端口、路径、账号都是随机的，
-> 下一步会马上改成只监听本地，暴露时间只有几秒。
+> 面板先按默认监听所有网卡（HTTP，无证书）启动，端口、路径、账号都是随机的，下一步会马上改成只监听本地，暴露时间只有几秒。
 
 ### panel-lockdown：面板只监听 127.0.0.1
 

@@ -5,9 +5,11 @@ schemaVersion: 1
 components:
   3x-ui:
     version: v3.12.0
-    # 安装脚本固定到对应 tag 的版本，并校验 sha256，防止被篡改或悄悄变化
-    installScriptUrl: https://raw.githubusercontent.com/MHSanaei/3x-ui/v3.12.0/install.sh
-    installScriptSha256: 74e7a67841e0390ca98bbcb91c1a931c2824eea0c8c4314214cdf8fafb787ec1
+    # 直接下载官方 release 压缩包（内含面板二进制、Xray 内核、x-ui.sh 与 service unit）并校验 sha256
+    tarballAmd64Url: https://github.com/MHSanaei/3x-ui/releases/download/v3.12.0/x-ui-linux-amd64.tar.gz
+    tarballAmd64Sha256: 1ec662ba9339c97e827e8f6ddf6f3487421203dc95151bb587f68399416bafd2
+    tarballArm64Url: https://github.com/MHSanaei/3x-ui/releases/download/v3.12.0/x-ui-linux-arm64.tar.gz
+    tarballArm64Sha256: 0c86dbb958849a92f0c80203267b74055cb1783066fba5570784ab30b82d10c3
 
   # Cloudflare 边缘 IPv4 网段（CDN 回源端口只放行这些来源）。固定版本，Cloudflare 很少变动；
   # 更新时：重新获取 sourceUrl 的内容，替换 ipv4，更新 fetchedAt，并升级 common/cdn-allow 与相关方案的版本。
