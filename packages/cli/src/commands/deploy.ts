@@ -136,9 +136,12 @@ export async function printOutputs(
   }
   const multiFile = join(outputsDir, 'share-links.txt');
   const hasMulti = existsSync(multiFile);
+  const singBoxFull = join(outputsDir, 'sing-box.json');
   const fileLines = [
     `${pc.bold('Mihomo / Clash Meta 配置')}：${join(outputsDir, 'mihomo.yaml')}`,
-    `${pc.bold('sing-box 出站片段')}：${join(outputsDir, hasMulti || entries ? 'sing-box-outbounds.json' : 'sing-box-outbound.json')}`,
+    existsSync(singBoxFull)
+      ? `${pc.bold('sing-box 完整配置')}：${singBoxFull}`
+      : `${pc.bold('sing-box 出站片段')}：${join(outputsDir, hasMulti || entries ? 'sing-box-outbounds.json' : 'sing-box-outbound.json')}`,
   ];
   if (!entries) {
     // 旧版：share-links.txt 每行一个，逐条列出并各给二维码

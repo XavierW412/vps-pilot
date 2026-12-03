@@ -183,6 +183,7 @@ describe('single-3xui：Hysteria2', () => {
       'share-links.txt',
       'entries.json',
       'mihomo.yaml',
+      'sing-box.json',
       'sing-box-outbounds.json',
       'sing-box-outbound.json',
     ];
