@@ -3,6 +3,7 @@ import * as p from '@clack/prompts';
 import { APP_NAME, APP_VERSION, cachedNoticeLine, HostKeyMismatchError } from '@vps-pilot/core';
 import { Command } from 'commander';
 import pc from 'picocolors';
+import { registerBackupCommands } from './commands/backup.js';
 import { registerDaemonCommands, runCheck } from './commands/daemon.js';
 import { deployInteractive, printOutputs, registerDeployCommands } from './commands/deploy.js';
 import { registerExecCommand } from './commands/exec.js';
@@ -116,6 +117,7 @@ registerIncidentCommands(program, getEnv);
 registerTelemetryCommands(program, getEnv);
 registerVersionCommand(program, getEnv);
 registerExecCommand(program, getEnv);
+registerBackupCommands(program, getEnv);
 registerDaemonCommands(program);
 registerUiCommand(program, getEnv);
 
