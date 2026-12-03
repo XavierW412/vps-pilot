@@ -58,6 +58,7 @@
 - [ ] 〔低〕`packages/cli/src/commands/deploy.ts:141-152` —— `printOutputs` 在 `sing-box.json` 不存在时直接输出 `legacySingBox` 未检查文件是否存在 —— 纯 CDN 目录若无 sing-box 文件会打印不存在路径 —— #54 第 1 轮审查
 - [ ] 〔低〕`packages/core/src/export/client.ts:644` —— `renderOutputsReadme` 用 `x.backup` 合并判断“备用/慢速，sing-box 不支持” —— 若未来有支持 sing-box 的备用入口需拆开判断 —— #54 第 1 轮审查
 - [ ] 〔低〕`packages/cli/src/commands/deploy.ts:124` —— `printOutputs --json` 缺 `entries.json` 时只检查 `share-link.txt` 未检查 `share-links.txt` —— 仅含 `share-links.txt` 的目录会报“还没有导出” —— #54 第 1 轮审查
+- [ ] 〔低〕`packages/core/src/export/client.ts:235-241` —— `RULE_SETS` 上方 JSDoc 注释未同步补充 `streaming_domain` 与 `telegram_domain` —— 仅注释不完整 —— #55 第 1 轮审查
 
 ### N3 网页界面与巡检
 
