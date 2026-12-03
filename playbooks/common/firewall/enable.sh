@@ -2,14 +2,65 @@
 # 开启防火墙并放行 SSH 端口 + WITH_OPEN_TCP_PORTS（TCP）+ WITH_OPEN_UDP_PORTS（UDP，可为空，例如 Hysteria2）。
 # 防失联：先安排 WITH_ROLLBACK_SEC 秒后自动关闭防火墙，由 confirm 步骤取消。
 
+# 收集所有已知的 SSH 端口（全部 sshd -T port 行 ∪ ssh.socket Listen 端口 ∪ FACT_SSH_PORT；
+# 仅当实时探测均为空时才回退读取 FACT_SSH_PORTS，避免改端口后误把陈旧的旧端口重新放行）。
+# 拿不到任何合法端口时不输出（绝不猜 22）。
+fw__ssh_ports() {
+  local raw="" live="" cfg listen item
+  local -a extra=()
+  if vp_have sshd; then
+    cfg="$(sshd -T 2>/dev/null </dev/null || true)"
+    live+="$(awk '$1 == "port" {print $2}' <<<"$cfg")"$'\n'
+  fi
+  if vp_have systemctl && systemctl is-active --quiet ssh.socket 2>/dev/null; then
+    listen="$(systemctl show ssh.socket -p Listen 2>/dev/null </dev/null || true)"
+    live+="$(awk '/^Listen=/ {a = $1; sub(/^Listen=/, "", a); sub(/.*:/, "", a); print a}' <<<"$listen")"$'\n'
+  fi
+  raw="$live"
+  if [[ -n "${FACT_SSH_PORT:-}" ]]; then
+    raw+="${FACT_SSH_PORT}"$'\n'
+  fi
+  # 检查实时探测是否至少有一个合法端口
+  local has_live=0 p
+  while IFS= read -r p; do
+    if [[ "$p" =~ ^[0-9]+$ ]] && ((10#$p >= 1 && 10#$p <= 65535)); then
+      has_live=1
+      break
+    fi
+  done <<<"$live"
+  if ((has_live == 0)) && [[ -n "${FACT_SSH_PORTS:-}" ]]; then
+    IFS=',' read -ra extra <<<"${FACT_SSH_PORTS}"
+    for item in ${extra[@]+"${extra[@]}"}; do
+      item="${item//[[:space:]]/}"
+      if [[ -n "$item" ]]; then
+        raw+="${item}"$'\n'
+      fi
+    done
+  fi
+  local out=""
+  while IFS= read -r p; do
+    if [[ "$p" =~ ^[0-9]+$ ]] && ((10#$p >= 1 && 10#$p <= 65535)); then
+      out+="$((10#$p))"$'\n'
+    fi
+  done <<<"$raw"
+  if [[ -n "$out" ]]; then
+    printf '%s' "$out" | sort -un
+  fi
+}
+
 fw__ports() {
-  local ports=("${FACT_SSH_PORT:-22}") p
+  local ports=() p
+  while IFS= read -r p; do
+    [[ -n "$p" ]] && ports+=("$p")
+  done < <(fw__ssh_ports)
   IFS=',' read -ra extra <<<"${WITH_OPEN_TCP_PORTS:-}"
   for p in ${extra[@]+"${extra[@]}"}; do
     p="${p//[[:space:]]/}"
     [[ -n "$p" ]] && ports+=("$p")
   done
-  printf '%s\n' ${ports[@]+"${ports[@]}"} | sort -un
+  if ((${#ports[@]} > 0)); then
+    printf '%s\n' "${ports[@]}" | sort -un
+  fi
 }
 
 # UDP 端口列表（逗号分隔，可为空）；每行一个，去重升序
@@ -64,20 +115,24 @@ fw__all_allowed() {
 }
 
 step_check() {
+  [[ -n "$(fw__ssh_ports)" ]] || return 1
   fw_is_active && fw__all_allowed
 }
 
 step_apply() {
+  local ssh_ports
+  ssh_ports="$(fw__ssh_ports)"
+  [[ -n "$ssh_ports" ]] || vp_fail E_FW_NO_SSH_PORT "无法确定 SSH 端口（sshd -T 未返回端口且缺少 FACT_SSH_PORT），拒绝开启防火墙以免失联"
   fw_ensure_installed
   local p
   while read -r p; do
-    if ! [[ "$p" =~ ^[0-9]+$ ]] || ((p < 1 || p > 65535)); then
+    if ! [[ "$p" =~ ^[0-9]+$ ]] || ((10#$p < 1 || 10#$p > 65535)); then
       vp_fail E_FW_BAD_PORT "非法端口：${p}"
     fi
     fw_allow_tcp "$p"
   done < <(fw__ports)
   while read -r p; do
-    if ! [[ "$p" =~ ^[0-9]+$ ]] || ((p < 1 || p > 65535)); then
+    if ! [[ "$p" =~ ^[0-9]+$ ]] || ((10#$p < 1 || 10#$p > 65535)); then
       vp_fail E_FW_BAD_PORT "非法 UDP 端口：${p}"
     fi
     fw_allow_udp "$p"
@@ -102,6 +157,9 @@ step_apply() {
 }
 
 step_verify() {
+  local ssh_ports
+  ssh_ports="$(fw__ssh_ports)"
+  [[ -n "$ssh_ports" ]] || vp_fail E_FW_NO_SSH_PORT "无法确定 SSH 端口（sshd -T 未返回端口且缺少 FACT_SSH_PORT）"
   fw_is_active || vp_fail E_FW_NOT_ACTIVE "防火墙未开启"
   local p
   while read -r p; do

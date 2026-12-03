@@ -61,19 +61,28 @@ step_apply() {
   vp_fact swap_mb "$(awk '/^SwapTotal:/ {printf "%d", $2/1024}' /proc/meminfo)"
   vp_fact disk_free_mb "$(df -Pm / | awk 'NR==2 {print $4}')"
 
-  local sshd_port=""
+  local sshd_ports="" listen cfg
   # socket 激活（ssh.socket active）时监听端口由 socket 决定，sshd -T 的 port 只是配置值
   if vp_have systemctl && systemctl is-active --quiet ssh.socket 2>/dev/null; then
-    local listen
-    listen="$(systemctl show ssh.socket -p Listen 2>/dev/null || true)"
-    sshd_port="$(awk '/^Listen=/ && !f {a = $1; sub(/^Listen=/, "", a); sub(/.*:/, "", a); print a; f = 1}' <<<"$listen")"
+    listen="$(systemctl show ssh.socket -p Listen 2>/dev/null </dev/null || true)"
+    sshd_ports="$(awk '/^Listen=/ {a = $1; sub(/^Listen=/, "", a); sub(/.*:/, "", a); if (a ~ /^[0-9]+$/ && a >= 1 && a <= 65535) print a}' <<<"$listen")"
   fi
-  if [[ -z "$sshd_port" ]] && vp_have sshd; then
-    local cfg
-    cfg="$(sshd -T 2>/dev/null || true)"
-    sshd_port="$(awk '$1 == "port" && !f {print $2; f = 1}' <<<"$cfg")"
+  if [[ -z "$sshd_ports" ]] && vp_have sshd; then
+    cfg="$(sshd -T 2>/dev/null </dev/null || true)"
+    sshd_ports="$(awk '$1 == "port" && $2 ~ /^[0-9]+$/ && $2 >= 1 && $2 <= 65535 {print $2}' <<<"$cfg")"
   fi
-  vp_fact ssh_port "${sshd_port:-${IN_SSH_PORT:-22}}"
+  if [[ -z "$sshd_ports" && "${IN_SSH_PORT:-}" =~ ^[0-9]+$ ]] && ((10#$IN_SSH_PORT >= 1 && 10#$IN_SSH_PORT <= 65535)); then
+    sshd_ports="$((10#$IN_SSH_PORT))"
+  fi
+  if [[ -n "$sshd_ports" ]]; then
+    sshd_ports="$(sort -un <<<"$sshd_ports")"
+    vp_fact ssh_port "$(awk 'NR == 1 {print $1}' <<<"$sshd_ports")"
+    vp_fact ssh_ports "${sshd_ports//$'\n'/,}"
+  else
+    vp_warn "未能探测到 SSH 监听端口"
+    vp_fact ssh_port ""
+    vp_fact ssh_ports ""
+  fi
 
   if [[ -x /usr/local/x-ui/x-ui ]]; then
     vp_fact xui_present 1

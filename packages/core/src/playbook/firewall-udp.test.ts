@@ -27,6 +27,10 @@ exit 0
 `,
 );
 chmodSync(join(binDir, 'ufw'), 0o755);
+writeFileSync(join(binDir, 'sshd'), '#!/bin/sh\nexit 1\n');
+writeFileSync(join(binDir, 'systemctl'), '#!/bin/sh\nexit 1\n');
+chmodSync(join(binDir, 'sshd'), 0o755);
+chmodSync(join(binDir, 'systemctl'), 0o755);
 
 const ACTIVE = 'Status: active\n\nTo   Action   From\n--   ------   ----\n';
 let caseNo = 0;
