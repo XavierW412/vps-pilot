@@ -282,7 +282,8 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
     'tcp-concurrent': true,
     'keep-alive-interval': 30,
     ipv6: false,
-    'external-controller': '127.0.0.1:9090',
+    // 不写 external-controller：无密码的面板接口会被本机其他程序（甚至网页）调用；
+    // 图形客户端（Verge / FlClash）会自己开带密钥的接口
     profile: {
       'store-selected': true,
       'store-fake-ip': true,
@@ -296,6 +297,9 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
       'use-system-hosts': true,
       // 本地网络 / 系统探测 / NTP 等不走 fake-ip，避免内网与连通性检测异常
       'fake-ip-filter': [
+        // 局域网与国内域名直接拿真实 IP（国内 App、游戏、P2P 兼容性更好；仍由国内 DoH 解析）
+        'rule-set:private_domain',
+        'rule-set:cn_domain',
         '+.lan',
         '+.local',
         '+.localhost',
@@ -307,6 +311,10 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
         '+.pool.ntp.org',
         '+.stun.*.*',
         '+.stun.*.*.*',
+        // QQ / TIM 快捷登录、Xbox 联机
+        'localhost.ptlogin2.qq.com',
+        'localhost.sec.qq.com',
+        '+.xboxlive.com',
       ],
       // 只用来解析下面这些 DoH 服务器自身的域名
       'default-nameserver': ['223.5.5.5', '119.29.29.29'],
@@ -323,6 +331,8 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
       'force-dns-mapping': true,
       'parse-pure-ip': true,
       'override-destination': true,
+      // 苹果推送、米家等长连接不改写目标（改写后容易断线）
+      'skip-domain': ['Mijia Cloud', '+.push.apple.com'],
       sniff: {
         HTTP: { ports: [80, '8080-8880'] },
         TLS: { ports: [443, 8443] },
@@ -378,7 +388,7 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
     '分流：国内域名 / IP 直连，其余全部走代理；热门海外站点（AI、流媒体、代码托管等）由 overseas_domain / ai_domain 规则集固定走代理',
     'DNS：fake-ip；国内域名用国内 DoH 解析，其余域名经所选节点用 Cloudflare / Google DoH 解析（查询不落国内 DNS）',
     'PROXY 组内没有 DIRECT：节点全断时海外站点直接打不开，不会退回本地 IP；需要临时全直连请在客户端切“全局 / 直连”模式',
-    'TUN / 系统代理 / 嗅探开关在客户端界面里设置；本文件已带 external-controller（面板 API，客户端可能用自己的设置覆盖）',
+    '客户端设置（Clash Verge Rev）：「DNS 覆写」关、「IPv6」关、「局域网连接」关；要防 WebRTC / DNS 泄漏请开 TUN 模式（严格路由开）。详见 docs/guides/client-setup.md',
     ...(opts.notes ?? []),
   ]
     .map((l) => `# ${l}\n`)

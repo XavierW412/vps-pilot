@@ -273,7 +273,17 @@ describe('mihomoConfigV2', () => {
     // 节点域名用国内 DoH 直连解析（CDN 备用入口是域名）
     expect(dns['proxy-server-nameserver']).toEqual(['https://dns.alidns.com/dns-query']);
     expect(dns['default-nameserver']).toEqual(['223.5.5.5', '119.29.29.29']);
-    expect(Array.isArray(dns['fake-ip-filter'])).toBe(true);
+    // 局域网与国内域名不用 fake-ip（拿真实 IP）
+    expect(dns['fake-ip-filter']).toEqual(
+      expect.arrayContaining(['rule-set:private_domain', 'rule-set:cn_domain', '+.lan']),
+    );
+  });
+
+  it('不写 external-controller（无密码的面板接口不安全，交给客户端自己开）；不开局域网与 IPv6', () => {
+    const { cfg } = cfgOf(single(false)) as unknown as { cfg: Record<string, unknown> };
+    expect(cfg).not.toHaveProperty('external-controller');
+    expect(cfg['allow-lan']).toBe(false);
+    expect(cfg.ipv6).toBe(false);
   });
 
   it('开了嗅探：域名规则对直接连 IP 的流量也生效', () => {
@@ -282,6 +292,7 @@ describe('mihomoConfigV2', () => {
     };
     expect(cfg.sniffer.enable).toBe(true);
     expect(cfg.sniffer['override-destination']).toBe(true);
+    expect(cfg.sniffer['skip-domain']).toEqual(['Mijia Cloud', '+.push.apple.com']);
   });
 
   it('有 CDN 入口时头部注明 Mihomo 版本要求，没有则不写', () => {
