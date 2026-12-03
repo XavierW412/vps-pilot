@@ -194,16 +194,20 @@ describe('printOutputs', () => {
     expect(s).not.toContain('▀');
   });
 
-  it('存在 sing-box.json 时优先展示 sing-box 完整配置', async () => {
+  it('存在 sing-box.json 与 share-links.txt 时展示新版文件名', async () => {
     const t = setup();
     const out = join(t.dir, 'out');
     writeOutputs(out, {
       'entries.json': JSON.stringify(ENTRIES),
       'sing-box.json': '{}\n',
+      'share-links.txt': 'vless://a#r\n',
     });
     const text = capture();
     await printOutputs(out, '客户端配置', { qr: false });
-    expect(text()).toContain('sing-box 完整配置');
+    const s = text();
+    const flat = s.replace(/[│\s]+/g, '');
+    expect(flat).toContain('sing-box完整配置');
+    expect(flat).toContain('share-links.txt');
   });
 
   it('默认每个入口一个二维码（含入口名）', async () => {
@@ -242,14 +246,17 @@ describe('printOutputs', () => {
     expect(process.exitCode).toBe(1);
   });
 
-  it('hasOutputs：entries.json 或 share-link.txt 任一存在', () => {
+  it('hasOutputs：entries.json、share-links.txt 或 share-link.txt 任一存在', () => {
     const t = setup();
     const a = join(t.dir, 'a');
     const b = join(t.dir, 'b');
+    const c = join(t.dir, 'c');
     writeOutputs(a, { 'entries.json': '{}' });
     writeOutputs(b, { 'share-link.txt': 'x' });
+    writeOutputs(c, { 'share-links.txt': 'x' });
     expect(hasOutputs(a)).toBe(true);
     expect(hasOutputs(b)).toBe(true);
+    expect(hasOutputs(c)).toBe(true);
     expect(hasOutputs(join(t.dir, 'none'))).toBe(false);
   });
 });

@@ -55,6 +55,9 @@
 - [ ] 〔低〕`packages/core/src/delivery/bundle.test.ts:114,117` —— 既有 2 条 Biome `noNonNullAssertion` 警告（范围外发现） —— #51 第 1 轮审查
 - [ ] 〔低〕`packages/core/src/schemes/single-3xui.ts:432` —— `exportMulti` 生成 `sing-box-outbound.json` 时未像单出口路径统一为 `entries[0]?.name`（范围外发现，后续 N2-4 将移除碎片文件） —— #51 第 1 轮审查
 - [ ] 〔低〕`packages/core/src/schemes/single-3xui.ts:290` —— `single-3xui.test.ts` 尚未补充 `cdnNodeFor` 透传 `ctx.state.inputs.fingerprint` 的显式断言 —— 测试覆盖可再补强 —— #53 第 1 轮审查
+- [ ] 〔低〕`packages/cli/src/commands/deploy.ts:141-152` —— `printOutputs` 在 `sing-box.json` 不存在时直接输出 `legacySingBox` 未检查文件是否存在 —— 纯 CDN 目录若无 sing-box 文件会打印不存在路径 —— #54 第 1 轮审查
+- [ ] 〔低〕`packages/core/src/export/client.ts:644` —— `renderOutputsReadme` 用 `x.backup` 合并判断“备用/慢速，sing-box 不支持” —— 若未来有支持 sing-box 的备用入口需拆开判断 —— #54 第 1 轮审查
+- [ ] 〔低〕`packages/cli/src/commands/deploy.ts:124` —— `printOutputs --json` 缺 `entries.json` 时只检查 `share-link.txt` 未检查 `share-links.txt` —— 仅含 `share-links.txt` 的目录会报“还没有导出” —— #54 第 1 轮审查
 
 ### N3 网页界面与巡检
 

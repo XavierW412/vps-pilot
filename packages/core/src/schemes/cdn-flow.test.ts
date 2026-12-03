@@ -147,9 +147,7 @@ describe('single + cdn（假 SSH + 假 Cloudflare）', () => {
     expect(group('AUTO')).toBeUndefined();
     expect(readFileSync(join(res.outputsDir, 'mihomo.yaml'), 'utf8')).toContain('v1.19.22');
     // sing-box 不支持 XHTTP：不导出
-    expect(readFileSync(join(res.outputsDir, 'sing-box-outbounds.json'), 'utf8')).not.toContain(
-      'xhttp',
-    );
+    expect(readFileSync(join(res.outputsDir, 'sing-box.json'), 'utf8')).not.toContain('xhttp');
     expect(cert).toContain('BEGIN CERTIFICATE');
 
     // cdn-probe 经域名访问
