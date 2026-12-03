@@ -83,8 +83,7 @@ describe('renderOverview', () => {
           exitRole: 'main',
           connectRole: 'cdn',
           connectAddress: 'example.com',
-          port: '443',
-          originPort: '2053',
+          port: '2053',
         },
       ],
       openPorts: [
@@ -101,8 +100,7 @@ describe('renderOverview', () => {
     expect(t).toContain('入口');
     expect(t).toContain('Reality（直连）');
     expect(t).toContain('1.2.3.4:23456');
-    expect(t).toContain('example.com:443');
-    expect(t).toContain('回源到 :2053');
+    expect(t).toContain('example.com:2053');
     expect(t).toContain('需要在云厂商安全组放行的端口');
     expect(t).toContain('TCP 12345, 23456, 2053');
     expect(t).toContain('2053 只需对 Cloudflare 开放');

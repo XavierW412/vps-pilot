@@ -21,8 +21,7 @@ function entryLine(e: OverviewEntry): string {
   const where = e.port
     ? `${e.connectAddress || e.connectRole}:${e.port}`
     : `${e.connectAddress || e.connectRole}（端口未定）`;
-  const origin = e.originPort ? `，Cloudflare 回源到 :${e.originPort}` : '';
-  return `  ${e.label}  ${pc.cyan(where)}  ${e.transport.toUpperCase()}${pc.dim(origin)}`;
+  return `  ${e.label}  ${pc.cyan(where)}  ${e.transport.toUpperCase()}`;
 }
 
 /** 某台机器要放行的端口，例如 `TCP 12345, 2053（2053 只需对 Cloudflare 开放）`。 */

@@ -57,10 +57,7 @@ export function OverviewView(props: { overview: Overview }) {
                       <span class="muted">{e.transport.toUpperCase()}</span>
                     </td>
                     <td class="mono">{e.connectAddress || e.connectRole}</td>
-                    <td class="mono">
-                      {e.port || '未定'}
-                      {e.originPort && <div class="muted small">CF 回源 :{e.originPort}</div>}
-                    </td>
+                    <td class="mono">{e.port || '未定'}</td>
                   </tr>
                 ))}
               </tbody>
