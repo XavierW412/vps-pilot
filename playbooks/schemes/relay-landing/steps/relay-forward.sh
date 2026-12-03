@@ -404,22 +404,24 @@ RELAY_RESTORE_HAD_OLD=0
 RELAY_REPLACE_ACTIVE=0
 
 relay__backup_old() {
-  local tmp dir="${RELAY_DIR}/.bak" stamp
+  local tmp dir="${RELAY_DIR}/.bak" stamp nullglob_was=0
   local old=()
   RELAY_OLD_NFT=""
   RELAY_OLD_EXITS=""
   RELAY_OLD_UNIT=""
   RELAY_TMP_UNIT=""
   # 上一次恢复失败留下的备份是人工恢复的唯一副本，不能删：改名保留
+  shopt -q nullglob && nullglob_was=1
   shopt -s nullglob
   old=("$dir"/*)
-  shopt -u nullglob
+  if ((nullglob_was)); then shopt -s nullglob; else shopt -u nullglob; fi
   if ((${#old[@]} > 0)); then
-    stamp="$(date +%s)"
+    stamp="$(date +%s).$$"
     mv "$dir" "${dir}.${stamp}" || return 1
     vp_warn "上一次遗留的旧规则备份保留在 ${dir}.${stamp}，可手工恢复"
+  else
+    rmdir "$dir" 2>/dev/null || true
   fi
-  rm -rf "$dir"
   mkdir -p "$dir" || return 1
   # 每一步都显式判错：备份失败必须让调用方知道（否则恢复时会以为“没有旧部署”）
   if [[ -f "$RELAY_NFT" ]]; then
@@ -670,7 +672,7 @@ step_verify() {
   # 已安装的出口清单（以实际安装的为准，不重新解析域名，避免 DNS 抖动造成误报）
   exits_lines="$(relay__exits_read)"
   if [[ -z "$exits_lines" ]]; then
-    # 还没装过（例如单独跑 verify）：退回按计划解析
+    # 还没装过（例如单独跑 verify）：退回按计划解析（这时才会解析域名）
     exits_lines="$(relay__exits_lines "$ip" || true)"
   fi
   if [[ -z "$exits_lines" ]]; then

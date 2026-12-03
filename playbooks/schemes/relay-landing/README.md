@@ -50,7 +50,7 @@
 - **FORWARD 放行**：nftables 里一个链的 accept 不能阻止其他链的 drop，所以不在本表里放行：ufw 已开启时用 `ufw route allow proto tcp|udp to <落地机> port <landingPort>`（适配层 `fw_route_allow`，记录在 `/var/lib/vps-pilot/fw-route-allow`，reset 据此删除）；ufw 未开但 iptables FORWARD 默认 DROP（Docker）时，`vps-pilot-relay.service` 的 ExecStartPost 插入带 `vps-pilot-relay` 注释的 iptables 规则（落地机 tcp / udp 端口 + 已建立连接），ExecStop 按注释标记清理 FORWARD 里所有本工具的规则，重启后保留；换 unit 前先停旧服务，防火墙方式变化后不会残留旧规则。verify 检查规则真实存在（失败 `E_RELAY_FORWARD_BLOCKED`），并输出事实 `relay_egress_ip`（`ip route get <落地机>` 的 src）。
 - **apply 先校验后替换**：解析出口清单 → 生成规则 → `nft -c` 校验 → 才停旧服务 / 换规则文件 / 重启。三个文件（出口清单、规则、unit）都原子替换（写临时文件再 mv）。
   - 校验失败（`E_RELAY_NFT`）或清单解析失败（`E_RELAY_EXITS` / `E_RELAY_RESOLVE`）时，旧的转发表、旧出口清单、旧服务都原封不动——新增落地机失败不会弄断已在用的出口。
-  - 替换过程里任何失败（包括 Ctrl+C / SIGTERM / SIGHUP / SSH 断开）都会先恢复旧文件并重新拉起旧服务，再报错：恢复成功报 `E_RELAY_LOAD`（中途被中断时是 `E_RELAY_INTERRUPTED`）；恢复后服务仍起不来报 `E_RELAY_RECOVER`，明确提示“转发仍然中断，请人工检查”，并指出旧规则备份留在 `/etc/vps-pilot/.bak`（恢复失败时不会删；下一次部署会把它改名保留为 `.bak.<时间戳>`，不会静默删掉）。
+  - 替换过程里任何失败（包括 Ctrl+C / SIGTERM / SIGHUP / SSH 断开）都会先恢复旧文件并重新拉起旧服务，再报错：恢复成功报 `E_RELAY_LOAD`（中途被中断时是 `E_RELAY_INTERRUPTED`）；恢复后服务仍起不来报 `E_RELAY_RECOVER`，明确提示“转发仍然中断，请人工检查”，并指出旧规则备份留在 `/etc/vps-pilot/.bak`（恢复失败时不会删；下一次部署会把它改名保留为 `.bak.<时间戳>.<pid>`，不会静默删掉；确认不再需要时可以手动清理这些目录）。
   - FORWARD 放行规则（ufw）在新规则加载成功之后才写，失败不会留下“给不存在的落地机开的口子”（`E_RELAY_FWD_ALLOW`）。
 - 规则变化后（conntrack 命令存在时，包经适配层安装）执行 `conntrack -D -p udp --orig-port-dst <relayPort>` 清理旧 UDP 连接跟踪，失败忽略。
 - **check**：规则文件与 unit 一致、表已加载、ip_forward=1、服务已启用。
