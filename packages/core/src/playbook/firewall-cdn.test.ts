@@ -35,6 +35,10 @@ exit 0
 `,
 );
 chmodSync(join(binDir, 'ufw'), 0o755);
+writeFileSync(join(binDir, 'sshd'), '#!/bin/sh\nexit 1\n');
+writeFileSync(join(binDir, 'systemctl'), '#!/bin/sh\nexit 1\n');
+chmodSync(join(binDir, 'sshd'), 0o755);
+chmodSync(join(binDir, 'systemctl'), 0o755);
 
 let caseNo = 0;
 function run(status: string, body: string, env: Record<string, string> = {}) {

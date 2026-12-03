@@ -37,12 +37,13 @@
 
 ## 常见问题速查
 
-| 现象                                             | 常见原因                            | 处理方向                                                           |
-| ------------------------------------------------ | ----------------------------------- | ------------------------------------------------------------------ |
-| `Could not get lock /var/lib/dpkg/lock-frontend` | 开机后 unattended-upgrades 正在运行 | 等待其结束（`systemctl status unattended-upgrades`），不要强制删锁 |
-| apt 安装卡住 / 弹出界面                          | needrestart、debconf 交互           | 确认 `DEBIAN_FRONTEND=noninteractive`、`NEEDRESTART_MODE=a`        |
-| `E_PKG_UPDATE`                                   | 软件源不可用、镜像故障、DNS 问题    | 检查 `/etc/apt/sources.list*`、`resolvectl status`、能否访问源     |
-| 下载 GitHub 失败                                 | VPS 到 GitHub 网络差或被限速        | 重试；检查 DNS；仍失败则告知用户                                   |
-| 时间不同步                                       | 缺 timesyncd 或 NTP 被屏蔽          | 检查 `timedatectl`，必要时安装 chrony                              |
-| 端口被占用                                       | 其他服务（nginx、apache 等）占用    | 报告占用的进程，询问用户而不是直接停掉                             |
-| 本机连不上入站端口但 VPS 上在监听                | 云厂商安全组、上游防火墙、端口被墙  | VPS 内部无法解决，用 `ask_user` 让用户检查安全组，或建议换端口     |
+| 现象                                             | 常见原因                              | 处理方向                                                                               |
+| ------------------------------------------------ | ------------------------------------- | -------------------------------------------------------------------------------------- |
+| `Could not get lock /var/lib/dpkg/lock-frontend` | 开机后 unattended-upgrades 正在运行   | 等待其结束（`systemctl status unattended-upgrades`），不要强制删锁                     |
+| apt 安装卡住 / 弹出界面                          | needrestart、debconf 交互             | 确认 `DEBIAN_FRONTEND=noninteractive`、`NEEDRESTART_MODE=a`                            |
+| `E_PKG_UPDATE`                                   | 软件源不可用、镜像故障、DNS 问题      | 检查 `/etc/apt/sources.list*`、`resolvectl status`、能否访问源                         |
+| 下载 GitHub 失败                                 | VPS 到 GitHub 网络差或被限速          | 重试；检查 DNS；仍失败则告知用户                                                       |
+| 时间不同步                                       | 缺 timesyncd 或 NTP 被屏蔽            | 检查 `timedatectl`，必要时安装 chrony                                                  |
+| 端口被占用                                       | 其他服务（nginx、apache 等）占用      | 报告占用的进程，询问用户而不是直接停掉                                                 |
+| 本机连不上入站端口但 VPS 上在监听                | 云厂商安全组、上游防火墙、端口被墙    | VPS 内部无法解决，用 `ask_user` 让用户检查安全组，或建议换端口                         |
+| `E_FW_NO_SSH_PORT`                               | `sshd -T` 与 `FACT_SSH_PORT` 均无端口 | 检查 sshd 配置（`sshd -T` / `systemctl status ssh.socket`），确认 SSH 端口后再开防火墙 |

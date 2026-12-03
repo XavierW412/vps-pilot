@@ -32,13 +32,14 @@ ssh-recheck  在你本机新开一条 SSH 连接
 
 - **check**：ufw 已开启，并且 SSH 端口、`openTcpPorts`（TCP）、`openUdpPorts`（UDP）都已对任意来源放行（限定来源的规则，或前面有 DENY / REJECT 的端口，不算已放行）。
 - **apply**：
-  1. 安装 ufw；
-  2. 放行 SSH 端口（事实 `ssh_port`：来自 probe；如果前面执行过 common/ssh-port，则是改后的新端口）、`openTcpPorts`（TCP）和 `openUdpPorts`（UDP）；
-  3. 如果 ufw 还没开启：用 `systemd-run` 安排一个定时任务 `vps-pilot-rollback-firewall`，`rollbackSec` 秒后执行 `ufw --force disable`；
-  4. 默认拒绝入站、允许出站，开启 ufw，并写下标记文件 `/var/lib/vps-pilot/firewall-enabled-by-us`（reset 据此判断防火墙是不是本工具开的）。
-- **verify**：ufw 已开启，每个 TCP / UDP 端口都已放行。
+  1. 收集 SSH 端口（`sshd -T` 全部 `port` 行 ∪ `ssh.socket` 监听端口 ∪ `FACT_SSH_PORT` / `FACT_SSH_PORTS`）；一个都拿不到时立即报 `E_FW_NO_SSH_PORT` 拒绝开启防火墙（不再默认 22）；
+  2. 安装 ufw；
+  3. 放行全部 SSH 端口、`openTcpPorts`（TCP）和 `openUdpPorts`（UDP）；
+  4. 如果 ufw 还没开启：用 `systemd-run` 安排一个定时任务 `vps-pilot-rollback-firewall`，`rollbackSec` 秒后执行 `ufw --force disable`；
+  5. 默认拒绝入站、允许出站，开启 ufw，并写下标记文件 `/var/lib/vps-pilot/firewall-enabled-by-us`（reset 据此判断防火墙是不是本工具开的）。
+- **verify**：SSH 端口已知且 ufw 已开启，每个 TCP / UDP 端口都已放行。
 - **输出的事实**：`firewall`、`rollback_unit_firewall`
-- **错误码**：`E_FW_BAD_PORT`、`E_FW_NOT_ACTIVE`、`E_FW_RULE_MISSING`
+- **错误码**：`E_FW_NO_SSH_PORT`（拿不到任何 SSH 端口，拒绝开启防火墙）、`E_FW_BAD_PORT`、`E_FW_NOT_ACTIVE`、`E_FW_RULE_MISSING`
 
 ### 20. ssh-recheck：确认没有失联（在你本机运行）
 
