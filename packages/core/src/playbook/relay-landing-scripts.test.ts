@@ -1177,6 +1177,35 @@ step_verify`,
     }
   });
 
+  it('verify 通过后记录文件被删掉（下次不会按旧条目误报残留）', () => {
+    stubs();
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub('iptables', 'exit 1');
+    stub('ufw', 'echo "Status: active"');
+    // 内核参数与基线一致（基线里 ip_forward = 0）
+    stub(
+      'sysctl',
+      'if [ "$1" = -n ]; then case "$2" in net.ipv4.ip_forward) echo 0;; *) echo 1;; esac; fi',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'vp-reset-keep-'));
+    const keep = join(dir, 'fw-rules.txt');
+    try {
+      writeFileSync(keep, 'route 10.0.0.2 25001 tcp\n');
+      const r = run(
+        [RESET],
+        `${setup()}
+${hermetic()}
+RESET_FW_RULES_KEEP="${keep}"
+step_verify
+[ -e "${keep}" ] && echo STILL_THERE || echo GONE`,
+      );
+      expect(r.status, r.err).toBe(0);
+      expect(r.out).toContain('GONE');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('OUR_FILES 包含 fail2ban 的端口 jail；ssh-key 的 drop-in 单独处理', () => {
     const r = run([RESET], 'printf "%s\\n" "${OUR_FILES[@]}"');
     expect(r.status, r.err).toBe(0);

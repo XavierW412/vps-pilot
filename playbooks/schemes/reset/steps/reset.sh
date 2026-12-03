@@ -248,8 +248,25 @@ reset__fw_rules_keep() {
   if [[ -n "$RESET_FW_RULES" || -f "$f" ]]; then
     mkdir -p "$(dirname "$f")" 2>/dev/null || return 0
     # 每次都重写（没有条目就写空）：否则上一次 reset 的旧条目会一直留着，下次误报残留
-    printf '%s' "$RESET_FW_RULES" >"$f" 2>/dev/null || return 0
+    if ! printf '%s' "$RESET_FW_RULES" >"$f" 2>/dev/null; then
+      vp_warn "无法写入记录文件 ${f}（本次删掉的 ufw 规则无法在 verify 里复查）"
+    fi
   fi
+  return 0
+}
+
+# 记录用完了就删掉：否则下次 reset 会按上一轮的旧条目检查
+# （用户后来自己加了同样的规则时会被误报成“还有残留”）
+reset__fw_rules_forget() {
+  local dir f
+  if [[ -z "$RESET_FW_RULES_KEEP" ]]; then
+    dir="$(dirname "${BASELINE_DIR}")"
+    f="${dir}/fw-rules.txt"
+  else
+    f="$RESET_FW_RULES_KEEP"
+  fi
+  rm -f "$f"
+  RESET_FW_RULES=""
   return 0
 }
 
@@ -351,7 +368,10 @@ reset__pubkey_dropin() {
   [[ -e "$RESET_PUBKEY_CONF" ]] || return 0
   bak="${RESET_PUBKEY_CONF}.vps-pilot-reset"
   # 改名而不是删除：判断期间文件始终在盘上（中途断线也不会留下“文件没了”的状态）
-  mv "$RESET_PUBKEY_CONF" "$bak" 2>/dev/null || return 0
+  if ! mv "$RESET_PUBKEY_CONF" "$bak" 2>/dev/null; then
+    vp_warn "无法临时移走 ${RESET_PUBKEY_CONF}，保持原样（不影响登录）"
+    return 0
+  fi
   eff="$(sshd -T 2>/dev/null </dev/null || true)"
   if grep -Fx 'pubkeyauthentication yes' <<<"$eff" >/dev/null; then
     rm -f "$bak"
@@ -632,8 +652,11 @@ step_verify() {
   fi
   ts_now="$(sysctl -n net.ipv4.tcp_timestamps 2>/dev/null </dev/null || true)"
   ts_want="$(reset__tcp_timestamps_baseline)"
-  if [[ "$ts_now" == "0" && "$ts_want" == "1" ]]; then
+  # 只有基线里有记录时才判断（没有基线就不知道原值，不能乱报）
+  if [[ -f "${BASELINE_DIR}/sysctl.txt" && "$ts_now" == "0" && "$ts_want" == "1" ]]; then
     vp_fail E_RESET_FILES "net.ipv4.tcp_timestamps 没有恢复：当前 0，基线 1"
   fi
+  # 记录用完了：删掉记录文件（否则下次会按旧条目误报残留）
+  reset__fw_rules_forget
   vp_fact reset_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
