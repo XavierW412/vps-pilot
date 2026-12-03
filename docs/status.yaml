@@ -26,6 +26,7 @@ done: # 当前里程碑里已完成的
   - 客户端配置模板 v3（#33，D59）：海外 / AI / Telegram 规则集前置代理、DNS 防泄漏（国内 DoH + 经节点的国外 DoH + 直连模式用国内 DoH）、去掉无密码面板接口、Verge 设置指引 docs/guides/client-setup.md
 
 next: # 接下来按顺序做的
+  - 总计划见 docs/specs/remaining-plan.md（第 0–6 批），按顺序做
   - 找回三台 VPS（QQG / RackNerd / 丽萨）的 SSH 登录：~/vps-pilot-3vps 的主密钥放在系统钥匙串，2026-12-02 检查时已读不到，私钥无法导出；需要维护者用服务商控制台（VNC / 救援模式）加新公钥或重装
   - 修复：密钥库主密钥只存在钥匙串时会随钥匙串丢失（部署完提示备份 / 导出私钥，或检测钥匙串不持久时改用文件主密钥）
   - 维护者在 Windows / macOS / 手机端用 ~/客户端配置-vps-pilot/mihomo.yaml 实测
