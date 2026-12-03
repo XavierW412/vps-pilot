@@ -174,8 +174,12 @@ export {
 } from './secrets/vault.js';
 export {
   fetchHostKey,
+  fetchHostKeyInfo,
   HostKeyMismatchError,
+  type HostPublicKey,
+  hostKeyFingerprint,
   loadPrivateKey,
+  parseHostKeyBlob,
   type SshLike,
   SshSession,
   type SshTarget,
