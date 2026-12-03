@@ -15,6 +15,7 @@ import {
   entryName,
   mihomoConfigV2,
   relayExitName,
+  singBoxConfigV2,
   singBoxOutboundsV2,
 } from '../export/client.js';
 import { buildXuiHysteria2Inbound, type Hysteria2Node } from '../export/hysteria2.js';
@@ -420,6 +421,9 @@ export async function exportMulti(ctx: RunContext, withParams: Record<string, st
     'share-links.txt': `${entries.map((x) => x.shareLink).join('\n')}\n`,
     [ENTRIES_FILE]: json(entriesFileOf(exits)),
     'mihomo.yaml': mihomoConfigV2(exits, { rules }),
+    ...(exits.some((e) => e.entries.some((x) => x.singBox))
+      ? { 'sing-box.json': singBoxConfigV2(exits, { rules }) }
+      : {}),
     'sing-box-outbounds.json': json(singBoxOutboundsV2(exits)),
     // 单个出站片段（兼容旧版）：取第一个有 Reality 的入口（第一个出口可能只有 CDN）
     'sing-box-outbound.json': json(
@@ -497,6 +501,9 @@ registerLocalAction('export-reality', async (ctx, _step, withParamsIn) => {
     'share-links.txt': `${entries.map((x) => x.shareLink).join('\n')}\n`,
     [ENTRIES_FILE]: json(entriesFileOf(exits)),
     'mihomo.yaml': mihomoConfigV2(exits, { rules }),
+    ...(exits.some((e) => e.entries.some((x) => x.singBox))
+      ? { 'sing-box.json': singBoxConfigV2(exits, { rules }) }
+      : {}),
     // sing-box 不支持 XHTTP：CDN 入口不在其中
     'sing-box-outbounds.json': json(singBoxOutboundsV2(exits)),
     'sing-box-outbound.json': json(singBoxOutbound({ ...primary, name: entries[0]?.name ?? base })),

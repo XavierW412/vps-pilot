@@ -183,30 +183,46 @@ export function buildClientExits(input: ExitSpec[]): ClientExit[] {
 export interface ClientRules {
   repo: string;
   commit: string;
+  /** sing-box `.srs` 规则集位于 sing 分支，需单独锁定 commit */
+  singCommit?: string;
   urlTemplate: string;
 }
 
 export const CLIENT_RULES_COMPONENT = 'client-rules';
+export const SING_BOX_MIN_VERSION = '1.12.0';
+export const SING_RULES_DEFAULT_COMMIT = 'd37014342223f40c896edf6e3ed68604925fa16d';
 
 export function clientRulesFromLock(lock: {
   components: Record<string, Record<string, string>>;
 }): ClientRules {
   const c = lock.components[CLIENT_RULES_COMPONENT];
-  if (!c?.repo || !c.commit || !c.urlTemplate) {
+  if (!c?.repo || !c.commit || !c.singCommit || !c.urlTemplate) {
     throw new Error(
-      `versions.lock.yaml 缺少 components.${CLIENT_RULES_COMPONENT}（repo / commit / urlTemplate）`,
+      `versions.lock.yaml 缺少 components.${CLIENT_RULES_COMPONENT}（repo / commit / singCommit / urlTemplate）`,
     );
   }
-  if (!/^[0-9a-f]{40}$/.test(c.commit)) {
-    throw new Error(`${CLIENT_RULES_COMPONENT}.commit 必须是 40 位 commit sha`);
+  if (!/^[0-9a-f]{40}$/.test(c.commit) || !/^[0-9a-f]{40}$/.test(c.singCommit)) {
+    throw new Error(`${CLIENT_RULES_COMPONENT}.commit / singCommit 必须是 40 位 commit sha`);
   }
-  return { repo: c.repo, commit: c.commit, urlTemplate: c.urlTemplate };
+  return {
+    repo: c.repo,
+    commit: c.commit,
+    singCommit: c.singCommit,
+    urlTemplate: c.urlTemplate,
+  };
 }
 
 function ruleUrl(rules: ClientRules, path: string): string {
   return rules.urlTemplate
     .replaceAll('{repo}', rules.repo)
     .replaceAll('{commit}', rules.commit)
+    .replaceAll('{path}', path);
+}
+
+function singRuleUrl(rules: ClientRules, path: string): string {
+  return rules.urlTemplate
+    .replaceAll('{repo}', rules.repo)
+    .replaceAll('{commit}', rules.singCommit ?? SING_RULES_DEFAULT_COMMIT)
     .replaceAll('{path}', path);
 }
 
@@ -397,6 +413,165 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
     .map((l) => `# ${l}\n`)
     .join('');
   return `# 由 vps-pilot 生成。适用于 Mihomo 内核（Clash Verge Rev、FlClash、Clash Meta for Android 等）\n# 节点全部手动选择：PROXY → 出口组 → 入口（不做自动测速 / 切换）\n${notes}${stringify(config, { aliasDuplicateObjects: false })}`;
+}
+
+export interface SingBoxOptions {
+  rules: ClientRules;
+  /** 追加到文件头的注释行 */
+  notes?: string[];
+}
+
+/**
+ * 完整的 sing-box 配置（要求 sing-box >= 1.12.0）：
+ * - 类型化 DNS + fakeip，国内域名直连解析，其余经 PROXY 走远程 DoH（防泄漏）
+ * - mixed + tun（strict_route）入站，兼容桌面端与移动端
+ * - 每个可用出口一个 selector，PROXY 手动选出口（不含 direct）
+ * - CDN（XHTTP）sing-box 不支持，自动忽略；若某个出口没有可用入口则跳过该出口
+ */
+export function singBoxConfigV2(exits: ClientExit[], opts: SingBoxOptions): string {
+  const validExits = exits
+    .map((e) => ({ ...e, entries: e.entries.filter((x) => x.singBox) }))
+    .filter((e) => e.entries.length > 0);
+  if (validExits.length === 0) {
+    throw new Error('没有可导出到 sing-box 的入口');
+  }
+  const hasCdn = exits.some((e) => e.entries.some((x) => x.kind === 'cdn'));
+  const entryOutbounds = validExits.flatMap((e) =>
+    e.entries.map((x) => x.singBox as Record<string, unknown>),
+  );
+  const exitSelectors = validExits.map((e) => ({
+    type: 'selector',
+    tag: e.name,
+    outbounds: e.entries.map((x) => x.name),
+    default: e.entries[0]?.name,
+  }));
+  const exitNames = validExits.map((e) => e.name);
+  const host = ruleHost(opts.rules);
+
+  const singRuleSets: Array<[string, string]> = RULE_SETS.map(([name, , path]) => [
+    name,
+    path.replace(/\.mrs$/, '.srs'),
+  ]);
+
+  const config = {
+    log: {
+      level: 'info',
+      timestamp: true,
+    },
+    dns: {
+      servers: [
+        { tag: 'dns_bootstrap', type: 'udp', server: '223.5.5.5' },
+        {
+          tag: 'dns_direct',
+          type: 'https',
+          server: 'dns.alidns.com',
+          path: '/dns-query',
+          domain_resolver: 'dns_bootstrap',
+        },
+        {
+          tag: 'dns_proxy',
+          type: 'https',
+          server: '1.1.1.1',
+          path: '/dns-query',
+          detour: 'PROXY',
+        },
+        {
+          tag: 'dns_fakeip',
+          type: 'fakeip',
+          inet4_range: '198.18.0.0/15',
+        },
+      ],
+      rules: [
+        ...(host ? [{ domain: [host], server: 'dns_direct' }] : []),
+        {
+          domain_suffix: [
+            'lan',
+            'local',
+            'localhost',
+            'home.arpa',
+            'msftconnecttest.com',
+            'msftncsi.com',
+            'pool.ntp.org',
+            'xboxlive.com',
+          ],
+          domain_regex: ['^time\\.[^.]+\\.com$', '^ntp\\.[^.]+\\.com$'],
+          server: 'dns_direct',
+        },
+        { rule_set: [...DOMESTIC_RULE_SETS], server: 'dns_direct' },
+        { query_type: ['A', 'AAAA'], server: 'dns_fakeip' },
+      ],
+      final: 'dns_proxy',
+      strategy: 'ipv4_only',
+    },
+    inbounds: [
+      {
+        type: 'mixed',
+        tag: 'mixed-in',
+        listen: '127.0.0.1',
+        listen_port: 7890,
+      },
+      {
+        type: 'tun',
+        tag: 'tun-in',
+        address: ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
+        auto_route: true,
+        strict_route: true,
+        stack: 'mixed',
+      },
+    ],
+    outbounds: [
+      ...entryOutbounds,
+      ...exitSelectors,
+      {
+        type: 'selector',
+        tag: 'PROXY',
+        outbounds: exitNames,
+        default: exitNames[0],
+      },
+      { type: 'direct', tag: 'direct' },
+    ],
+    route: {
+      rules: [
+        { action: 'sniff' },
+        { protocol: 'dns', action: 'hijack-dns' },
+        { ip_is_private: true, outbound: 'direct' },
+        { ip_version: 6, action: 'reject' },
+        { rule_set: ['private_domain', 'private_ip'], outbound: 'direct' },
+        { port: [3478, 5349, 19302], outbound: 'PROXY' },
+        { rule_set: ['ai_domain', 'overseas_domain', 'telegram_ip'], outbound: 'PROXY' },
+        { rule_set: ['cn_domain', 'cn_ip'], outbound: 'direct' },
+      ],
+      rule_set: singRuleSets.map(([tag, path]) => ({
+        tag,
+        type: 'remote',
+        format: 'binary',
+        url: singRuleUrl(opts.rules, path),
+        download_detour: 'direct',
+        update_interval: '24h',
+      })),
+      final: 'PROXY',
+      auto_detect_interface: true,
+      default_domain_resolver: 'dns_direct',
+    },
+    experimental: {
+      cache_file: {
+        enabled: true,
+        store_fakeip: true,
+      },
+    },
+  };
+
+  const notes = [
+    `要求 sing-box ${SING_BOX_MIN_VERSION} 或更新版本（支持类型化 DNS、route action 与 Reality X25519MLKEM768）`,
+    ...(hasCdn ? ['CDN 备用入口使用 XHTTP，sing-box 暂不支持，本配置已自动忽略'] : []),
+    '节点全部手动选择：PROXY → 出口组 → 入口（不做自动测速 / 切换）',
+    '分流：国内域名 / IP 直连，其余全部走代理；WebRTC / STUN 端口固定走代理防泄漏',
+    ...(opts.notes ?? []),
+  ]
+    .map((l) => `// ${l}\n`)
+    .join('');
+
+  return `// 由 vps-pilot 生成，适用于 sing-box ${SING_BOX_MIN_VERSION}+\n${notes}${JSON.stringify(config, null, 2)}\n`;
 }
 
 /**

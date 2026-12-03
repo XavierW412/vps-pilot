@@ -194,6 +194,18 @@ describe('printOutputs', () => {
     expect(s).not.toContain('▀');
   });
 
+  it('存在 sing-box.json 时优先展示 sing-box 完整配置', async () => {
+    const t = setup();
+    const out = join(t.dir, 'out');
+    writeOutputs(out, {
+      'entries.json': JSON.stringify(ENTRIES),
+      'sing-box.json': '{}\n',
+    });
+    const text = capture();
+    await printOutputs(out, '客户端配置', { qr: false });
+    expect(text()).toContain('sing-box 完整配置');
+  });
+
   it('默认每个入口一个二维码（含入口名）', async () => {
     const t = setup();
     const out = join(t.dir, 'out');

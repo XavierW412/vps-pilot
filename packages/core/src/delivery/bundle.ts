@@ -185,6 +185,7 @@ export function knownHostsLine(alias: string, port: number, key: DeliveryHostKey
 /** 客户端配置目录里要复制的文件（按顺序）。 */
 const CLIENT_FILES = [
   'mihomo.yaml',
+  'sing-box.json',
   'share-links.txt',
   'share-link.txt',
   ENTRIES_FILE,
@@ -439,8 +440,9 @@ export function renderReadme(opts: DeliveryBundleOptions, now: Date): string {
     `- \`known_hosts\`：服务器的主机公钥（标准 known_hosts 格式）。`,
     '  - 用法：`cp known_hosts ~/.ssh/known_hosts`（或合并进去），这样 ssh 不会提示“主机指纹未确认”。',
     `- \`服务器信息.md\`：IP、SSH 端口、开放的端口及用途、面板访问方式、主机指纹。`,
-    `- \`${DELIVERY_DIRS.clients}/\`：客户端配置（mihomo.yaml、分享链接、sing-box 出站等）。`,
+    `- \`${DELIVERY_DIRS.clients}/\`：客户端配置（mihomo.yaml、sing-box.json、分享链接等）。`,
     '  - mihomo.yaml：导入 Clash Verge Rev / Clash Meta / Mihomo Party 等。',
+    '  - sing-box.json：导入 sing-box（要求 1.12.0 或更新版本）。',
     '  - share-links.txt：每行一个分享链接，可直接导入 v2rayN / v2rayNG / 小火箭等。',
     `- \`${DELIVERY_DIRS.qr}/\`：每个入口的二维码 PNG，扫码导入。`,
     `- \`面板凭据.txt\`：3x-ui 面板的用户名和密码（只在装了面板的部署里有）。`,

@@ -15,7 +15,10 @@ import {
   mihomoConfigV2,
   readEntriesFile,
   relayExitName,
+  SING_BOX_MIN_VERSION,
+  SING_RULES_DEFAULT_COMMIT,
   safeExitName,
+  singBoxConfigV2,
   singBoxOutboundsV2,
 } from './client.js';
 import type { Hysteria2Node } from './hysteria2.js';
@@ -51,6 +54,7 @@ const cdn: CdnNode = {
 const rules: ClientRules = {
   repo: 'MetaCubeX/meta-rules-dat',
   commit: 'd937cf3145c4e086d941df59fe718ae4b583e2a8',
+  singCommit: 'd37014342223f40c896edf6e3ed68604925fa16d',
   urlTemplate: 'https://cdn.example/gh/{repo}@{commit}/{path}',
 };
 
@@ -351,6 +355,145 @@ describe('singBoxOutboundsV2', () => {
   });
 });
 
+describe('singBoxConfigV2', () => {
+  const parseJsonc = (text: string) =>
+    JSON.parse(
+      text
+        .split('\n')
+        .filter((l) => !l.startsWith('//'))
+        .join('\n'),
+    ) as {
+      log: Record<string, unknown>;
+      dns: {
+        servers: Array<{ tag: string; type: string; detour?: string; domain_resolver?: string }>;
+        rules: Array<Record<string, unknown>>;
+        final: string;
+        strategy: string;
+      };
+      inbounds: Array<{ type: string; tag: string; listen?: string; listen_port?: number }>;
+      outbounds: Array<{ type: string; tag: string; outbounds?: string[]; default?: string }>;
+      route: {
+        rules: Array<Record<string, unknown>>;
+        rule_set: Array<{ tag: string; url: string; format: string; download_detour: string }>;
+        final: string;
+        auto_detect_interface: boolean;
+        default_domain_resolver: string;
+      };
+      experimental: { cache_file: { enabled: boolean; store_fakeip: boolean } };
+    };
+
+  it('生成完整 sing-box 1.12+ 配置：含头部版本注释、mixed+tun、防泄漏 DNS 与 .srs 规则集', () => {
+    const raw = singBoxConfigV2(buildClientExits(relay(true)), { rules });
+    expect(raw).toContain(`sing-box ${SING_BOX_MIN_VERSION}`);
+    expect(raw).toContain('CDN 备用入口使用 XHTTP');
+    expect(raw).not.toContain('independent_cache');
+    const cfg = parseJsonc(raw);
+
+    expect(cfg.inbounds.map((i) => `${i.type}:${i.tag}`)).toEqual(['mixed:mixed-in', 'tun:tun-in']);
+    expect(cfg.inbounds[0]).toMatchObject({ listen: '127.0.0.1', listen_port: 7890 });
+    expect(cfg.inbounds[1]).toMatchObject({
+      address: ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
+    });
+    expect(cfg.inbounds[1]).not.toHaveProperty('sniff');
+
+    // DNS：bootstrap -> direct -> proxy(detour: PROXY) -> fakeip
+    expect(cfg.dns.servers.map((s) => `${s.tag}:${s.type}`)).toEqual([
+      'dns_bootstrap:udp',
+      'dns_direct:https',
+      'dns_proxy:https',
+      'dns_fakeip:fakeip',
+    ]);
+    expect(cfg.dns.servers.find((s) => s.tag === 'dns_proxy')?.detour).toBe('PROXY');
+    expect(cfg.dns.final).toBe('dns_proxy');
+    expect(cfg.dns.strategy).toBe('ipv4_only');
+    expect(cfg.dns.rules).toEqual([
+      { domain: ['cdn.example'], server: 'dns_direct' },
+      {
+        domain_suffix: [
+          'lan',
+          'local',
+          'localhost',
+          'home.arpa',
+          'msftconnecttest.com',
+          'msftncsi.com',
+          'pool.ntp.org',
+          'xboxlive.com',
+        ],
+        domain_regex: ['^time\\.[^.]+\\.com$', '^ntp\\.[^.]+\\.com$'],
+        server: 'dns_direct',
+      },
+      { rule_set: ['cn_domain', 'private_domain'], server: 'dns_direct' },
+      { query_type: ['A', 'AAAA'], server: 'dns_fakeip' },
+    ]);
+
+    // 出站：无 CDN / urltest；PROXY 不含 direct；最后有 direct
+    expect(JSON.stringify(cfg.outbounds)).not.toMatch(/urltest|xhttp|CDN/);
+    const proxyGroup = cfg.outbounds.find((o) => o.tag === 'PROXY');
+    expect(proxyGroup).toMatchObject({
+      type: 'selector',
+      outbounds: ['tokyo', 'tokyo-中转'],
+      default: 'tokyo',
+    });
+    expect(cfg.outbounds.find((o) => o.tag === 'direct')).toEqual({
+      type: 'direct',
+      tag: 'direct',
+    });
+
+    // 规则集使用 singCommit 的 .srs
+    expect(cfg.route.rule_set.map((r) => r.tag)).toEqual([
+      'private_domain',
+      'private_ip',
+      'overseas_domain',
+      'ai_domain',
+      'telegram_ip',
+      'cn_domain',
+      'cn_ip',
+    ]);
+    expect(cfg.route.rule_set[0]).toMatchObject({
+      format: 'binary',
+      download_detour: 'direct',
+      url: `https://cdn.example/gh/MetaCubeX/meta-rules-dat@${rules.singCommit}/geo/geosite/private.srs`,
+    });
+    expect(cfg.route.rules).toEqual([
+      { action: 'sniff' },
+      { protocol: 'dns', action: 'hijack-dns' },
+      { ip_is_private: true, outbound: 'direct' },
+      { ip_version: 6, action: 'reject' },
+      { rule_set: ['private_domain', 'private_ip'], outbound: 'direct' },
+      { port: [3478, 5349, 19302], outbound: 'PROXY' },
+      { rule_set: ['ai_domain', 'overseas_domain', 'telegram_ip'], outbound: 'PROXY' },
+      { rule_set: ['cn_domain', 'cn_ip'], outbound: 'direct' },
+    ]);
+    expect(cfg.route.final).toBe('PROXY');
+    expect(cfg.route.default_domain_resolver).toBe('dns_direct');
+    expect(cfg.experimental.cache_file).toEqual({ enabled: true, store_fakeip: true });
+  });
+
+  it('无 CDN 入口时头部不输出忽略提示', () => {
+    const raw = singBoxConfigV2(buildClientExits(single(false)), { rules });
+    expect(raw).not.toContain('CDN 备用入口使用 XHTTP');
+  });
+
+  it('跳过只有 CDN 的出口组；全部出口都无 sing-box 入口时抛错', () => {
+    const exits = buildClientExitsFrom([
+      { id: 'cdn-only', name: 'cf', entries: [{ kind: 'cdn', cdn }] },
+      {
+        id: 'main',
+        name: 'tokyo',
+        entries: [{ kind: 'reality', reality: reality('203.0.113.9', 24000) }],
+      },
+    ]);
+    const cfg = parseJsonc(singBoxConfigV2(exits, { rules }));
+    expect(cfg.outbounds.find((o) => o.tag === 'PROXY')?.outbounds).toEqual(['tokyo']);
+    expect(cfg.outbounds.find((o) => o.tag === 'cf')).toBeUndefined();
+
+    const onlyCdn = buildClientExitsFrom([
+      { id: 'cdn-only', name: 'cf', entries: [{ kind: 'cdn', cdn }] },
+    ]);
+    expect(() => singBoxConfigV2(onlyCdn, { rules })).toThrow('sing-box');
+  });
+});
+
 describe('entries.json', () => {
   it('不含 mihomo / sing-box 字段；可读回；格式不对返回 undefined', () => {
     const dir = mkdtempSync(join(tmpdir(), 'vp-entries-'));
@@ -371,11 +514,22 @@ describe('clientRulesFromLock', () => {
     const r = clientRulesFromLock(loadVersionsLock());
     expect(r.repo).toBe('MetaCubeX/meta-rules-dat');
     expect(r.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(r.singCommit).toMatch(/^[0-9a-f]{40}$/);
+    expect(r.singCommit).toBe(SING_RULES_DEFAULT_COMMIT);
     expect(r.urlTemplate).toContain('testingcf.jsdelivr.net');
     expect(() => clientRulesFromLock({ components: {} })).toThrow('client-rules');
     expect(() =>
       clientRulesFromLock({
-        components: { 'client-rules': { repo: 'a/b', commit: 'main', urlTemplate: 'x' } },
+        components: {
+          'client-rules': { repo: 'a/b', commit: 'a'.repeat(40), urlTemplate: 'x' },
+        },
+      }),
+    ).toThrow('singCommit');
+    expect(() =>
+      clientRulesFromLock({
+        components: {
+          'client-rules': { repo: 'a/b', commit: 'main', singCommit: 'main', urlTemplate: 'x' },
+        },
       }),
     ).toThrow('40 位');
   });

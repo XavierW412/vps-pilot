@@ -37,10 +37,15 @@ const host: DeliveryHostInfo = {
 describe('交付包', () => {
   it('生成的目录里有交付包需要的全部文件', async () => {
     const out = join(dir, 'bundle');
+    const outputs = join(dir, 'outputs');
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    mkdirSync(outputs, { recursive: true });
+    writeFileSync(join(outputs, 'sing-box.json'), '{}\n');
     const res = await buildDeliveryBundle({
       planName: 'lisa-single-3xui',
       dir: out,
       hosts: [host],
+      outputsDir: outputs,
       privateKeys: { lisa: { privateKey: 'PRIVATE-KEY-TEXT', publicKey: 'ssh-ed25519 AAAA' } },
       entries: [
         {
@@ -65,6 +70,7 @@ describe('交付包', () => {
       '服务器信息.md',
       'README.md',
       '面板凭据.txt',
+      '客户端配置/sing-box.json',
       '二维码/lisa · Reality.png',
     ]) {
       expect(res.files).toContain(f);
