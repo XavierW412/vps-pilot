@@ -36,6 +36,8 @@
 
 ### N1 可靠性收尾
 
+- [ ] 〔低〕`playbooks/schemes/relay-landing/steps/landing-allow-relay.sh:171-178` —— 写入或 `nft -c` 校验期间收到 `SIGINT`/`SIGTERM` 中断可能残留 `.landing-allow.nft.*` 临时文件 —— 仅目录多出一个隐藏临时文件（不影响规则加载） —— #46 第 1 轮审查
+
 ### N2 客户端导出
 
 ### N3 网页界面与巡检

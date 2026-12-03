@@ -39,7 +39,7 @@
 
 ### 节点 N1：可靠性收尾（剧本；失败了也不能弄坏在用的机器）
 
-- ⬜ **N1-1**〔普通〕计划 4.3 落地放行规则先校验后替换。`playbooks/schemes/relay-landing/steps/landing-allow-relay.sh` 的 `step_apply`：规则先写临时文件（同目录 `mktemp`）→ `nft -c -f 临时文件` → 通过后 `mv` 替换 → 再写 unit / restart；校验失败时旧规则文件、旧服务原样不动。
+- ✅ #46 **N1-1**〔普通〕计划 4.3 落地放行规则先校验后替换。`playbooks/schemes/relay-landing/steps/landing-allow-relay.sh` 的 `step_apply`：规则先写临时文件（同目录 `mktemp`）→ `nft -c -f 临时文件` → 通过后 `mv` 替换 → 再写 unit / restart；校验失败时旧规则文件、旧服务原样不动。
   范围：只改这一步的替换顺序；**不要**照搬 4.1 的备份目录 / trap 恢复机制；“中转用域名时由 daemon 复查 IP”这半句不做（记 backlog）。
   测试：shell 测试断言“校验失败 → 旧文件内容不变、没有 restart”。剧本版本号按 `docs/playbook-spec.md` 递增。
 - ⬜ **N1-2**〔强〕计划 4.4 防火墙放行的 SSH 端口不能默认 22。两处都在“拿不到就当 22”：`playbooks/common/probe/system.sh:76`（`${sshd_port:-${IN_SSH_PORT:-22}}`，而且只取 `sshd -T` 的第一个 port）和 `playbooks/common/firewall/enable.sh` 的 `fw__ports`（`${FACT_SSH_PORT:-22}`）。改成：放行前用 `sshd -T` 读出**全部** `port` 行全都放行（再加上 `FACT_SSH_PORT`）；一个都拿不到 → `vp_fail` 拒绝开防火墙。新错误码写进该模块的 README / AGENT.md 错误码表（参照 `E_FW_RULE_MISSING` 的写法）。
