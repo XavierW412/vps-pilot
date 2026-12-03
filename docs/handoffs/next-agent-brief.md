@@ -48,7 +48,7 @@
   范围：函数名和参数不变，调用方不改；reset 里清理残留回滚 unit 要补上（只加这一条）。测试：生成的 unit 文本、脚本里的命令能被 `bash -n` 解析、取消后文件都删了。
 - ✅ #49 **N1-4**〔强〕计划 4.7 版本锁补 sha256。先读 `playbooks/schemes/single-3xui/steps/install-3xui.sh` 和固定版本的 3x-ui `install.sh`，确认面板包从哪下载、Xray 内核是不是包在面板包里。方案：由我们自己按 `versions.lock.yaml` 里的固定地址下载面板包（amd64 / arm64 各一个 sha256），校验通过后再交给安装脚本（或照它的步骤本地安装）；sha256 在开发机上下载算出来写进锁文件。方案先写在 PR 描述里。
   范围：只管 3x-ui 面板包和 Xray；不升级版本。PR 里写明“需要真机验证安装”。
-- ⬜ **N1-5**〔普通〕计划 4.9 时区探测改 HTTPS（`playbooks/common/init/timezone.sh:19`），失败时照旧跳过。
+- ✅ #50 **N1-5**〔普通〕计划 4.9 时区探测改 HTTPS（`playbooks/common/init/timezone.sh:19`），失败时照旧跳过。
 - ⏸ **节点 N1 结束**：停下，告诉维护者可以叫 Claude 总审 N1。
 
 ### 节点 N2：客户端导出（全部改 `export/`，**只能一个 agent 串行做**）
