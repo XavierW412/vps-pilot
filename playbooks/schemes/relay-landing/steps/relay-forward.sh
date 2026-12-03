@@ -5,6 +5,10 @@
 #
 # 规则放在独立的表 ip vps_pilot_relay 里，由 systemd 服务 vps-pilot-relay 在开机时加载，
 # 不改动系统的 /etc/nftables.conf，也不影响 ufw / 其他防火墙的规则。
+#
+# apply 的顺序是“先算后换”：解析出口清单 → 生成规则 → nft -c 校验 → 才停旧服务 / 换文件 / 重启。
+# 校验失败时旧的转发表、旧出口清单、旧服务都原封不动（新增落地机失败不会弄断已在用的出口）；
+# 新规则加载失败时自动恢复旧规则并重新拉起旧服务。
 # ufw 已开启或 iptables FORWARD 默认 DROP（Docker）时，在对方的防火墙里放行转发（ufw route / iptables 规则）。
 # 输入：WITH_LISTEN_PORT、WITH_LANDING_ADDRESS、WITH_LANDING_PORT
 
@@ -82,17 +86,17 @@ relay__exits_read() {
   cat "$(relay__exits_file)"
 }
 
-# 记录本出口（同端口的旧记录会被替换；其它出口的记录保留）
-# WITH_EXITS 是本次计划的全部出口（"对外端口 落地机IP 落地机端口" 分号分隔）：
-# 文件里不在清单中的行会被丢弃，计划里删掉的出口不会留下残留转发规则。
-relay__exits_write() {
-  local ip="$1" tmp sorted entry rc count=0
-  mkdir -p "$RELAY_DIR"
-  # 临时文件放在同一个目录：mv 是原子替换
-  tmp="$(mktemp "${RELAY_DIR}/.relay-exits.XXXXXX")"
+# 出口清单（权威内容）计算：成功时 RELAY_EXITS_CONTENT 是排序去重后的清单；
+# 失败时返回非 0，RELAY_EXITS_ERR_CODE / RELAY_EXITS_ERR_MSG 说明原因（由调用方决定怎么报错）。
+# WITH_EXITS 非空时以本次计划的清单为准（计划里删掉的出口不会留下残留规则）；
+# 为空时合并磁盘旧清单与本出口。
+relay__exits_compute() {
+  local ip="${1:-}" entry rc buf="" count=0
+  RELAY_EXITS_CONTENT=""
+  RELAY_EXITS_ERR_CODE=""
+  RELAY_EXITS_ERR_MSG=""
   if [[ -n "${WITH_EXITS:-}" ]]; then
-    # 本次计划的清单是权威：计划里删掉的出口不会留下残留规则
-    # 在当前 shell 循环校验每项并写入临时文件（不在管道子 shell 内调用 vp_fail）
+    # 本次计划的清单是权威：在当前 shell 循环校验每项（不在管道子 shell 内调用 vp_fail）
     while IFS= read -r entry; do
       rc=0
       relay__parse_exit_entry "$entry" "$ip" || rc=$?
@@ -100,37 +104,52 @@ relay__exits_write() {
         continue
       fi
       if ((rc == 3)); then
-        rm -f "$tmp"
-        vp_fail E_RELAY_EXITS "$RELAY_PARSE_ERR"
+        RELAY_EXITS_ERR_CODE=E_RELAY_EXITS
+        RELAY_EXITS_ERR_MSG="$RELAY_PARSE_ERR"
+        return 1
       fi
       if ((rc == 4)); then
-        rm -f "$tmp"
-        vp_fail E_RELAY_RESOLVE "$RELAY_PARSE_ERR"
+        RELAY_EXITS_ERR_CODE=E_RELAY_RESOLVE
+        RELAY_EXITS_ERR_MSG="$RELAY_PARSE_ERR"
+        return 1
       fi
-      printf '%s\n' "$RELAY_PARSED_ENTRY" >>"$tmp"
+      buf+="${RELAY_PARSED_ENTRY}"$'\n'
       count=$((count + 1))
     done <<<"${WITH_EXITS//;/$'\n'}"
     if ((count == 0)); then
-      rm -f "$tmp"
-      vp_fail E_RELAY_EXITS "出口清单为空或不包含有效出口"
+      RELAY_EXITS_ERR_CODE=E_RELAY_EXITS
+      RELAY_EXITS_ERR_MSG="出口清单为空或不包含有效出口"
+      return 1
     fi
-    sorted="$(mktemp "${RELAY_DIR}/.relay-exits.XXXXXX")"
-    if ! sort -k1,1n -k2,2 -k3,3n -u "$tmp" >"$sorted"; then
-      rm -f "$tmp" "$sorted"
-      vp_fail E_RELAY_EXITS "出口清单排序失败"
+    if ! RELAY_EXITS_CONTENT="$(printf '%s' "$buf" | sort -k1,1n -k2,2 -k3,3n -u)"; then
+      RELAY_EXITS_ERR_CODE=E_RELAY_EXITS
+      RELAY_EXITS_ERR_MSG="出口清单排序失败"
+      return 1
     fi
-    rm -f "$tmp"
-    mv "$sorted" "$(relay__exits_file)"
-  else
+    return 0
+  fi
+  if ! RELAY_EXITS_CONTENT="$(
     {
       relay__exits_read | awk -v p="$WITH_LISTEN_PORT" '$1 != p'
-      printf '%s %s %s\n' "$WITH_LISTEN_PORT" "$ip" "$WITH_LANDING_PORT"
-    } | sed '/^[[:space:]]*$/d' | sort -k1,1n -k2,2 -k3,3n -u >"$tmp"
-    mv "$tmp" "$(relay__exits_file)"
+      relay__current_line "$ip"
+    } | sed '/^[[:space:]]*$/d' | sort -k1,1n -k2,2 -k3,3n -u
+  )"; then
+    RELAY_EXITS_ERR_CODE=E_RELAY_EXITS
+    RELAY_EXITS_ERR_MSG="出口清单排序失败"
+    return 1
   fi
-  chmod 600 "$(relay__exits_file)"
-  # 计划里删掉的出口：中转机上残留的 ufw 放行规则也清掉（转发规则本身已随清单裁掉）
-  relay__ufw_route_prune
+  return 0
+}
+
+# 把出口清单写入磁盘（原子替换；调用方已经算好并校验过内容）
+relay__exits_install() {
+  local content="$1" tmp
+  mkdir -p "$RELAY_DIR"
+  # 临时文件放在同一个目录：mv 是原子替换
+  tmp="$(mktemp "${RELAY_DIR}/.relay-exits.XXXXXX")"
+  printf '%s\n' "$content" >"$tmp"
+  chmod 600 "$tmp"
+  mv "$tmp" "$(relay__exits_file)"
 }
 
 # 本出口那一行（给了落地机 IP 就用它，否则取状态文件里已记录的）
@@ -144,58 +163,40 @@ relay__current_line() {
 }
 
 # 全部出口的期望清单（"对外端口 落地机IP 落地机端口"，排序去重，供 step_check / step_apply / step_verify 共用）。
-# WITH_EXITS 非空时直接解析 WITH_EXITS 作为权威清单；为空时退回合并磁盘旧文件与本出口。
 # 失败时返回非 0（不调用 vp_fail，可安全用于 $(...)）。
 relay__exits_lines() {
-  local ip="${1:-}" entry rc buf="" count=0
-  if [[ -n "${WITH_EXITS:-}" ]]; then
-    while IFS= read -r entry; do
-      rc=0
-      relay__parse_exit_entry "$entry" "$ip" || rc=$?
-      if ((rc == 2)); then
-        continue
-      fi
-      if ((rc != 0)); then
-        return 1
-      fi
-      buf+="${RELAY_PARSED_ENTRY}"$'\n'
-      count=$((count + 1))
-    done <<<"${WITH_EXITS//;/$'\n'}"
-    if ((count == 0)); then
-      return 1
-    fi
-    printf '%s' "$buf" | sort -k1,1n -k2,2 -k3,3n -u
-    return 0
-  fi
-  {
-    relay__exits_read | awk -v p="$WITH_LISTEN_PORT" '$1 != p'
-    relay__current_line "$ip"
-  } | sed '/^[[:space:]]*$/d' | sort -k1,1n -k2,2 -k3,3n -u
+  relay__exits_compute "${1:-}" || return 1
+  printf '%s\n' "$RELAY_EXITS_CONTENT"
 }
 
 # 规则集：按出口列表生成（多个落地机各一条 DNAT / masquerade 规则，共用一张表）
+# 第二个参数是已经算好的出口清单（省略时按第一个参数重新计算）：
+# apply 时用算好的清单，保证规则文件和出口清单里的落地机地址完全一致（不二次解析域名）。
 # fib daddr type local：只改写目的地址是本机的包，避免本机上的容器访问外部同端口时被改写
 relay__ruleset() {
-  local lines port ip lport
-  lines="$(relay__exits_lines "${1:-}")" || return 1
+  local ip="${1:-}" content="${2:-}" lines port lip lport
+  if [[ -z "$content" ]]; then
+    content="$(relay__exits_lines "$ip")" || return 1
+  fi
+  lines="$content"
   cat <<EOT
 # 由 vps-pilot 生成（relay-landing/relay-forward）
 table ip vps_pilot_relay {
   chain prerouting {
     type nat hook prerouting priority dstnat; policy accept;
 EOT
-  while read -r port ip lport; do
+  while read -r port lip lport; do
     [[ -n "$port" ]] || continue
-    printf '    fib daddr type local meta l4proto { tcp, udp } th dport %s dnat ip to %s:%s\n' "$port" "$ip" "$lport"
+    printf '    fib daddr type local meta l4proto { tcp, udp } th dport %s dnat ip to %s:%s\n' "$port" "$lip" "$lport"
   done <<<"$lines"
   cat <<EOT
   }
   chain postrouting {
     type nat hook postrouting priority srcnat; policy accept;
 EOT
-  while read -r port ip lport; do
+  while read -r port lip lport; do
     [[ -n "$port" ]] || continue
-    printf '    ip daddr %s meta l4proto { tcp, udp } th dport %s masquerade\n' "$ip" "$lport"
+    printf '    ip daddr %s meta l4proto { tcp, udp } th dport %s masquerade\n' "$lip" "$lport"
   done <<<"$lines"
   cat <<EOT
   }
@@ -213,10 +214,14 @@ relay__ipt_rules() {
     "-m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment ${RELAY_IPT_TAG} -j ACCEPT"
 }
 
-# 全部出口的 iptables 放行规则（服务启动时插入）；第一个参数是本出口的落地机 IP
+# 全部出口的 iptables 放行规则（服务启动时插入）；第一个参数是本出口的落地机 IP，
+# 第二个参数是已经算好的出口清单（省略时重新计算）
 relay__ipt_rules_all() {
-  local ip="$1" lines port lip lport
-  lines="$(relay__exits_lines "$ip")" || return 1
+  local ip="$1" content="${2:-}" lines port lip lport
+  if [[ -z "$content" ]]; then
+    content="$(relay__exits_lines "$ip")" || return 1
+  fi
+  lines="$content"
   while read -r port lip lport; do
     [[ -n "$port" ]] || continue
     printf '%s\n' \
@@ -226,11 +231,11 @@ relay__ipt_rules_all() {
   printf '%s\n' "-m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment ${RELAY_IPT_TAG} -j ACCEPT"
 }
 
-# relay__unit <fw 方式> <本出口的落地机 IP>
+# relay__unit <fw 方式> <本出口的落地机 IP> [已算好的出口清单]
 relay__unit() {
-  local mode="$1" ip="$2" rules="" rule
+  local mode="$1" ip="$2" content="${3:-}" rules="" rule
   if [[ "$mode" == "iptables" ]]; then
-    rules="$(relay__ipt_rules_all "$ip")" || return 1
+    rules="$(relay__ipt_rules_all "$ip" "$content")" || return 1
   fi
   cat <<EOT
 [Unit]
@@ -354,8 +359,79 @@ step_check() {
     relay__forward_ok "$ip" "$mode"
 }
 
+# 替换前把旧文件备份下来（放在 RELAY_DIR 里，apply 失败时用来恢复）
+RELAY_OLD_NFT=""
+RELAY_OLD_EXITS=""
+RELAY_OLD_UNIT=""
+
+relay__backup_old() {
+  local tmp
+  RELAY_OLD_NFT=""
+  RELAY_OLD_EXITS=""
+  RELAY_OLD_UNIT=""
+  mkdir -p "$RELAY_DIR"
+  if [[ -f "$RELAY_NFT" ]]; then
+    tmp="$(mktemp "${RELAY_DIR}/.relay-nft.bak.XXXXXX")"
+    cp -f "$RELAY_NFT" "$tmp"
+    RELAY_OLD_NFT="$tmp"
+  fi
+  if [[ -f "$(relay__exits_file)" ]]; then
+    tmp="$(mktemp "${RELAY_DIR}/.relay-exits.bak.XXXXXX")"
+    cp -f "$(relay__exits_file)" "$tmp"
+    RELAY_OLD_EXITS="$tmp"
+  fi
+  if [[ -f "$RELAY_UNIT" ]]; then
+    tmp="$(mktemp "${RELAY_DIR}/.relay-unit.bak.XXXXXX")"
+    cp -f "$RELAY_UNIT" "$tmp"
+    RELAY_OLD_UNIT="$tmp"
+  fi
+}
+
+relay__cleanup_backups() {
+  local f
+  for f in "$RELAY_OLD_NFT" "$RELAY_OLD_EXITS" "$RELAY_OLD_UNIT"; do
+    if [[ -n "$f" ]]; then
+      rm -f "$f"
+    fi
+  done
+  RELAY_OLD_NFT=""
+  RELAY_OLD_EXITS=""
+  RELAY_OLD_UNIT=""
+}
+
+# 新规则加载失败时恢复旧文件并重新拉起旧服务（已有出口继续可用）
+relay__restore_old() {
+  local had_old=0
+  if [[ -n "$RELAY_OLD_NFT" || -n "$RELAY_OLD_UNIT" ]]; then
+    had_old=1
+  fi
+  if [[ -n "$RELAY_OLD_NFT" && -f "$RELAY_OLD_NFT" ]]; then
+    cp -f "$RELAY_OLD_NFT" "$RELAY_NFT"
+  else
+    rm -f "$RELAY_NFT"
+  fi
+  if [[ -n "$RELAY_OLD_EXITS" && -f "$RELAY_OLD_EXITS" ]]; then
+    cp -f "$RELAY_OLD_EXITS" "$(relay__exits_file)"
+  else
+    rm -f "$(relay__exits_file)"
+  fi
+  if [[ -n "$RELAY_OLD_UNIT" && -f "$RELAY_OLD_UNIT" ]]; then
+    cp -f "$RELAY_OLD_UNIT" "$RELAY_UNIT"
+  else
+    rm -f "$RELAY_UNIT"
+  fi
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if ((had_old)); then
+    systemctl enable vps-pilot-relay >/dev/null 2>&1 || true
+    systemctl restart vps-pilot-relay >/dev/null 2>&1 || true
+  else
+    systemctl disable --now vps-pilot-relay >/dev/null 2>&1 || true
+  fi
+  relay__cleanup_backups
+}
+
 step_apply() {
-  local ip mode
+  local ip mode content tmp_nft nft_err=""
   ip="$(relay__landing_ip || true)"
   [[ -n "$ip" ]] || vp_fail E_RELAY_RESOLVE "无法解析落地机地址：${WITH_LANDING_ADDRESS}"
   # 本机程序占用对外端口（TCP 或 UDP）时，转发规则会被它抢走；转发规则本身不占用套接字，不受影响
@@ -376,22 +452,46 @@ step_apply() {
   sysctl -q -p "$RELAY_SYSCTL"
 
   mode="$(relay__fw_mode)"
+  mkdir -p "$RELAY_DIR"
+
+  # === 第一步：先算（不动线上的转发）===
+  # 解析出口清单 → 生成规则 → nft -c 校验。三步里有任何一步失败都直接退出：
+  # 旧的转发表、旧出口清单、旧服务都原封不动（新增落地机失败不会弄断已在用的出口）。
+  relay__exits_compute "$ip" || vp_fail "$RELAY_EXITS_ERR_CODE" "$RELAY_EXITS_ERR_MSG"
+  content="$RELAY_EXITS_CONTENT"
+  tmp_nft="$(mktemp "${RELAY_DIR}/.relay-nft.XXXXXX")"
+  relay__ruleset "$ip" "$content" >"$tmp_nft"
+  if ! nft_err="$(nft -c -f "$tmp_nft" 2>&1)"; then
+    rm -f "$tmp_nft"
+    vp_fail E_RELAY_NFT "nftables 规则校验失败（现有转发规则未改动）：${nft_err//$'\n'/ }"
+  fi
+
+  # FORWARD 放行规则只是新增（不影响已有转发），放在替换之前：失败时旧服务还在跑
   if [[ "$mode" == "ufw" ]]; then
     relay__ufw_route_apply "$ip"
   fi
+
+  # === 第二步：再换（校验通过之后才动线上的转发）===
+  relay__backup_old
   # 换 unit 之前先停旧服务：停止时执行的是旧 unit 的 ExecStop，能清掉防火墙方式变化前留下的 iptables 规则
   if [[ -f "$RELAY_UNIT" ]]; then
     systemctl stop vps-pilot-relay >/dev/null 2>&1 || true
   fi
-  mkdir -p "$RELAY_DIR"
   # 先记录本出口，再按全部出口生成规则（多个落地机共存，互不覆盖）
-  relay__exits_write "$ip"
-  relay__ruleset "$ip" >"$RELAY_NFT"
-  nft -c -f "$RELAY_NFT" || vp_fail E_RELAY_NFT "nftables 规则校验失败"
-  relay__unit "$mode" "$ip" >"$RELAY_UNIT"
+  relay__exits_install "$content"
+  chmod 644 "$tmp_nft"
+  mv -f "$tmp_nft" "$RELAY_NFT"
+  relay__unit "$mode" "$ip" "$content" >"$RELAY_UNIT"
   systemctl daemon-reload
   systemctl enable vps-pilot-relay >/dev/null 2>&1
-  systemctl restart vps-pilot-relay
+  if ! systemctl restart vps-pilot-relay; then
+    # 新规则起不来：恢复旧规则和旧清单，重新拉起旧服务（已有出口继续可用）
+    relay__restore_old
+    vp_fail E_RELAY_NFT "新的转发规则加载失败，已恢复旧规则（旧出口不受影响）"
+  fi
+  relay__cleanup_backups
+  # 计划里删掉的出口：中转机上残留的 ufw 放行规则也清掉（转发规则本身已随清单裁掉）
+  relay__ufw_route_prune
   relay__flush_udp_conntrack
 }
 

@@ -478,6 +478,121 @@ esac`,
   });
 });
 
+describe.skipIf(!hasBash)('relay-forward：先校验后替换（新增落地机失败不弄断已有出口）', () => {
+  const setup = () => `
+RELAY_DIR="$CASE/etc"; RELAY_NFT="$RELAY_DIR/relay.nft"; RELAY_UNIT="$CASE/relay.service"; RELAY_SYSCTL="$CASE/fwd.conf"
+relay__landing_reachable() { return 0; }
+pkg_install() { echo "pkg_install $*" >>"$CASE/log"; }`;
+  const commonStubs = () => {
+    stub('ss', 'exit 0');
+    stub(
+      'nft',
+      'echo "nft $*" >>"$CASE/log"; if [ "$1" = list ]; then echo "fib daddr type local meta l4proto { tcp, udp } th dport 24001 dnat ip to 10.0.0.2:25001"; fi',
+    );
+    stub('systemctl', 'echo "systemctl $*" >>"$CASE/log"; exit 0');
+    stub('sysctl', 'if [ "$1" = -n ]; then echo 1; else echo "sysctl $*" >>"$CASE/log"; fi');
+    stub('conntrack', 'echo "conntrack $*" >>"$CASE/log"; exit 1');
+    stub('ip', 'echo "10.0.0.2 via 10.0.0.254 dev eth0 src 10.0.0.77 uid 0"');
+    stub('ufw', 'echo "Status: inactive"');
+    stub('iptables', 'echo "-P FORWARD ACCEPT"');
+  };
+  // 已经部署过的机器：旧规则文件 + 旧出口清单 + 旧 unit
+  const deployed = `
+mkdir -p "$RELAY_DIR"
+printf '24001 10.0.0.2 25001\\n' >"$RELAY_DIR/relay-exits"
+printf 'OLD RULES\\n' >"$RELAY_NFT"
+printf 'OLD UNIT\\n' >"$RELAY_UNIT"`;
+  const exitsFile = (dir: string) => readFileSync(join(dir, 'etc', 'relay-exits'), 'utf8');
+  const nftFile = (dir: string) => readFileSync(join(dir, 'etc', 'relay.nft'), 'utf8');
+  const logOf = (dir: string) =>
+    existsSync(join(dir, 'log')) ? readFileSync(join(dir, 'log'), 'utf8') : '';
+
+  it('nft 校验失败：旧规则、旧出口清单、旧服务都不动', () => {
+    commonStubs();
+    // nft -c 校验失败（规则不合法）
+    stub(
+      'nft',
+      'echo "nft $*" >>"$CASE/log"; if [ "$1" = "-c" ]; then echo "syntax error" >&2; exit 1; fi',
+    );
+    const r = run(
+      [RELAY],
+      `${setup()}
+${deployed}
+step_apply`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001;24002 10.0.0.3 25001' },
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RELAY_NFT');
+    // 旧规则文件、旧出口清单原封不动
+    expect(nftFile(r.dir)).toBe('OLD RULES\n');
+    expect(exitsFile(r.dir)).toBe('24001 10.0.0.2 25001\n');
+    // 旧服务没有被停掉（线上转发保持原样）
+    const log = logOf(r.dir);
+    expect(log).toContain('nft -c -f');
+    expect(log).not.toContain('systemctl stop vps-pilot-relay');
+    expect(log).not.toContain('systemctl restart vps-pilot-relay');
+  });
+
+  it('出口清单解析失败：旧规则、旧出口清单、旧服务都不动', () => {
+    commonStubs();
+    const r = run(
+      [RELAY],
+      `${setup()}
+${deployed}
+step_apply`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001;not-a-valid-exit' },
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RELAY_EXITS');
+    expect(nftFile(r.dir)).toBe('OLD RULES\n');
+    expect(exitsFile(r.dir)).toBe('24001 10.0.0.2 25001\n');
+    const log = logOf(r.dir);
+    expect(log).not.toContain('systemctl stop vps-pilot-relay');
+    expect(log).not.toContain('systemctl restart vps-pilot-relay');
+  });
+
+  it('校验通过才替换：nft -c 在停旧服务之前，新规则和新清单都装上了', () => {
+    commonStubs();
+    const r = run(
+      [RELAY],
+      `${setup()}
+${deployed}
+step_apply`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001;24002 10.0.0.3 25001' },
+    );
+    expect(r.status, r.err).toBe(0);
+    const log = logOf(r.dir);
+    expect(log.indexOf('nft -c -f')).toBeGreaterThan(-1);
+    expect(log.indexOf('nft -c -f')).toBeLessThan(log.indexOf('systemctl stop vps-pilot-relay'));
+    expect(exitsFile(r.dir)).toContain('24001 10.0.0.2 25001');
+    expect(exitsFile(r.dir)).toContain('24002 10.0.0.3 25001');
+    expect(nftFile(r.dir)).toContain('th dport 24001 dnat ip to 10.0.0.2:25001');
+    expect(nftFile(r.dir)).toContain('th dport 24002 dnat ip to 10.0.0.3:25001');
+  });
+
+  it('新规则加载失败：恢复旧规则和旧清单，并重新拉起旧服务', () => {
+    commonStubs();
+    stub(
+      'systemctl',
+      'echo "systemctl $*" >>"$CASE/log"; case "$1 $2" in "restart vps-pilot-relay") exit 1;; esac; exit 0',
+    );
+    const r = run(
+      [RELAY],
+      `${setup()}
+${deployed}
+step_apply`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001;24002 10.0.0.3 25001' },
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RELAY_NFT');
+    expect(nftFile(r.dir)).toBe('OLD RULES\n');
+    expect(exitsFile(r.dir)).toBe('24001 10.0.0.2 25001\n');
+    const log = logOf(r.dir);
+    // 一次是加载新规则失败，一次是恢复旧规则后重新拉起
+    expect(log.match(/systemctl restart vps-pilot-relay/g)).toHaveLength(2);
+  });
+});
+
 describe.skipIf(!hasBash)('landing-allow-relay：规则文本', () => {
   const env = { WITH_RELAY_ADDRESS: '10.0.0.1', WITH_PORTS: '25001' };
 
