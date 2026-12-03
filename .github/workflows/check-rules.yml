@@ -1,0 +1,21 @@
+name: check-client-rules
+
+on:
+  schedule:
+    # 每周一 UTC 03:00 检查一次固定 commit 的客户端规则集 URL 是否仍可用
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+jobs:
+  check-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check pinned .mrs and .srs rule-set URLs
+        run: node scripts/check-client-rules.mjs

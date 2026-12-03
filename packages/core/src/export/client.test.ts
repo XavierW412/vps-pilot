@@ -366,6 +366,23 @@ describe('mihomoConfigV2', () => {
       'Mihomo',
     );
   });
+
+  it('可选 blockAds：默认关闭，开启时注入 ads_domain 并在局域网直连后拦截', () => {
+    expect(cfgOf(single(false)).yaml).not.toContain('ads_domain');
+    const cfg = parse(
+      mihomoConfigV2(buildClientExits(single(false)), { rules, blockAds: true }),
+    ) as {
+      'rule-providers': Record<string, Record<string, unknown>>;
+      rules: string[];
+    };
+    expect(cfg['rule-providers'].ads_domain).toMatchObject({
+      behavior: 'domain',
+      url: expect.stringContaining('/geo/geosite/category-ads-all.mrs'),
+    });
+    expect(cfg.rules.indexOf('RULE-SET,ads_domain,REJECT')).toBe(
+      cfg.rules.indexOf('RULE-SET,private_ip,DIRECT,no-resolve') + 1,
+    );
+  });
 });
 
 describe('singBoxOutboundsV2', () => {
@@ -573,6 +590,17 @@ describe('singBoxConfigV2', () => {
       { id: 'cdn-only', name: 'cf', entries: [{ kind: 'cdn', cdn }] },
     ]);
     expect(() => singBoxConfigV2(onlyCdn, { rules })).toThrow('sing-box');
+  });
+
+  it('可选 blockAds：默认关闭，开启时注入 ads_domain 并在私有规则后拦截', () => {
+    expect(singBoxConfigV2(buildClientExits(single(false)), { rules })).not.toContain('ads_domain');
+    const cfg = parseJsonc(
+      singBoxConfigV2(buildClientExits(single(false)), { rules, blockAds: true }),
+    );
+    expect(cfg.route.rule_set.find((r) => r.tag === 'ads_domain')?.url).toContain(
+      '/geo/geosite/category-ads-all.srs',
+    );
+    expect(cfg.route.rules[5]).toEqual({ rule_set: ['ads_domain'], action: 'reject' });
   });
 });
 
