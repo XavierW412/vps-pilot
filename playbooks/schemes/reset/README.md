@@ -27,7 +27,7 @@ vps-pilot reset <主机>
    以及基线里没有的 `/etc/apt/apt.conf.d/20auto-upgrades`；
    4b. 撤销出口指纹（[common/exit-fingerprint](../../common/exit-fingerprint/README.md)）：停止并禁用 `vps-pilot-exit-fingerprint` 服务、删除 nftables 表 `inet vps_pilot_exit`、删除规则文件和服务文件，并把 `net.ipv4.tcp_timestamps` 恢复为基线 `sysctl.txt` 里的原值（读不到时用 1）；
    4c. 撤销 relay-landing 的转发 / 放行：停止并禁用 `vps-pilot-relay`、`vps-pilot-landing-allow`、`vps-pilot-cdn-allow` 三个服务（**无论服务文件在不在都停**：文件可能已被删，但服务还在跑，表也还在），删除 nftables 表 `ip vps_pilot_relay`、`inet vps_pilot_landing`、`inet vps_pilot_cdn`，删掉 FORWARD 链里带 `vps-pilot-relay` 注释标记的 iptables 放行规则（服务文件不在时它的 ExecStop 不会执行），删除 `/etc/vps-pilot/relay.nft`、`landing-allow.nft`、服务文件和 `/etc/sysctl.d/90-vps-pilot-forward.conf`；`net.ipv4.ip_forward` 恢复为基线（`/var/backups/vps-pilot/baseline/sysctl.txt`）里的值，基线没有记录则保持当前值并警告；
-   4d. 删掉 ssh-port 写的 fail2ban 端口 jail `/etc/fail2ban/jail.d/vps-pilot-sshd-port.local`（不影响 SSH 连通性）；ssh-key 写的 `/etc/ssh/sshd_config.d/00-vps-pilot-pubkey.conf`（厂商镜像关闭了公钥登录时本工具写的）**只有在确认密码登录仍然可用时**才删（`sshd -T` 里是 `passwordauthentication yes`），否则保留并提示——删掉就只剩密钥登录；
+   4d. 删掉 ssh-port 写的 fail2ban 端口 jail `/etc/fail2ban/jail.d/vps-pilot-sshd-port.local`（只影响 fail2ban 监控哪个端口，不影响 SSH 连通性）；ssh-key 写的 `/etc/ssh/sshd_config.d/00-vps-pilot-pubkey.conf`（厂商镜像关闭了公钥登录时本工具写的）**只有在这个 drop-in 多余时才删**（把它移开后 `sshd -T` 里仍然是 `pubkeyauthentication yes`），否则保留并提示——它是公钥登录的唯一保障，删掉可能让人和工具都进不去；
 5. 删除 sshd-harden 写入的 `/etc/ssh/sshd_config.d/01-vps-pilot.conf` 并重载 sshd，**恢复密码登录**；
 6. 重新加载 sysctl、journald、fail2ban；
 7. 恢复基线时区；
@@ -52,7 +52,7 @@ vps-pilot reset <主机>
 | 3x-ui（`inv_3xui=1`）                               | 不卸载、不删除数据；check / verify 也不再把它当作残留（例外：有本工具的安装标记 `/var/lib/vps-pilot/xui-installed` 时视为本工具装的，照常卸载） |
 | Web 服务（nginx / caddy / apache2 / httpd）、Docker | 本工具从不管理它们：不停止、不禁用、不卸载（日志里会提示保留）                                                                                  |
 | ufw 原本 active（`inv_ufw=active`）                 | 不关闭、不 `reset`；只删除本工具为节点端口加的那条放行规则；SSH 新端口的放行规则不会撤销                                                        |
-| 原有 fail2ban                                       | 不卸载（基线软件包列表里有它）；只删除本工具的 `90-vps-pilot-sshd.local`，且仅在删除时才重启                                                    |
+| 原有 fail2ban                                       | 不卸载（基线软件包列表里有它）；只删除本工具的 `90-vps-pilot-sshd.local` 和 `vps-pilot-sshd-port.local` 两个 jail 文件，且仅在删除时才重启      |
 | 原有 SSH 配置                                       | 只删 `01-vps-pilot.conf`；`/etc/ssh` 的原始备份在 `baseline/existing/`，需要时手动恢复                                                          |
 
 没有 `inventory.env`（旧基线）时按原逻辑处理。reset 不会自动用 `existing/` 里的备份覆盖现有配置。
@@ -66,6 +66,6 @@ vps-pilot reset <主机>
 | `/etc/ssh/sshd_config` 里被 ssh-port 注释的 `Port` 行（带 `# vps-pilot:` 标记） | 保留注释状态，不还原：reset 保留改过的端口（`00-vps-pilot-port.conf`），还原 Port 行会让 sshd 重新多监听 22。备份 `sshd_config.before-port` 随 `/var/lib/vps-pilot` 一起被删除；需要恢复时手动去掉标记 |
 
 reset 只做“恢复密码登录”这一件会放宽安全性的事，它不会让你失联（密钥和密码都能登录）。
-唯一例外：厂商镜像本来就关了公钥登录、而 reset 时密码登录也没打开（没跑过 sshd-harden），
-`00-vps-pilot-pubkey.conf` 会**保留**并给出提示，避免删掉后彻底进不去。
+唯一例外：厂商镜像本来就关了公钥登录、而 `00-vps-pilot-pubkey.conf` 又是公钥登录的唯一保障时，
+这个文件会**保留**并给出提示，避免删掉后彻底进不去（删之前会把它移开看一眼 `sshd -T` 的生效配置）。
 另外：reset 保留改过的 SSH 端口，fail2ban 的 sshd jail 会回到默认端口 22，对新端口不再生效（需要的话自己重建 jail）。

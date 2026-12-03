@@ -286,8 +286,9 @@ EOT
   fi
   printf 'ExecStop=-/usr/sbin/nft delete table ip vps_pilot_relay\n'
   if [[ "$mode" == "iptables" ]]; then
-    # 按注释标记清理 FORWARD 里所有本工具的规则（不管之前是哪个落地机 / 端口加的）；$$ 是 systemd 对 $ 的转义
-    printf '%s\n' "ExecStop=-/bin/sh -c 'iptables -S FORWARD | grep -F -- ${RELAY_IPT_TAG} | sed \"s/^-A /-D /\" | while IFS= read -r r; do iptables \$\$r; done'"
+    # 按注释标记清理 FORWARD 里所有本工具的规则（不管之前是哪个落地机 / 端口加的）；$$ 是 systemd 对 $ 的转义。
+    # iptables -S 的输出里注释可能带引号（老版本），不去掉引号删不掉（参数里的引号不会被 shell 去掉）。
+    printf '%s\n' "ExecStop=-/bin/sh -c 'iptables -S FORWARD | grep -F -- ${RELAY_IPT_TAG} | sed \"s/^-A /-D /; s/\\\"//g\" | while IFS= read -r r; do iptables \$\$r; done'"
   fi
   cat <<EOT
 

@@ -39,7 +39,8 @@ OUR_FILES=(
   # 注意：不删公钥（authorized_keys）和 ssh-port 改过的端口（00-vps-pilot-port.conf、
   # ssh.socket drop-in），否则 reset 后可能失联。
   /etc/ssh/sshd_config.d/01-vps-pilot.conf
-  # ssh-port：fail2ban 的 sshd 端口 jail（不影响 SSH 连通性，jail 本身已随上一条删除）
+  # ssh-port：fail2ban 的 sshd 端口 jail（只影响 fail2ban 监控哪个端口，不影响 SSH 连通性；
+  # 启用 sshd jail 的 90-vps-pilot-sshd.local 也在上面一行，一起删掉）
   /etc/fail2ban/jail.d/vps-pilot-sshd-port.local
 )
 
@@ -219,22 +220,37 @@ reset__fw_route() {
       RESET_FW_ROUTE_ENTRIES+="${ip} ${port} ${proto}"$'\n'
     fi
   done <"$f"
-  reset__fw_route_keep
 }
 
-# 把删过的条目记到基线目录旁边（/var/lib/vps-pilot 会被删掉，verify 要靠它确认规则真的没了）
+# 把删过的条目记到基线目录旁边（/var/lib/vps-pilot 会被删掉，verify 要靠它确认规则真的没了）。
+# 路径可覆盖（测试用），默认在基线目录的上一级。
+RESET_FW_ROUTE_KEEP=""
 reset__fw_route_keep() {
-  local dir
-  dir="$(dirname "${BASELINE_DIR}")"
-  mkdir -p "$dir" 2>/dev/null || return 0
-  printf '%s' "$RESET_FW_ROUTE_ENTRIES" >"${dir}/fw-route-allow.txt" 2>/dev/null || return 0
+  local dir f
+  if [[ -z "$RESET_FW_ROUTE_KEEP" ]]; then
+    dir="$(dirname "${BASELINE_DIR}")"
+    f="${dir}/fw-route-allow.txt"
+  else
+    f="$RESET_FW_ROUTE_KEEP"
+  fi
+  mkdir -p "$(dirname "$f")" 2>/dev/null || return 0
+  # 每次都重写（没有条目就写空）：否则上一次 reset 的旧条目会一直留着，下次误报残留；
+  # 从来没有过条目时不建文件（不往机器上乱写东西）
+  if [[ -n "$RESET_FW_ROUTE_ENTRIES" || -f "$f" ]]; then
+    printf '%s' "$RESET_FW_ROUTE_ENTRIES" >"$f" 2>/dev/null || return 0
+  fi
   return 0
 }
 
 # 读回删过的条目（文件优先，其次进程内的变量；单独跑 verify 时也能查）
 reset__fw_route_entries() {
-  local f
-  f="$(dirname "${BASELINE_DIR}")/fw-route-allow.txt"
+  local dir f
+  if [[ -z "$RESET_FW_ROUTE_KEEP" ]]; then
+    dir="$(dirname "${BASELINE_DIR}")"
+    f="${dir}/fw-route-allow.txt"
+  else
+    f="$RESET_FW_ROUTE_KEEP"
+  fi
   if [[ -f "$f" ]]; then
     cat "$f"
     return 0
@@ -315,17 +331,31 @@ reset__units_active() {
   return 1
 }
 
-# 删掉 ssh-key 写的 drop-in：只有确认还有密码登录（删掉不会失联）时才删
+# 删掉 ssh-key 写的 drop-in（厂商镜像关闭了公钥登录时本工具写的）。
+# 只在它本来就是多余的时候才删：把文件移开后 sshd 的生效配置里公钥登录仍然成立 → 删掉不影响任何登录途径。
+# 否则（这个 drop-in 是公钥登录的唯一保障）保留并提示：删掉可能让人和工具都再也进不去。
+RESET_PUBKEY_REMOVED=0
 reset__pubkey_dropin() {
-  local eff
+  local eff tmp
   [[ -e "$RESET_PUBKEY_CONF" ]] || return 0
-  eff="$(sshd -T 2>/dev/null </dev/null || true)"
-  if grep -Fx 'passwordauthentication yes' <<<"$eff" >/dev/null; then
-    rm -f "$RESET_PUBKEY_CONF"
-    vp_log "已删除打开公钥登录的 sshd 配置（密码登录仍然可用）"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/vps-pilot-pubkey.XXXXXX")" || return 0
+  if ! cp -f "$RESET_PUBKEY_CONF" "$tmp" 2>/dev/null; then
+    rm -f "$tmp"
     return 0
   fi
-  vp_warn "sshd 仍然关闭了密码登录，保留 ${RESET_PUBKEY_CONF}（删掉会失联）；确认能用密码登录后可以手动删除"
+  # 先把 drop-in 移开，看 sshd 的生效配置里公钥登录还成不成立（移开的文件不以 .conf 结尾，不会被 Include）
+  rm -f "$RESET_PUBKEY_CONF"
+  eff="$(sshd -T 2>/dev/null </dev/null || true)"
+  if grep -Fx 'pubkeyauthentication yes' <<<"$eff" >/dev/null; then
+    rm -f "$tmp"
+    RESET_PUBKEY_REMOVED=1
+    vp_log "已删除打开公钥登录的 sshd 配置（公钥登录本来就允许，删掉不影响登录方式）"
+    return 0
+  fi
+  # 删掉就只剩密码登录了：恢复文件并提示
+  cp -f "$tmp" "$RESET_PUBKEY_CONF" 2>/dev/null || true
+  rm -f "$tmp"
+  vp_warn "删掉 ${RESET_PUBKEY_CONF} 后公钥登录就不成立了（只剩密码登录），已保留该文件；确认能用密码登录后可以手动删除"
   return 0
 }
 
@@ -499,12 +529,22 @@ step_apply() {
     had_harden=1
   fi
   rm -f ${OUR_FILES[@]+"${OUR_FILES[@]}"}
-  # 厂商镜像关了公钥登录时本工具写的 drop-in：确认还有密码登录才删（删了会失联）
+  # 厂商镜像关了公钥登录时本工具写的 drop-in：只有它多余的时候才删（删了会失联）
   reset__pubkey_dropin
+  # 记录本次删过的 ufw 转发放行规则（verify 靠它确认真的没了）
+  reset__fw_route_keep
+  # 老版本 reset 删过 unit 文件时可能留下悬空的 .wants 软链（开机时报 Unit not found）
+  for unit in vps-pilot-relay vps-pilot-landing-allow vps-pilot-cdn-allow vps-pilot-exit-fingerprint; do
+    rm -f "/etc/systemd/system/multi-user.target.wants/${unit}.service" 2>/dev/null || true
+  done
   rmdir /etc/vps-pilot 2>/dev/null || true
   systemctl daemon-reload >/dev/null 2>&1 || true
-  if ((had_harden == 1)); then
-    vp_log "已删除 SSH 加固配置，重载 sshd 以恢复密码登录"
+  if ((had_harden == 1 || RESET_PUBKEY_REMOVED == 1)); then
+    if ((had_harden == 1)); then
+      vp_log "已删除 SSH 加固配置，重载 sshd 以恢复密码登录"
+    else
+      vp_log "已删除打开公钥登录的 sshd 配置，重载 sshd"
+    fi
     os_ssh_reload_config || vp_warn "sshd 重载失败，密码登录可能还没有恢复"
   fi
   reset__auto_upgrades

@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -119,7 +120,7 @@ describe.skipIf(!hasBash)('relay-forward：规则文本', () => {
     expect(start.every((l) => l.includes('--comment vps-pilot-relay'))).toBe(true);
     // 停止时按注释标记清理所有本工具的 FORWARD 规则（$$ 是 systemd 对 $ 的转义）
     expect(stop[0]).toContain('iptables -S FORWARD | grep -F -- vps-pilot-relay');
-    expect(stop[0]).toContain('sed "s/^-A /-D /"');
+    expect(stop[0]).toContain('sed "s/^-A /-D /; s/\\"//g"');
     expect(stop[0]).toContain('iptables $$r');
   });
 });
@@ -1134,6 +1135,41 @@ exit 0`,
     );
   });
 
+  it('ufw 残留：apply 落盘的记录，单独跑 verify 也能查出来（跨进程）', () => {
+    stubs();
+    stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
+    stub('iptables', 'exit 1');
+    stub('ufw', 'echo "Status: active"; echo "10.0.0.2 25001/tcp          ALLOW FWD   Anywhere"');
+    const dir = mkdtempSync(join(tmpdir(), 'vp-reset-keep-'));
+    const keep = join(dir, 'fw-route-allow.txt');
+    try {
+      // 第一次：apply 里删规则并把条目落盘
+      const first = run(
+        [RESET],
+        `${setup()}
+RESET_FW_ROUTE_KEEP="${keep}"
+mkdir -p "$VP_STATE_DIR"
+printf '10.0.0.2 25001 tcp\\n' >"$VP_STATE_DIR/fw-route-allow"
+reset__fw_route
+reset__fw_route_keep`,
+      );
+      expect(first.status, first.err).toBe(0);
+      expect(existsSync(keep)).toBe(true);
+      // 第二次：另一个进程只跑 verify（记录文件还在 → 能查到残留）
+      const second = run(
+        [RESET],
+        `${setup()}
+${hermetic()}
+RESET_FW_ROUTE_KEEP="${keep}"
+step_verify`,
+      );
+      expect(second.status).not.toBe(0);
+      expect(second.out).toContain('E_RESET_FWD');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('OUR_FILES 包含 fail2ban 的端口 jail；ssh-key 的 drop-in 单独处理', () => {
     const r = run([RESET], 'printf "%s\\n" "${OUR_FILES[@]}"');
     expect(r.status, r.err).toBe(0);
@@ -1142,32 +1178,23 @@ exit 0`,
     expect(r.out).not.toContain('/etc/ssh/sshd_config.d/00-vps-pilot-pubkey.conf');
   });
 
-  it('ssh-key 的 drop-in：密码登录可用时才删，否则保留并提示', () => {
+  it('ssh-key 的 drop-in：只有它多余时才删，否则保留并提示（不能让人失联）', () => {
     stubs();
     stub('nft', 'if [ "$1" = list ]; then exit 1; fi; exit 0');
     stub('iptables', 'exit 1');
-    // 密码登录可用 → 删掉
-    stub('sshd', 'echo "passwordauthentication yes"');
-    const ok = run(
-      [RESET],
-      `${setup()}
+    const body = `${setup()}
 RESET_PUBKEY_CONF="$CASE/pubkey.conf"
 printf 'PubkeyAuthentication yes\\n' >"$RESET_PUBKEY_CONF"
 reset__pubkey_dropin
-[ -e "$RESET_PUBKEY_CONF" ] && echo STILL_THERE || echo GONE`,
-    );
+[ -e "$RESET_PUBKEY_CONF" ] && echo STILL_THERE || echo GONE`;
+    // 去掉 drop-in 后公钥登录仍然成立 → drop-in 是多余的 → 删掉
+    stub('sshd', 'echo "pubkeyauthentication yes"');
+    const ok = run([RESET], body);
     expect(ok.status, ok.err).toBe(0);
     expect(ok.out).toContain('GONE');
-    // 密码登录不可用 → 保留并警告（删了会失联）
-    stub('sshd', 'echo "passwordauthentication no"');
-    const keep = run(
-      [RESET],
-      `${setup()}
-RESET_PUBKEY_CONF="$CASE/pubkey.conf"
-printf 'PubkeyAuthentication yes\\n' >"$RESET_PUBKEY_CONF"
-reset__pubkey_dropin
-[ -e "$RESET_PUBKEY_CONF" ] && echo STILL_THERE || echo GONE`,
-    );
+    // 去掉 drop-in 后公钥登录就不成立 → 保留并警告（删了会失联）
+    stub('sshd', 'echo "pubkeyauthentication no"');
+    const keep = run([RESET], body);
     expect(keep.status, keep.err).toBe(0);
     expect(keep.out).toContain('STILL_THERE');
     expect(keep.out).toContain('::warn::');
