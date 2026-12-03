@@ -63,6 +63,9 @@
 - [ ] 〔低〕`packages/core/src/export/compat.ts:68` —— `compatNotesFor(exits, 'mihomo')` 的 Reality 提示末尾仍带有 `sing-box` 版本说明 —— 在 Mihomo 文件头略冗余 —— #57 第 1 轮审查
 - [ ] 〔低〕`packages/core/src/export/compat.ts:14-36,56-120` —— `CLIENT_COMPAT_MATRIX` 与 `compatNotesFor` 的部分版本号各自硬编码，未共享常量 —— 后续升级版本号需同时改两处 —— #57 第 1 轮审查
 - [ ] 〔低〕`packages/core/src/export/client.test.ts:411-426`、`compat.test.ts:52-74` —— `renderOutputsReadme` 缺 `## 客户端最低版本要求` 断言，`compat.test.ts` 缺空数组与单特性 Hysteria2/CDN 分支 —— 覆盖可再补强 —— #57 第 1 轮审查
+- [ ] 〔低〕`scripts/check-client-rules.mjs:41-53` —— `fetchImpl` 未设超时、`405` 回退 `GET` 后未释放响应流，且第 1 次抛错后第 2 次非 200 仍会携带第 1 次 `lastError` —— CDN 挂起或异常重试时不够健壮 —— #58 第 1 轮审查
+- [ ] 〔低〕`packages/core/src/export/check-rules-script.test.ts:15-28` —— 尚未补充 `fetchImpl` 抛出网络异常与第 1 次失败第 2 次重试成功的单测分支 —— 覆盖可再补强 —— #58 第 1 轮审查
+- [ ] 〔低〕`docs/specs/perfection-checklist.md:187` —— 仍保留历史段落“rule-providers 设置 proxy: PROXY”，与前文已实现的 `proxy: 'DIRECT'` 经 jsDelivr 直连下载表述重复（范围外发现） —— #58 第 1 轮审查
 
 ### N3 网页界面与巡检
 

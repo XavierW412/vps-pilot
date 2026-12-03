@@ -241,6 +241,12 @@ const RULE_SETS: Array<[string, 'domain' | 'ipcidr', string]> = [
   ['cn_ip', 'ipcidr', 'geo/geoip/cn.mrs'],
 ];
 
+const ADS_RULE_SET: [string, 'domain', string] = [
+  'ads_domain',
+  'domain',
+  'geo/geosite/category-ads-all.mrs',
+];
+
 /** 规则集里被当成“国内”的两个（供 DNS nameserver-policy 用）。 */
 const DOMESTIC_RULE_SETS = ['cn_domain', 'private_domain'] as const;
 
@@ -275,6 +281,8 @@ function ruleHost(rules: ClientRules): string {
 
 export interface MihomoOptions {
   rules: ClientRules;
+  /** 可选：启用广告拦截规则集（category-ads-all），默认关闭 */
+  blockAds?: boolean;
   /** 追加到文件头的注释行 */
   notes?: string[];
 }
@@ -374,7 +382,7 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
       })),
     ],
     'rule-providers': Object.fromEntries(
-      RULE_SETS.map(([name, behavior, path]) => [
+      [...RULE_SETS, ...(opts.blockAds ? [ADS_RULE_SET] : [])].map(([name, behavior, path]) => [
         name,
         {
           type: 'http',
@@ -391,6 +399,7 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
     rules: [
       'RULE-SET,private_domain,DIRECT',
       'RULE-SET,private_ip,DIRECT,no-resolve',
+      ...(opts.blockAds ? ['RULE-SET,ads_domain,REJECT'] : []),
       // WebRTC / STUN 端口固定走代理，避免把本地 IP 泄露给通话服务器
       'DST-PORT,3478,PROXY',
       'DST-PORT,5349,PROXY',
@@ -423,6 +432,8 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
 
 export interface SingBoxOptions {
   rules: ClientRules;
+  /** 可选：启用广告拦截规则集（category-ads-all），默认关闭 */
+  blockAds?: boolean;
   /** 追加到文件头的注释行 */
   notes?: string[];
 }
@@ -453,10 +464,10 @@ export function singBoxConfigV2(exits: ClientExit[], opts: SingBoxOptions): stri
   const exitNames = validExits.map((e) => e.name);
   const host = ruleHost(opts.rules);
 
-  const singRuleSets: Array<[string, string]> = RULE_SETS.map(([name, , path]) => [
-    name,
-    path.replace(/\.mrs$/, '.srs'),
-  ]);
+  const singRuleSets: Array<[string, string]> = [
+    ...RULE_SETS,
+    ...(opts.blockAds ? [ADS_RULE_SET] : []),
+  ].map(([name, , path]) => [name, path.replace(/\.mrs$/, '.srs')]);
 
   const config = {
     log: {
@@ -548,6 +559,7 @@ export function singBoxConfigV2(exits: ClientExit[], opts: SingBoxOptions): stri
         { ip_is_private: true, outbound: 'direct' },
         { ip_version: 6, action: 'reject' },
         { rule_set: ['private_domain', 'private_ip'], outbound: 'direct' },
+        ...(opts.blockAds ? [{ rule_set: ['ads_domain'], action: 'reject' }] : []),
         { port: [3478, 5349, 19302], outbound: 'PROXY' },
         { rule_set: ['ai_domain'], outbound: 'AI' },
         { rule_set: ['streaming_domain'], outbound: '流媒体' },

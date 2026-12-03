@@ -172,14 +172,17 @@
 
 **分流模式：国内直连，其余全部代理（白名单）**，规则来自社区长期维护的仓库（实现时核对路径，并用 jsDelivr 固定到某个 commit，避免上游被改动）：
 
-| 客户端                                | 规则来源                                                            | 说明                                                                                          |
-| ------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Mihomo（Clash Verge Rev、FlClash 等） | MetaCubeX/meta-rules-dat（geosite / geoip，`.mrs`）                 | `geosite:cn`、`geoip:cn`、`private` 直连；可选 `category-ads-all` 拦截广告；其余 `MATCH` 代理 |
-| 备选                                  | Loyalsoldier/clash-rules                                            | 自带“白名单模式”说明，可作为第二来源                                                          |
-| Shadowrocket（小火箭）                | blackmatrix7/ios_rule_script 的 Shadowrocket 规则 + 内置 `GEOIP,CN` | 生成完整 `.conf`（含 [General] DNS、节点、策略组、规则）                                      |
+| 客户端                                | 规则来源                                       | 说明                                                                                         |
+| ------------------------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Mihomo（Clash Verge Rev、FlClash 等） | MetaCubeX/meta-rules-dat（`meta` 分支 `.mrs`） | `private` / `cn` 直连，`AI` / `流媒体` / `Telegram` 分组，可选 `blockAds`；其余 `MATCH` 代理 |
+| sing-box（1.12.0+）                   | MetaCubeX/meta-rules-dat（`sing` 分支 `.srs`） | 完整配置（`tun` + `mixed`、类型化防泄漏 DNS、用途分组、可选 `blockAds`）                     |
+| Shadowrocket（小火箭）                | `shadowrocket.conf` + `share-links.txt`        | `[General]` 防泄漏 DNS / 关 IPv6 + `[Rule]` 局域网/国内白名单与常见海外规则                  |
 
-**实现状态（P6，已做）**：Mihomo 用 rule-providers（`.mrs`，`private` / `cn` 的 domain 与 ipcidr 共 4 个），固定到 `playbooks/versions.lock.yaml` 的 `client-rules.commit`，
-经 `testingcf.jsdelivr.net` 下载（国内可直连，所以没有加 `proxy: PROXY`）；已去掉 `geodata-mode` 与 GEOSITE / GEOIP 规则。DNS 段保持原样（`nameserver-policy` / `sniffer` / 广告拦截 / Shadowrocket 规则 / 浏览器说明尚未做）。
+**实现状态（N2 已完成）**：
+
+- Mihomo（`mihomo.yaml`）：使用 `rule-providers`（`.mrs`，固定到 `versions.lock.yaml` `client-rules.commit`），经 `testingcf.jsdelivr.net` 直连下载；已实现防泄漏 DNS（`nameserver-policy` + `#PROXY` 远程 DoH + `direct-nameserver`）、`sniffer`、用途分组（`AI` / `流媒体` / `Telegram`）与可选 `blockAds`（默认关闭，`category-ads-all`）；`docs/guides/client-setup.md` 已补齐 Verge、v2rayN/v2rayNG、Shadowrocket 及 iOS 生态支持表。
+- sing-box（`sing-box.json`）：已生成 `1.12.0+` 完整配置（含 IPv4+ULA IPv6 `tun`、防泄漏 DNS、`.srs` 远程规则集固定 `singCommit`、用途分组与可选 `blockAds`）。
+- 规则集可用性：已新增 `.github/workflows/check-rules.yml` 每周定时 + 手动检查所有 `.mrs` / `.srs` URL 返回 200。
 
 **规则下载本身要走代理**：GitHub 在国内经常连不上，rule-providers 设置 `proxy: PROXY`（或用 jsDelivr 镜像），否则首次启动规则下载失败。
 
