@@ -169,11 +169,11 @@ describe('mihomoConfigV2', () => {
     expect(yaml).not.toMatch(/url-test|fallback|load-balance|geodata-mode|GEOSITE|GEOIP/);
   });
 
-  it('每个出口一个 select 组；PROXY 列出出口 + DIRECT；CDN 在出口组最后', () => {
+  it('每个出口一个 select 组；PROXY 只列出出口（没有 DIRECT）；CDN 在出口组最后', () => {
     const { cfg } = cfgOf(relay(true));
     expect(cfg['proxy-groups'].every((g) => g.type === 'select')).toBe(true);
     expect(cfg['proxy-groups'].map((g) => g.name)).toEqual(['PROXY', 'tokyo', 'tokyo-中转']);
-    expect(cfg['proxy-groups'][0]?.proxies).toEqual(['tokyo', 'tokyo-中转', 'DIRECT']);
+    expect(cfg['proxy-groups'][0]?.proxies).toEqual(['tokyo', 'tokyo-中转']);
     expect(cfg['proxy-groups'][1]?.proxies).toEqual([
       'tokyo · Reality',
       'tokyo · Hysteria2',
@@ -192,6 +192,9 @@ describe('mihomoConfigV2', () => {
     expect(Object.keys(cfg['rule-providers'])).toEqual([
       'private_domain',
       'private_ip',
+      'overseas_domain',
+      'ai_domain',
+      'telegram_ip',
       'cn_domain',
       'cn_ip',
     ]);
@@ -202,18 +205,115 @@ describe('mihomoConfigV2', () => {
       url: `https://cdn.example/gh/MetaCubeX/meta-rules-dat@${rules.commit}/geo/geosite/cn.mrs`,
       interval: 86400,
       path: './rules/cn_domain.mrs',
+      // 规则集直连下载：节点不通时也要能拿到规则
+      proxy: 'DIRECT',
     });
     expect(cfg['rule-providers'].cn_ip).toMatchObject({
       behavior: 'ipcidr',
       url: expect.stringContaining('/geo/geoip/cn.mrs'),
     });
+    // 海外热门与 AI 规则集：固定 commit + 正确 behavior
+    expect(cfg['rule-providers'].overseas_domain).toMatchObject({
+      behavior: 'domain',
+      url: expect.stringContaining('/geo/geosite/geolocation-!cn.mrs'),
+    });
+    expect(cfg['rule-providers'].ai_domain).toMatchObject({
+      behavior: 'domain',
+      url: expect.stringContaining('/geo/geosite/category-ai-!cn.mrs'),
+    });
+    expect(cfg['rule-providers'].telegram_ip).toMatchObject({
+      behavior: 'ipcidr',
+      url: expect.stringContaining('/geo/geoip/telegram.mrs'),
+    });
     expect(cfg.rules).toEqual([
       'RULE-SET,private_domain,DIRECT',
       'RULE-SET,private_ip,DIRECT,no-resolve',
+      'DST-PORT,3478,PROXY',
+      'DST-PORT,5349,PROXY',
+      'DST-PORT,19302,PROXY',
+      'RULE-SET,ai_domain,PROXY',
+      'RULE-SET,overseas_domain,PROXY',
+      'RULE-SET,telegram_ip,PROXY,no-resolve',
       'RULE-SET,cn_domain,DIRECT',
-      'RULE-SET,cn_ip,DIRECT',
+      'RULE-SET,cn_ip,DIRECT,no-resolve',
       'MATCH,PROXY',
     ]);
+  });
+
+  it('海外 / AI 规则排在国内直连之前（国内白名单不会误伤海外站点）', () => {
+    const { cfg } = cfgOf(single(false));
+    const at = (rule: string) => cfg.rules.indexOf(rule);
+    expect(at('RULE-SET,overseas_domain,PROXY')).toBeGreaterThan(-1);
+    expect(at('RULE-SET,overseas_domain,PROXY')).toBeLessThan(at('RULE-SET,cn_domain,DIRECT'));
+    expect(at('RULE-SET,ai_domain,PROXY')).toBeLessThan(at('RULE-SET,cn_domain,DIRECT'));
+    expect(at('RULE-SET,telegram_ip,PROXY,no-resolve')).toBeLessThan(
+      at('RULE-SET,cn_ip,DIRECT,no-resolve'),
+    );
+  });
+
+  it('DNS：fake-ip；国内域名走国内 DoH，其余经所选节点用国外 DoH 解析', () => {
+    const { cfg } = cfgOf(single(false)) as unknown as {
+      cfg: { dns: Record<string, unknown> };
+    };
+    const dns = cfg.dns;
+    expect(dns.enable).toBe(true);
+    expect(dns['enhanced-mode']).toBe('fake-ip');
+    expect(dns.ipv6).toBe(false);
+    // 国外 DNS 走代理（#PROXY），不落国内 DNS
+    expect(dns.nameserver).toEqual([
+      'https://1.1.1.1/dns-query#PROXY',
+      'https://8.8.8.8/dns-query#PROXY',
+    ]);
+    // 国内域名单独走国内 DoH；规则集下载域名也直连解析（节点不通时也要能下到规则）
+    expect(dns['nameserver-policy']).toEqual({
+      'rule-set:cn_domain': ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
+      'rule-set:private_domain': ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
+      'cdn.example': ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
+    });
+    // 节点域名用国内 DoH 直连解析（CDN 备用入口是域名）
+    expect(dns['proxy-server-nameserver']).toEqual(['https://dns.alidns.com/dns-query']);
+    expect(dns['default-nameserver']).toEqual(['223.5.5.5', '119.29.29.29']);
+    // 直连出站用国内 DoH 解析：节点全断切直连模式时海外域名也能解析
+    expect(dns['direct-nameserver']).toEqual([
+      'https://dns.alidns.com/dns-query',
+      'https://doh.pub/dns-query',
+    ]);
+    // 局域网与国内域名不用 fake-ip（拿真实 IP）
+    expect(dns['fake-ip-filter']).toEqual(
+      expect.arrayContaining(['rule-set:private_domain', 'rule-set:cn_domain', '+.lan']),
+    );
+  });
+
+  it('规则集 URL 模板解析不出主机名时，nameserver-policy 只有两个规则集键', () => {
+    const yaml = mihomoConfigV2(buildClientExits(single(false)), {
+      rules: { ...rules, urlTemplate: '{path}' },
+    });
+    const dns = (parse(yaml) as { dns: Record<string, unknown> }).dns;
+    expect(Object.keys(dns['nameserver-policy'] as object)).toEqual([
+      'rule-set:cn_domain',
+      'rule-set:private_domain',
+    ]);
+  });
+
+  it('YAML 里没有锚点 / 别名（用户手改配置时看得懂）', () => {
+    const { yaml } = cfgOf(single(true));
+    expect(yaml).not.toMatch(/[&*]a\d+\b/);
+  });
+
+  it('不写 external-controller（无密码的面板接口不安全，交给客户端自己开）；不开局域网与 IPv6', () => {
+    const { cfg } = cfgOf(single(false)) as unknown as { cfg: Record<string, unknown> };
+    expect(cfg).not.toHaveProperty('external-controller');
+    expect(cfg['allow-lan']).toBe(false);
+    expect(cfg.ipv6).toBe(false);
+  });
+
+  it('开了嗅探：域名规则对直接连 IP 的流量也生效', () => {
+    const { cfg } = cfgOf(single(false)) as unknown as {
+      cfg: { sniffer: Record<string, unknown> };
+    };
+    expect(cfg.sniffer.enable).toBe(true);
+    expect(cfg.sniffer['override-destination']).toBe(true);
+    expect(cfg.sniffer['skip-domain']).toEqual(['Mijia Cloud', '+.push.apple.com']);
   });
 
   it('有 CDN 入口时头部注明 Mihomo 版本要求，没有则不写', () => {
