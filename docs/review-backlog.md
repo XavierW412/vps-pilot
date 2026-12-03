@@ -1,0 +1,43 @@
+# 待总审清单（review backlog）
+
+**谁写**：干活的 agent。独立审查里的「低」问题、「范围外发现」、3 轮后还没修的「中」问题，都追加到第 4 节对应节点下面，不要为它们再开审查轮。
+**谁读**：统帅（Claude）。每个节点做完，维护者说“总审 Nx”时，Claude 按第 1 节逐类过一遍该节点合并的全部 PR，再处理第 3、4 节的条目，修完开 PR。
+
+条目格式：`- [ ] 〔高/中/低〕文件:行 —— 问题 —— 后果 —— 来源（PR 号 / 审查轮）`。总审处理完改成 `- [x] … → #PR 或“不修：原因”`。
+
+## 1. 总审时逐类检查什么
+
+1. **密钥与脱敏**：密码 / Token / 私钥 / 主密钥 / 排错模型 API Key 有没有可能进日志、模型上下文、命令行参数（`ps` 能看到）、界面事件、错题导出 / 上报；新增的密钥有没有登记进 `Redactor`；临时文件权限（0600 / Windows ACL）；用完是否删除。
+2. **下载与供应链校验**：所有外部下载是否固定版本 + sha256（`playbooks/versions.lock.yaml`）；是否走 HTTPS；校验失败是否中止而不是继续。
+3. **防失联**：改 SSH 端口 / 防火墙 / 关密码登录 / 改公钥配置前，是否先安排回滚 → 新连接确认 → 再取消回滚；拿不到关键事实（SSH 端口等）时是否拒绝执行而不是猜默认值；VPS 重启后回滚是否还在。
+4. **失败恢复与幂等**：步骤重跑结果一致；中途失败 / Ctrl+C / SSH 断开后，已在用的机器还能用（旧规则、旧服务保留）；`|| true` 有没有吞掉真正的错误。
+5. **verify 的真实性**：verify 是否真的检查了结果（表、服务、端口、文件内容），而不只是“命令跑过了”；会不会误报成功（例如“还原完成”“节点可用”）。
+6. **网页界面与本地服务**：只监听 127.0.0.1；一次性 Token + cookie 鉴权覆盖所有接口（包括新加的下载接口）；常量时间比较；请求体大小限制；私钥下载有二次确认；没有 CORS 放开。
+7. **跨平台**：生成别的平台路径时用 `path.posix` / `path.win32`；Windows / macOS 上的文件权限、进程、自启动。
+8. **输入校验**：主机名、端口、域名、计划名等用户输入在拼进 shell / nft / systemd 文本前是否校验或转义（systemd `Exec=` 的转义规则和 shell 不一样）。
+9. **测试质量**：测试真的断言了行为和失败分支；不依赖外网、不用固定睡眠、端口用 0；没有把文件写进仓库目录。
+10. **文档一致**：README / AGENT.md 的错误码表、`docs/design.md` 决策、`docs/status.yaml` 和实际代码一致。
+
+## 2. 总审时重点复查的已合并改动
+
+- **#41（4.1 relay-forward）、#43（4.2 reset）**：由 pi + MiniMax Flash 实现并审查，各审了 5 轮，改动范围越审越大（4.2 顺带改了公钥 drop-in、sysctl 还原、fail2ban、relay-forward 的 ExecStop 转义、ufw 规则记录）。中间两次修复引入过回归（一次差点删掉唯一的登录方式，一次让 ExecStop 静默失效）。总审时按第 1 节的 3、4、5、8 类整体再看一遍 `playbooks/schemes/reset/steps/reset.sh` 和 `playbooks/schemes/relay-landing/steps/relay-forward.sh`。
+- **#35–#39（第 1 批：主密钥、交付包、备份恢复、脱敏、先指纹再发密码）**：涉及密钥，按第 1 节第 1、7 类过一遍；Windows 上 `master.key` 的 ACL 和交付包私钥权限还没在 Windows 真机验证过。
+
+## 3. 已知遗留问题（开节点队列之前就有的）
+
+- [ ] 〔低〕`playbooks/schemes/reset/steps/reset.sh:170-181` —— 基线文件存在但没有 `tcp_timestamps` 这一行时按默认 1 比较 —— verify 误报“当前 0，基线 1” —— #43 第 5 轮审查
+- [ ] 〔低〕`playbooks/schemes/relay-landing/steps/relay-forward.sh` —— `.bak.<时间戳>.<pid>` 备份目录只能手动清理（README 已写明） —— 长期堆积 —— #41 第 4 轮审查
+- [ ] 〔中〕`playbooks/schemes/relay-landing/steps/landing-allow-relay.sh` —— 中转机地址是域名时，IP 变了没人复查放行规则 —— 中转换 IP 后落地拒绝连接 —— 计划 4.3 后半句（N1-1 不做）
+- [ ] 〔中〕`packages/core/src/daemon/inspect.ts` —— Reality 巡检只做普通 TLS 握手 —— 公钥错了也报可达；N3-2 只改措辞，真实 Reality 握手留到这里 —— 计划 4.6 长期
+- [ ] 〔低〕`packages/core/src/secrets/master-key.test.ts`「旧版本只把主密钥放在钥匙串里」—— 测试没清掉外部的 `VPS_PILOT_NO_KEYRING` —— 按 AGENTS.md 第 4 节设了 `VPS_PILOT_NO_KEYRING=1` 再跑 `pnpm check` 就失败（不设则通过） —— 统帅 2026-12-03 实测
+- [ ] 〔低〕上报服务端没部署，`APP_TELEMETRY_ENDPOINT` 为空，上报默认关 —— 是否部署由维护者决定 —— 旧交接说明
+
+## 4. 各节点追加区（agent 往这里写）
+
+### N1 可靠性收尾
+
+### N2 客户端导出
+
+### N3 网页界面与巡检
+
+### N4 订阅

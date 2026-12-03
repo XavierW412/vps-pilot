@@ -31,7 +31,8 @@
 4. 检查（Haiku checker）
    汇总 pnpm check 结果；失败 → 把错误交回给对应的 implementer 修
 5. 审查（Opus reviewer）
-   审整个分支的 diff；有问题 → 交回 implementer 修 → 再审，直到“可以合并”
+   审整个分支的 diff；有高 / 中问题 → 交回 implementer 只修被点名的问题 → 复审（只核对上轮问题），最多 3 轮；
+   低问题和范围外发现记进 docs/review-backlog.md（规则见 AGENTS.md 第 5 节）
 6. 真机验证（编排者）
    在测试 VPS 上用 --no-agent 跑通；失败 → scout 读日志 → playbook-writer 修 → 重跑
 7. 收尾（编排者）

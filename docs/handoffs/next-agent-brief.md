@@ -1,91 +1,102 @@
 # 统帅指令：接手 agent 当前要做的事
 
-写于 2026-12-02（真机测试第 1 轮后更新），由完成 M2 / M3 核心开发 + 第 1 轮真机测试的会话留下。
-规则见根目录 `AGENTS.md`；本文件只写**当前阶段的任务**。
-每完成一项就更新本文件、`docs/status.yaml` 和 `docs/roadmap.md`，阶段结束时在 `docs/handoffs/` 另写交接记录。
+2026-12-03 由统帅（Claude Code）重写。规则见根目录 `AGENTS.md`；本文件只写**任务队列和做法**。
+每项的详细位置、验收标准在 `docs/specs/remaining-plan.md`（编号对得上，例如 N1-1 = 计划 4.3）。
 
-## 0. 现在的状态（一句话）
+## 0. 维护者说「继续开发」时，你按这个做
 
-**核心功能已全部开发完并合并到 main**（M2：P1–P7，PR #13–#19；M3：P10 #20、P9 #21、P8 #22、#24 UI 登录修复）。
-**真机测试第 1、2 轮（单机、三台 VPS 中转）已跑通**。
-**2026-12-03：第 1 批「密钥不再丢 + 全部交付」已开发完并合并到 main**（PR #35–#39，见下表）。
-维护者正在**重装电脑**：旧的 SSH 私钥已经找不回（旧主密钥随 WSL 重启丢了），重装后要**重新加主机、重新部署**；
-`vps-pilot backup / restore` 从这轮开始才有意义（给以后换电脑用）。
+1. 读 `AGENTS.md`，再读本文件。
+2. **领活**：在第 2 节的队列里，从上往下找**第一个 ⬜ 的项**。
+   - 先查有没有别的 agent 正在做：`git ls-remote --heads origin '*<项编号小写>*'`（例如 `*n1-1*`）和 `gh pr list --search <项编号>`。有分支 / PR 就跳过它，找下一个能做的。
+   - 遇到 ⏸（节点结束 / 需要统帅写规格）就**停下**，见第 5 步。
+3. **做这一项**（一个分支、一个 PR）：
+   - 分支从最新 `origin/main` 开，名字带项编号：`fix/n1-1-landing-allow-validate`、`feat/n2-1-singbox-full` 这样。
+   - 先打开相关代码确认问题还在、写清改动点，再动手；**只做这一项写明的范围**，范围外看到的问题记进 `docs/review-backlog.md`，不要顺手改。
+   - 补测试 → `pnpm check` + `pnpm build` 通过。
+   - 独立审查（新上下文，按 `.agents/agents/vp-reviewer.md`），**最多 3 轮**，规则见 `AGENTS.md` 第 5 节。
+   - 开 PR（中文描述）后，在**同一个分支**上把本文件队列里这一项改成 `✅ #PR号`，审查留下的低问题 / 范围外问题追加到 `docs/review-backlog.md` 对应节点下，推送。
+   - 三平台 CI 全绿 → **自己 `gh pr merge --squash`**（维护者 2026-12-03 授权，见 `AGENTS.md` 第 3 节）。
+4. 合并后**回到第 2 步**接着领下一项，不用等维护者说话。上下文已经很长（pi：超过约 20 万 token）就先结束会话，让维护者开新会话再说「继续开发」。
+5. **停下来的时候**（节点做完 / 卡住 / 需要维护者）：按 `AGENTS.md` 第 2 节的格式回复，写清：做完了哪些项（PR 号）、卡住的项和原因、下一步。
+   节点做完时提示维护者：「节点 Nx 已完成，可以叫 Claude 总审；也可以直接说继续开发进入下一个节点」。
 
-## 1. 第 1 轮已经做完的（不用重做）
+**卡住怎么办**：第 3 轮审查后仍有「高」问题 → 不合并；PR 改成草稿（`gh pr ready --undo`），队列里标 `🟥 卡住：<一句话原因> #PR号`（这个改动单独开一个 `docs/` 小 PR 合并），然后跳到下一项（如果下一项依赖它，就停下）。只剩「中 / 低」→ 记进 `docs/review-backlog.md` 后照常合并。
 
-- 清理：19 个本地分支 + 9 个 worktree + 远端已合并分支都清掉了（只剩 `backup/feat-*-pre-squash` 两个备份分支）。
-- 单机部署：67.214.178.60（重装后的 Ubuntu 22.04）上 41 步跑通，Reality + Hysteria2 + CDN 三个入口都建好。
-- 客户端实测：本机 mihomo v1.19.34 / sing-box v1.14.7 跑真实流量，三个入口全部通（出口 IP 67.214.178.60）。
-- 修掉的两个 bug：
-  1. `add-hysteria2` / `add-cdn-inbound` 必定失败（3x-ui 3.12.0 面板返回对象，剧本用 fromjson 解析）→ single-3xui 0.9.1 / relay-landing 0.5.1（PR #26）。
-  2. 导出的 mihomo 配置缺 `support-x25519mlkem768`，Reality 连不上（xray 26.x 要求 X25519MLKEM768 混合握手）→ PR #30。
-- Cloudflare：`xavierwang2618.de5.net` 的 SSL 模式已改为 Full (strict)；工具建了 `cdn-f12d.xavierwang2618.de5.net` 橙云记录。
-- 常驻服务：Linux 上 `daemon install` 验证通过（systemd 用户服务），巡检在跑。
-- 记录：`docs/test-reports/2026-12-02-lisa-single.md`（第 1 轮全过程 + 两个 bug 的排查过程）。
+**能不能多个 agent 同时干**：可以，但只能做**不同节点**的项（例如一个做 N1，一个做 N3）。**N2 的项全都改 `export/`，同一时间只能一个 agent 做。**
 
-## 2. 下一步（按顺序）
+**模型**：标〔强〕的项涉及防失联、密钥、安装链路，只交给最强的模型（Antigravity 里选最强的那个）；pi + MiniMax Flash 只领〔普通〕项，轮到〔强〕项就跳过找下一个〔普通〕项。
 
-> **以 `docs/specs/remaining-plan.md` 为准**（代码审查后的完整缺陷清单，分批、每项一个 PR，含位置 / 验收 / 推荐模型）。
-> 先读它开头的「给干活 agent 的规矩」；第 1 批（密钥不再丢 + 交付包）已合并，可以做真机部署了。
+## 1. 现在的状态
 
-### 2.1 第 1 批已合并（2026-12-03）
+- 核心功能（M1–M3）、真机测试第 1、2 轮、第 1 批「密钥不再丢 + 交付包」（#35–#39）都已合并。
+- 第 4 批已合并：4.1 relay-forward 先校验后替换（#41）、4.2 还原不再误报（#43）。
+- 维护者正在**重装电脑、找回 VPS 登录**，**开发期间不做真机部署**；真机测试等节点做完由维护者统一跑。
+- 订阅功能在 `feat/cf-subscription` 分支（worktree `~/workspace/wps_proxy-cf-sub`），没推送，基于旧 main，排在 N4。
 
-| PR  | 计划项                  | 内容                                                                               |
-| --- | ----------------------- | ---------------------------------------------------------------------------------- |
-| #35 | 1.1 主密钥持久化（D60） | 主密钥落在 `<数据目录>/master.key`（不再只存系统钥匙串，WSL 重启即丢的根因）       |
-| #36 | 1.3 交付包 + 1.4 show   | 关密码登录前先导出私钥；部署结束生成 `~/vps-pilot/<计划>/` 交付包；show 打印端口表 |
-| #37 | 1.2 备份 / 恢复         | `vps-pilot backup` / `restore`（口令加密）、`vault show-key`                       |
-| #38 | 1.7 脱敏补漏            | 排错模型 API Key 与私钥逐行打码                                                    |
-| #39 | 1.6 先指纹再发密码      | `host add` 先取指纹让用户确认再问密码；`host trust` 显示指纹                       |
+## 2. 任务队列（按节点，从上往下做）
 
-新命令速查：
+图例：⬜ 未开始　✅ 已合并　🟥 卡住　⏸ 停下点　〔强〕/〔普通〕见第 0 节「模型」。
 
-```bash
-vps-pilot backup 备份.json            # 口令加密的整包备份（含主密钥）
-vps-pilot restore 备份.json            # 换电脑 / 数据目录丢了时恢复（还原前留安全网）
-vps-pilot vault show-key               # 打印主密钥（存进密码管理器）
-vps-pilot show <计划>                  # 端口表 + 客户端配置
-vps-pilot show <计划> --export <目录>  # 重新生成交付包（老部署也能拿最新模板）
-```
+### 节点 N1：可靠性收尾（剧本；失败了也不能弄坏在用的机器）
 
-### 2.2 维护者要做（重装电脑这一轮）
+- ⬜ **N1-1**〔普通〕计划 4.3 落地放行规则先校验后替换。`playbooks/schemes/relay-landing/steps/landing-allow-relay.sh` 的 `step_apply`：规则先写临时文件（同目录 `mktemp`）→ `nft -c -f 临时文件` → 通过后 `mv` 替换 → 再写 unit / restart；校验失败时旧规则文件、旧服务原样不动。
+  范围：只改这一步的替换顺序；**不要**照搬 4.1 的备份目录 / trap 恢复机制；“中转用域名时由 daemon 复查 IP”这半句不做（记 backlog）。
+  测试：shell 测试断言“校验失败 → 旧文件内容不变、没有 restart”。剧本版本号按 `docs/playbook-spec.md` 递增。
+- ⬜ **N1-2**〔强〕计划 4.4 防火墙放行的 SSH 端口不能默认 22。两处都在“拿不到就当 22”：`playbooks/common/probe/system.sh:76`（`${sshd_port:-${IN_SSH_PORT:-22}}`，而且只取 `sshd -T` 的第一个 port）和 `playbooks/common/firewall/enable.sh` 的 `fw__ports`（`${FACT_SSH_PORT:-22}`）。改成：放行前用 `sshd -T` 读出**全部** `port` 行全都放行（再加上 `FACT_SSH_PORT`）；一个都拿不到 → `vp_fail` 拒绝开防火墙。新错误码写进该模块的 README / AGENT.md 错误码表（参照 `E_FW_RULE_MISSING` 的写法）。
+  范围：只改端口来源；不改回滚机制（那是 N1-3）。测试：事实缺失 + `sshd -T` 有一个 / 多个 / 没有端口几种路径。
+- ⬜ **N1-3**〔强〕计划 4.5 回滚定时器重启后不丢。`playbooks/lib/common.sh` 的 `vp_schedule_rollback` 现在用 `systemd-run`（临时 unit，VPS 重启就没了）。改成持久 unit：回滚命令用 `printf '%q '` 写进 root 专用脚本文件（例如 `/var/lib/vps-pilot/rollback/<name>.sh`，0700），`/etc/systemd/system/` 下写 `.service`（`ExecStart=/bin/bash 那个脚本`，**不要把命令拼进 Exec 行**——4.2 就栽在 systemd 转义上）和 `.timer`（`OnCalendar=<绝对时间>` + `Persistent=true` + `AccuracySec=1s`，重启后错过的也会马上执行），`daemon-reload` + `enable --now`。`vp_cancel_rollback` 停掉、disable、删 unit 和脚本、`daemon-reload`；`vp_rollback_pending` 跟着改。
+  范围：函数名和参数不变，调用方不改；reset 里清理残留回滚 unit 要补上（只加这一条）。测试：生成的 unit 文本、脚本里的命令能被 `bash -n` 解析、取消后文件都删了。
+- ⬜ **N1-4**〔强〕计划 4.7 版本锁补 sha256。先读 `playbooks/schemes/single-3xui/steps/install-3xui.sh` 和固定版本的 3x-ui `install.sh`，确认面板包从哪下载、Xray 内核是不是包在面板包里。方案：由我们自己按 `versions.lock.yaml` 里的固定地址下载面板包（amd64 / arm64 各一个 sha256），校验通过后再交给安装脚本（或照它的步骤本地安装）；sha256 在开发机上下载算出来写进锁文件。方案先写在 PR 描述里。
+  范围：只管 3x-ui 面板包和 Xray；不升级版本。PR 里写明“需要真机验证安装”。
+- ⬜ **N1-5**〔普通〕计划 4.9 时区探测改 HTTPS（`playbooks/common/init/timezone.sh:19`），失败时照旧跳过。
+- ⏸ **节点 N1 结束**：停下，告诉维护者可以叫 Claude 总审 N1。
 
-1. 重装电脑 → 装 Node >= 22.19 + pnpm → 克隆仓库并 `pnpm install && pnpm build`。
-2. 三台 VPS：旧私钥找不回，用服务商控制台（VNC / 救援模式）加新公钥，或直接重装；换掉聊天里出现过的 Cloudflare Token / DNSHE Key / VPS root 密码。
-3. `vps-pilot host add`（会先显示主机指纹让你核对，确认后才问密码）→ 部署 → 交付包自动出现在 `~/vps-pilot/<计划名>/`。
-4. 客户端配置从交付包的 `客户端配置/mihomo.yaml` 导入（重新生成：`vps-pilot show <计划> --export <目录>`）。
-5. 顺手做一次 `vps-pilot backup 备份.json`（口令另存密码管理器），以后换电脑就用它。
-6. 重新部署一遍单机（验证交付包齐全、私钥能导出、reset 后能还原），再跑中转 + 落地。
+### 节点 N2：客户端导出（全部改 `export/`，**只能一个 agent 串行做**）
 
-### 2.3 接下来开发（按 `docs/specs/remaining-plan.md`）
+- ⬜ **N2-1**〔强〕计划 2.1 sing-box 完整配置（tun + mixed 入站、和 Mihomo v3 等价的 DNS 分流、route 规则集、手动选择组），配置头注明最低版本。单测断言结构；本机有 sing-box 时跑一次 `sing-box check` 把结果写进 PR（测试本身不依赖它）。
+- ⬜ **N2-2**〔普通〕计划 2.4 CDN 端口前后矛盾：真机已证实客户端连的是 `cdnPort`（例如 2087），把总览、注释、`plan/entries.ts` 里“连 443”的说法统一成 `cdnPort`。
+- ⬜ **N2-3**〔普通〕计划 2.5 CDN 入口补 `client-fingerprint: chrome`（Mihomo）和 `fp=chrome`（分享链接），单测断言。
+- ⬜ **N2-4**〔普通〕计划 2.7 出口没有入口时不生成空组；输出文件名改得好认；输出目录加 README（改名要兼容 `show --export` 和交付包里的引用）。
+- ⬜ **N2-5**〔普通〕计划 2.6 按用途分组（AI、流媒体、Telegram 各自选出口，默认跟随 PROXY），Mihomo 和 sing-box 两边都做。
+- ⬜ **N2-6**〔普通〕计划 2.2 小火箭 `.conf`（节点 + 国内白名单分流 + DNS）；`docs/guides/client-setup.md` 加 Stash / Loon / Quantumult X / Surge 支持情况表和 v2rayN / v2rayNG 导入指引。
+- ⬜ **N2-7**〔普通〕计划 2.3 客户端兼容说明（XHTTP、Hysteria2 pinSHA256、X25519MLKEM768 各从哪个客户端版本起支持），写进配置文件头和文档（界面部分留给 N3）。
+- ⬜ **N2-8**〔普通〕计划 2.8 + 2.9：单独的 CI 工作流检查固定 commit 下 4 个 `.mrs` 返回 200（不放进 `pnpm check`，它不能依赖外网）；可选广告拦截规则集；更新完美清单第 11 节过时的 DNS 描述。
+- ⏸ **节点 N2 结束**：停下，告诉维护者可以叫 Claude 总审 N2，并请他用 Clash Verge / sing-box / 小火箭实测导入。
 
-- 第 1 批剩余：**1.5 网页界面「服务器信息」页**（端口表 / 指纹 / 一键下载 zip）。
-- 第 4 批可靠性（重要：失败不能弄坏已在用的机器）：~~4.1 relay-forward 先停后校验~~（#41 已合并）、**4.2 还原误报「还原完成」**、4.3 落地放行规则先校验后替换、4.4 防火墙 SSH 端口缺失、4.5 回滚定时器持久化、4.6 Reality 巡检假阳性、4.7 版本锁补 sha256。
-- 第 2 批客户端：**2.1 完整 sing-box 配置**、2.2 小火箭配置、2.4 CDN 端口前后矛盾、2.5 CDN 入口补 client-fingerprint。
-- 第 3 批：订阅功能（`feat/cf-subscription` 分支，10 个提交、没推送、基于旧版 main，要变基 + 收尾）。
+### 节点 N3：网页界面与巡检
 
-## 3. 已知的小尾巴（有空再做，别抢在测试前）
+- ⬜ **N3-1**〔普通〕计划 1.5 网页界面「服务器信息」页（每台机器的 IP、SSH 端口、开放端口及用途、主机指纹、面板访问方式；全部下载 zip；**私钥下载要二次确认**；接口沿用现有 Token + cookie 鉴权，不新开免登录接口）。界面里加 N2-7 的兼容说明。
+- ⬜ **N3-2**〔普通〕计划 4.6 短期部分：Reality 巡检的结论改成“端口 + TLS 可达”，不再说“节点可用”（`packages/core/src/daemon/inspect.ts`、client-probe）。真实 Reality 握手是长期项，记 backlog。
+- ⬜ **N3-3**〔普通〕计划 4.8：daemon 安装时 CLI 路径在临时目录（dlx）要提醒；`referenceHosts` 加命令行入口；配置文件损坏给出提示；顺手把 `update-check` 的帮助文字改准确。
+- ⬜ **N3-4**〔普通〕界面里 `state.json` 损坏的计划给出提示，并加“还原”入口（调用和 CLI `reset` 相同的逻辑，要二次确认）。
+- ⏸ **节点 N3 结束**：停下，告诉维护者可以叫 Claude 总审 N3。
 
-- **巡检对 Reality 是假阳性**：`daemon check` / `client-probe` 只做普通 TLS 握手，未认证的连接会被伪装目标接管 → 探测说“成功”但客户端其实连不上。要改成真实 Reality 客户端握手。
-- daemon 的参照点 `referenceHosts` 只能手改 `daemon/config.json`，没有 CLI 入口。
-- 界面：`state.json` 损坏的计划显示为 draft，界面里没有“还原”入口（只能用 CLI `reset`）。
-- 服务端还没部署，`APP_TELEMETRY_ENDPOINT` 为空，上报默认关闭——是否部署由维护者决定。
-- `update-check` 的帮助文字写着“等同 version --check”，可以改得更准确。
+### 节点 N4：订阅（依赖 N2 完成）
 
-## 4. 环境备忘（接手时先看这里）
+- ⬜ **N4-1**〔强〕计划 3.1：从 `feat/cf-subscription` 切新分支 `feat/n4-1-subscription`（**不要动** `~/workspace/wps_proxy-cf-sub` 那个 worktree，自己另开 worktree），变基到最新 main，解决冲突；订阅内容改用最新模板（Mihomo v3 + N2-1 的完整 sing-box）。
+- ⬜ **N4-2**〔强〕计划 3.2：独立审查（最多 3 轮）→ 开 PR → 合并。不要真的部署 Cloudflare Worker。
+- ⏸ **节点 N4 结束**：停下，告诉维护者可以叫 Claude 总审 N4，并请他真机试订阅（计划 3.3）。
+
+### 节点 N5 / N6：需要统帅先写规格
+
+- ⏸ **N5**（计划第 6 批：Hysteria2 端口跳跃、密码 / UUID / 密钥轮换、IPv6 入口、出口 TCP 窗口缩放、流量额度提醒）和 **N6**（计划第 7 批：运维与开源发布）都是新功能，现在只有一句话的描述。**到这里停下**，告诉维护者请 Claude 先写规格，再继续。
+
+## 3. 维护者那边（agent 不用管，知道就行）
+
+- 重装电脑 → 装 Node >= 22.19 + pnpm → 克隆仓库 `pnpm install && pnpm build`。
+- 三台 VPS 用服务商控制台加新公钥或重装；换掉聊天里出现过的 Cloudflare Token / DNSHE Key / VPS root 密码。
+- 之后：`vps-pilot host add` → 部署 → 交付包在 `~/vps-pilot/<计划名>/`；做一次 `vps-pilot backup 备份.json`。
+- 真机测试（计划第 5 批）在节点做完后统一跑，反馈格式见 `docs/test-feedback.md`。
+
+## 4. 环境备忘
 
 - 真机测试数据目录：`~/vps-pilot-test1`（`VPS_PILOT_HOME`），里面有 SSH 私钥，**别删**。
-- 凭据与域名信息：`~/.config/vps-pilot-secrets/`（CF Token、DNSHE Key/Secret、VPS 密码、域名现状说明），仅本机 700/600。
-- 排错 agent 的模型供应商：MiniMax（`https://api.minimaxi.com/v1` / MiniMax-M3.1-Flash），Key 从 `~/.pi/agent/models.json` 复制进密钥库。
-- 本机已装 mihomo v1.19.34 与 sing-box v1.14.7（`~/mihomo-test/`），可用于真实流量测试。
-- ⚠️ GitHub Actions 从 2026-12-02 16:50 起不再为新 PR 创建运行（GitHub 侧问题）；合并前留意 CI 是否恢复。
+- 凭据与域名信息：`~/.config/vps-pilot-secrets/`，仅本机 700/600，**不要读出来贴进聊天或日志**。
+- 本机已装 mihomo v1.19.34 与 sing-box v1.14.7（`~/mihomo-test/`），可用于 `sing-box check` / `mihomo -t`。
 
 ## 5. 不要做
 
-- **真机部署前先确认主密钥持久化和交付包生效**（第 1 批已合并，部署完请看 `~/vps-pilot/<计划名>/` 里有没有私钥）。
-
-- 不要开新功能、不要改设计决策（D1…D57），除非维护者明确要求。
-- 不要真的部署 Cloudflare Worker、不要动维护者的 Cloudflare 账号设置。
-- 不要在 VPS 上做测试计划以外的操作；需要登录 VPS 排查时先说明要执行的命令。
-- 不要合并 PR，除非维护者在聊天里明确授权本轮由你合并。
+- 不要做真机部署、不要登录 VPS、不要部署 Cloudflare Worker、不要动维护者的 Cloudflare 账号设置。
+- 不要做队列以外的新功能，不要改设计决策（D1…）；确实需要新决策时在 PR 里说明，由统帅总审时定。
+- 不要删分支 / worktree / 文件（自己刚建的临时文件除外）。
+- 修审查问题时不要扩大范围：只改审查点名的地方。

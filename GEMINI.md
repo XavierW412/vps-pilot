@@ -6,7 +6,8 @@
 ## Antigravity 专用
 
 - 多子代理编排按 `.agents/skills/vp-orchestrator/SKILL.md`；子代理定义在 `.agents/agents/`（vp-implementer、vp-playbook-writer、vp-reviewer、vp-checker、vp-scout）。会话里首次使用前先用 `define_subagent` 按这些文件注册。
-- “独立审查”一律用新上下文的 `vp-reviewer`，只读；高 / 中问题修完再审，直到结论“可以合并”。
+- 维护者说「继续开发」：按 `docs/handoffs/next-agent-brief.md` 第 0 节领队列里的下一项，做完合并后接着领，直到节点结束（⏸）再停下汇报。
+- “独立审查”一律用新上下文的 `vp-reviewer`，只读；**最多 3 轮**、只审本项范围，规则见 `AGENTS.md` 第 5 节（不再“审到可以合并为止”）。
 - 非交互 shell 先加载环境：
 
   ```bash
