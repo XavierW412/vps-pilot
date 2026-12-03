@@ -128,5 +128,5 @@ M1 完成标志（维护者，记录到 docs/test-reports/，格式见 docs/test
 - 只支持 apt 系系统（Ubuntu / Debian）。
 - sudo 需要密码的非 root 用户暂不支持。
 - client-probe 在本机开着全局代理 / TUN 时结果可能不准。
-- sing-box 只导出出站片段，不导出完整配置（版本间格式变化大）。
+- sing-box 已支持完整配置导出（要求 >= 1.12.0，见 PR #51），不含 CDN（XHTTP）备用入口；节点 N2 客户端导出全部项（PR #51–#58）已完成，待在 Clash Verge Rev / sing-box / Shadowrocket 实测导入。
 - 项目名 `vps-pilot` 是暂定名，改名时改 `packages/core/src/app.ts` 的 `APP_NAME` 和各 package.json。
