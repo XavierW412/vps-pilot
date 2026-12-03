@@ -17,6 +17,7 @@
 
 VP_STATE_DIR="${VP_STATE_DIR:-/var/lib/vps-pilot}"
 VP_UNIT_PREFIX="${VP_UNIT_PREFIX:-vps-pilot}"
+VP_SYSTEMD_DIR="${VP_SYSTEMD_DIR:-/etc/systemd/system}"
 
 # jq 过滤器片段：把 3x-ui 面板的 settings / streamSettings 归一化成对象。
 # 面板列表接口（3x-ui 3.12.0）返回的是对象，老版本返回的是字符串（提交入站时也必须是字符串），
@@ -105,28 +106,111 @@ vp_port_listening() {
   fi
 }
 
-# vp_schedule_rollback <name> <秒> <命令...>：用 systemd 定时器安排回滚（防失联）。
+# 把 UTC epoch 秒格式化为 systemd OnCalendar 可解析的绝对时间（兼容 GNU date -d 与 BSD/macOS date -r）。
+vp__utc_calendar() {
+  local epoch="$1"
+  if date --version >/dev/null 2>&1; then
+    date -u -d "@${epoch}" '+%Y-%m-%d %H:%M:%S UTC'
+  else
+    date -u -r "${epoch}" '+%Y-%m-%d %H:%M:%S UTC'
+  fi
+}
+
+# vp_schedule_rollback <name> <秒> <命令...>：用持久 systemd timer + 脚本文件安排回滚（防失联，重启后不丢）。
 vp_schedule_rollback() {
   local name="$1" seconds="$2"
   shift 2
+  if [[ ! "$name" =~ ^[A-Za-z0-9_-]+$ ]] || [[ ! "$seconds" =~ ^[0-9]+$ ]] || ((10#$seconds <= 0)) || (($# == 0)); then
+    vp_fail E_ROLLBACK_ARGS "回滚任务参数非法：name=${name} seconds=${seconds}"
+  fi
   local unit="${VP_UNIT_PREFIX}-rollback-${name}"
-  systemctl stop "${unit}.timer" >/dev/null 2>&1 || true
-  systemctl reset-failed "${unit}.service" >/dev/null 2>&1 || true
-  systemd-run --quiet --unit="$unit" --on-active="${seconds}s" --timer-property=AccuracySec=1s "$@"
+  local rollback_dir="${VP_STATE_DIR}/rollback"
+  local script_path="${rollback_dir}/${name}.sh"
+  local service_file="${VP_SYSTEMD_DIR}/${unit}.service"
+  local timer_file="${VP_SYSTEMD_DIR}/${unit}.timer"
+
+  systemctl disable --now "${unit}.timer" >/dev/null 2>&1 || true
+  systemctl stop "${unit}.service" >/dev/null 2>&1 || true
+  systemctl reset-failed "${unit}.service" "${unit}.timer" >/dev/null 2>&1 || true
+
+  mkdir -p "$rollback_dir" "$VP_SYSTEMD_DIR"
+  chmod 700 "$rollback_dir"
+
+  local prev_umask
+  prev_umask="$(umask)"
+  umask 077
+  {
+    printf '#!/bin/bash\n'
+    printf '%q ' "$@"
+    printf '\nrc=$?\n'
+    printf 'systemctl disable --now %q >/dev/null 2>&1 || true\n' "${unit}.timer"
+    printf 'systemctl clean --what=state %q >/dev/null 2>&1 || true\n' "${unit}.timer"
+    printf 'rm -f %q %q %q %q\n' \
+      "$timer_file" "$service_file" "${VP_SYSTEMD_DIR}/timers.target.wants/${unit}.timer" "$script_path"
+    printf 'systemctl daemon-reload >/dev/null 2>&1 || true\n'
+    printf 'exit "$%s"\n' 'rc'
+  } >"$script_path"
+  umask "$prev_umask"
+  chmod 700 "$script_path"
+
+  local exec_script="${script_path//%/%%}"
+  exec_script="${exec_script//\"/\\\"}"
+  cat >"$service_file" <<EOF
+[Unit]
+Description=vps-pilot rollback (${name})
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash "${exec_script}"
+EOF
+  chmod 644 "$service_file"
+
+  local now target_epoch target_cal
+  now="$(date -u +%s)"
+  target_epoch=$((now + 10#$seconds))
+  target_cal="$(vp__utc_calendar "$target_epoch")"
+  cat >"$timer_file" <<EOF
+[Unit]
+Description=vps-pilot rollback timer (${name})
+
+[Timer]
+OnCalendar=${target_cal}
+Persistent=true
+RemainAfterElapse=no
+AccuracySec=1s
+Unit=${unit}.service
+
+[Install]
+WantedBy=timers.target
+EOF
+  chmod 644 "$timer_file"
+
+  systemctl daemon-reload
+  systemctl enable --now "${unit}.timer"
   vp_fact "rollback_unit_${name}" "$unit"
-  vp_log "已安排回滚任务 ${unit}：${seconds}s 后执行：$*"
+  vp_log "已安排持久回滚任务 ${unit}：${seconds}s 后（${target_cal}）执行：$*"
 }
 
 vp_cancel_rollback() {
   local name="$1"
   local unit="${VP_UNIT_PREFIX}-rollback-${name}"
-  systemctl stop "${unit}.timer" >/dev/null 2>&1 || true
-  systemctl reset-failed "${unit}.service" >/dev/null 2>&1 || true
+  systemctl disable --now "${unit}.timer" >/dev/null 2>&1 || true
+  systemctl stop "${unit}.service" >/dev/null 2>&1 || true
+  systemctl clean --what=state "${unit}.timer" >/dev/null 2>&1 || true
+  systemctl reset-failed "${unit}.service" "${unit}.timer" >/dev/null 2>&1 || true
+  rm -f \
+    "${VP_SYSTEMD_DIR}/${unit}.timer" \
+    "${VP_SYSTEMD_DIR}/${unit}.service" \
+    "${VP_SYSTEMD_DIR}/timers.target.wants/${unit}.timer" \
+    "${VP_STATE_DIR}/rollback/${name}.sh"
+  systemctl daemon-reload >/dev/null 2>&1 || true
 }
 
 vp_rollback_pending() {
   local name="$1"
-  systemctl is-active --quiet "${VP_UNIT_PREFIX}-rollback-${name}.timer"
+  local unit="${VP_UNIT_PREFIX}-rollback-${name}"
+  systemctl is-active --quiet "${unit}.timer" 2>/dev/null ||
+    systemctl is-enabled --quiet "${unit}.timer" 2>/dev/null
 }
 
 vp_main() {

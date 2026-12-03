@@ -40,6 +40,7 @@
 - [ ] 〔低〕`playbooks/common/security/fail2ban.sh:12` —— `${FACT_SSH_PORT:-22}` 仍默认 22 且未覆盖多 SSH 端口 `ssh_ports` —— 多端口或探测失败时 fail2ban 保护端口不准确（范围外发现） —— #47 第 1 轮审查
 - [ ] 〔低〕`packages/core/src/plan/conflicts.ts:95` —— 仅比对单值 `f.ssh_port` 未检查 `f.ssh_ports` —— 多 SSH 端口主机在 `inv_tcp_owners` 为 `?` 时无法识别其余端口为 sshd 自身（范围外发现） —— #47 第 1 轮审查
 - [ ] 〔低〕`playbooks/common/ssh-port/drop-old-port.sh:148` —— 改端口后只更新了 `ssh_port` 未同步更新 `ssh_ports` —— 后续依赖 `FACT_SSH_PORTS` 的步骤可能拿到旧值（范围外发现） —— #47 第 1 轮审查
+- [ ] 〔低〕`playbooks/common/ssh-port/drop-old-port.sh:7`、`playbooks/lib/os/apt.sh:435` —— 既有注释仍写着 `systemd-run 里不能调用本文件的函数` —— 仅注释措辞过时（范围外发现） —— #48 第 1 轮审查
 
 ### N2 客户端导出
 

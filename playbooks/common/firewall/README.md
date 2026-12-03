@@ -35,7 +35,7 @@ ssh-recheck  在你本机新开一条 SSH 连接
   1. 收集 SSH 端口（`sshd -T` 全部 `port` 行 ∪ `ssh.socket` 监听端口 ∪ `FACT_SSH_PORT` / `FACT_SSH_PORTS`）；一个都拿不到时立即报 `E_FW_NO_SSH_PORT` 拒绝开启防火墙（不再默认 22）；
   2. 安装 ufw；
   3. 放行全部 SSH 端口、`openTcpPorts`（TCP）和 `openUdpPorts`（UDP）；
-  4. 如果 ufw 还没开启：用 `systemd-run` 安排一个定时任务 `vps-pilot-rollback-firewall`，`rollbackSec` 秒后执行 `ufw --force disable`；
+  4. 如果 ufw 还没开启：写入持久 systemd timer（`vps-pilot-rollback-firewall.timer` / `.service` + 回滚脚本，重启后不丢），`rollbackSec` 秒后执行 `ufw --force disable`；
   5. 默认拒绝入站、允许出站，开启 ufw，并写下标记文件 `/var/lib/vps-pilot/firewall-enabled-by-us`（reset 据此判断防火墙是不是本工具开的）。
 - **verify**：SSH 端口已知且 ufw 已开启，每个 TCP / UDP 端口都已放行。
 - **输出的事实**：`firewall`、`rollback_unit_firewall`
@@ -50,7 +50,7 @@ ssh-recheck  在你本机新开一条 SSH 连接
 ### 21. confirm：取消回滚
 
 - **check**：回滚定时器已经不在等待中。
-- **apply**：停止 `vps-pilot-rollback-firewall.timer`。
+- **apply**：停止、禁用并删除 `vps-pilot-rollback-firewall.timer` / `.service` 及回滚脚本。
 - **verify**：定时器已停止，并且防火墙仍然是开启状态。如果确认得太晚、回滚已经执行过，防火墙会是关闭的，这时报 `E_FW_ROLLED_BACK`，报错会提示用 `--from common/firewall/enable` 重新执行（不是 `--resume`）。
 - **错误码**：`E_ROLLBACK_STILL_PENDING`、`E_FW_ROLLED_BACK`
 
