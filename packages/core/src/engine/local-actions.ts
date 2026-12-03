@@ -1,4 +1,5 @@
 import ssh2 from 'ssh2';
+import { deliveryDir, deliveryNameFor, exportKeyToBundle } from '../delivery/bundle.js';
 import type { SshLike, SshTarget } from '../ssh/client.js';
 import { type HostRecord, hostSecretKeys, sshTargetFor } from '../store/hosts.js';
 import { failed, outcome, type RunContext, sleep } from './context.js';
@@ -178,6 +179,21 @@ registerLocalAction('ssh-keygen', async (ctx) => {
   return outcome('ok', { log: ['已生成 ed25519 密钥对，私钥保存在本地密钥库'] });
 });
 
+/**
+ * 关密码登录之前先把私钥交付出去（并校验能解析）。
+ * 否则密码一关，私钥就只剩本地密钥库：机器一旦登不上（或本地数据目录丢了）就再也拿不回来。
+ */
+function deliverPrivateKey(ctx: RunContext, privateKey: string): string | undefined {
+  const dir = deliveryDir(deliveryNameFor(ctx.state));
+  const parsed = utils.parseKey(privateKey);
+  const key = Array.isArray(parsed) ? parsed[0] : parsed;
+  if (!key || key instanceof Error) {
+    throw new Error('私钥无法解析，没有导出（也没有关闭密码登录）');
+  }
+  const publicKey = ctx.secrets.sshPublicKey;
+  const path = exportKeyToBundle(dir, ctx.host.id, privateKey, publicKey);
+  return path;
+}
 /** 用库里的私钥新建连接验证，成功后把主机记录切换为密钥登录（密码仍留在密钥库）。 */
 registerLocalAction('ssh-key-switch', async (ctx) => {
   const latest = ctx.hosts.require(ctx.host.id);
@@ -204,16 +220,27 @@ registerLocalAction('ssh-key-switch', async (ctx) => {
         '公钥可能没有装好，或 sshd 关闭了公钥登录',
     );
   }
+  // 交付私钥（下一步才会关闭密码登录）：写不出去或写坏了就停在这里
+  let delivered = '';
+  try {
+    delivered = deliverPrivateKey(ctx, privateKey) ?? '';
+  } catch (err) {
+    return failed(
+      'E_SSH_KEY_EXPORT',
+      `私钥没能导出到交付包：${err instanceof Error ? err.message : String(err)}。` +
+        '没有关闭密码登录，先解决这个再继续（例如检查主目录是否可写）',
+    );
+  }
   if (latest.auth === 'vault-key') {
     return outcome('satisfied', {
       facts: { ssh_key_verified: '1' },
-      log: ['已是密钥登录，验证通过'],
+      log: ['已是密钥登录，验证通过', `私钥已导出：${delivered}`],
     });
   }
   updateHost(ctx, { auth: 'vault-key' });
   return outcome('ok', {
     facts: { ssh_key_verified: '1' },
-    log: ['密钥登录验证通过，已切换为密钥登录（密码仍保留在密钥库）'],
+    log: ['密钥登录验证通过，已切换为密钥登录（密码仍保留在密钥库）', `私钥已导出：${delivered}`],
   });
 });
 

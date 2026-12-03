@@ -10,6 +10,28 @@ export {
   playbooksDir,
 } from './app.js';
 export * from './daemon/index.js';
+export {
+  buildDeliveryBundle,
+  DELIVERY_DIRS,
+  type DeliveryBundleOptions,
+  type DeliveryBundleResult,
+  type DeliveryEntry,
+  type DeliveryHostInfo,
+  type DeliveryHostKey,
+  type DeliveryPanel,
+  type DeliveryPort,
+  deliveryDir,
+  deliveryNameFor,
+  deliveryRoot,
+  entriesFromOutputs,
+  fingerprintOf,
+  knownHostsLine,
+  parseShareTarget,
+  renderReadme,
+  renderServerInfo,
+  safeFileName,
+  sanitizeName,
+} from './delivery/bundle.js';
 export type { RunContext } from './engine/context.js';
 export {
   type DeployOptions,

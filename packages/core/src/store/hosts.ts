@@ -14,6 +14,10 @@ export interface HostRecord {
   keyPath?: string;
   /** 首次连接时记录的主机指纹（sha256 hex） */
   hostKey?: string;
+  /** 主机公钥类型（例如 ssh-ed25519），写 known_hosts 用 */
+  hostKeyType?: string;
+  /** 主机公钥（base64），写 known_hosts 用 */
+  hostKeyBase64?: string;
   /** 可选：厂商名，用于匹配平台知识 */
   provider?: string;
   /** 可选：VPS 到期日（ISO 日期 YYYY-MM-DD），常驻服务到期前提醒 */

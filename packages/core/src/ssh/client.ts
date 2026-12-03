@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { Client, type ConnectConfig } from 'ssh2';
@@ -52,12 +53,38 @@ export function loadPrivateKey(path: string): string {
   return readFileSync(path, 'utf8');
 }
 
+/** 主机公钥（OpenSSH known_hosts 里的“类型 + base64”）。 */
+export interface HostPublicKey {
+  type: string;
+  base64: string;
+}
+
+/**
+ * 解析 SSH 主机公钥的 blob：`string 类型 || 密钥材料`。
+ * 取出类型名，剩下的整个 blob 就是 known_hosts 里要写的 base64。
+ */
+export function parseHostKeyBlob(blob: Buffer): HostPublicKey {
+  if (blob.length < 4) throw new Error('主机公钥数据太短');
+  const typeLen = blob.readUInt32BE(0);
+  if (typeLen <= 0 || typeLen > 64 || 4 + typeLen > blob.length) {
+    throw new Error('主机公钥格式不对');
+  }
+  const type = blob.subarray(4, 4 + typeLen).toString('utf8');
+  return { type, base64: blob.toString('base64') };
+}
+
+/** 主机指纹：OpenSSH 的 `SHA256:base64` 写法（不带末尾的 =）。 */
+export function hostKeyFingerprint(blob: Buffer): string {
+  return `SHA256:${createHash('sha256').update(blob).digest('base64').replace(/=+$/, '')}`;
+}
 /** 编排器依赖的 SSH 会话接口（测试可用假实现替换）。 */
 export interface SshLike {
   exec(command: string, opts?: ExecOptions): Promise<ExecResult>;
   close(): void;
   readonly closed: boolean;
   readonly hostKey: string;
+  /** 主机公钥（第一次连接时拿到的，用来写 known_hosts） */
+  readonly hostPublicKey?: HostPublicKey;
   onClose(listener: () => void): void;
   forwardLocal(localPort: number, remoteHost: string, remotePort: number): Promise<Server>;
 }
@@ -71,16 +98,27 @@ export function fetchHostKey(
   target: Pick<SshTarget, 'host' | 'port'>,
   readyTimeoutMs = 20_000,
 ): Promise<string> {
+  return fetchHostKeyInfo(target, readyTimeoutMs).then((i) => i.fingerprint);
+}
+
+/**
+ * 同 fetchHostKey，但同时返回主机公钥（写 known_hosts 用）。
+ */
+export function fetchHostKeyInfo(
+  target: Pick<SshTarget, 'host' | 'port'>,
+  readyTimeoutMs = 20_000,
+): Promise<{ fingerprint: string; publicKey: HostPublicKey }> {
   return new Promise((resolve, reject) => {
     const client = new Client();
     let seen = '';
+    let blob: Buffer | undefined;
     client.on('error', (err) => {
       client.end();
-      if (seen) resolve(seen);
+      if (seen) resolve({ fingerprint: seen, publicKey: toPublicKey(blob) });
       else reject(err);
     });
     client.on('close', () => {
-      if (seen) resolve(seen);
+      if (seen) resolve({ fingerprint: seen, publicKey: toPublicKey(blob) });
       else reject(new Error('连接在取得主机指纹前关闭'));
     });
     client.connect({
@@ -89,13 +127,24 @@ export function fetchHostKey(
       // 不带密码 / 私钥；用户名只是占位，不会走到认证
       username: 'vps-pilot-hostkey-probe',
       readyTimeout: readyTimeoutMs,
-      hostHash: 'sha256',
-      hostVerifier: (hash: string) => {
-        seen = hash;
+      // 不设置 hostHash：hostVerifier 拿到的是原始公钥 blob，可以写进 known_hosts
+      hostVerifier: (key: Buffer) => {
+        blob = key;
+        seen = createHash('sha256').update(key).digest('hex');
         return false;
       },
     });
   });
+}
+
+/** blob 解析失败时返回 undefined（不因为写不了 known_hosts 就失败）。 */
+function toPublicKey(blob: Buffer | undefined): HostPublicKey {
+  if (!blob) return { type: 'ssh-unknown', base64: '' };
+  try {
+    return parseHostKeyBlob(blob);
+  } catch {
+    return { type: 'ssh-unknown', base64: blob.toString('base64') };
+  }
 }
 
 /** 对 ssh2 的轻量封装：一个连接上执行多条命令。 */
@@ -105,6 +154,8 @@ export class SshSession implements SshLike {
   private constructor(
     private readonly client: Client,
     readonly hostKey: string,
+    /** 主机公钥（第一次连接时拿到的，用来写 known_hosts） */
+    readonly hostPublicKey?: HostPublicKey,
   ) {
     const markClosed = () => {
       this._closed = true;
@@ -124,6 +175,7 @@ export class SshSession implements SshLike {
     return new Promise((resolve, reject) => {
       const client = new Client();
       let seenKey = '';
+      let blob: Buffer | undefined;
       let mismatch: HostKeyMismatchError | null = null;
       const config: ConnectConfig = {
         host: target.host,
@@ -135,11 +187,12 @@ export class SshSession implements SshLike {
         readyTimeout: readyTimeoutMs,
         keepaliveInterval: 15_000,
         keepaliveCountMax: 4,
-        hostHash: 'sha256',
-        hostVerifier: (hash: string) => {
-          seenKey = hash;
-          if (target.knownHostKey && target.knownHostKey !== hash) {
-            mismatch = new HostKeyMismatchError(target.knownHostKey, hash);
+        // 不设置 hostHash：hostVerifier 拿到的是原始公钥 blob（指纹自己算，顺便留下公钥写 known_hosts）
+        hostVerifier: (rawKey: Buffer) => {
+          blob = rawKey;
+          seenKey = createHash('sha256').update(rawKey).digest('hex');
+          if (target.knownHostKey && target.knownHostKey !== seenKey) {
+            mismatch = new HostKeyMismatchError(target.knownHostKey, seenKey);
             return false;
           }
           return true;
@@ -148,7 +201,7 @@ export class SshSession implements SshLike {
       // 握手阶段可能连续报错，保留一个空监听器防止未处理的 error 让进程崩溃
       client.on('error', () => {});
       client
-        .once('ready', () => resolve(new SshSession(client, seenKey)))
+        .once('ready', () => resolve(new SshSession(client, seenKey, toPublicKey(blob))))
         .once('error', (err) => reject(mismatch ?? err))
         .connect(config);
     });

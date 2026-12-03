@@ -145,6 +145,8 @@ export async function makeHarness(opts: {
 }) {
   const ui = opts.ui ?? new SilentUi();
   const dir = mkdtempSync(join(tmpdir(), 'vp-orch-'));
+  // 交付包目录：测试里不要写进真实的主目录
+  process.env.VPS_PILOT_DELIVERY_DIR = join(dir, 'delivery');
   const hosts = new HostStore(dir);
   const vault = new Vault(join(dir, 'vault.json'), new MemoryMasterKey());
   for (const [id, address] of Object.entries(opts.hosts)) {

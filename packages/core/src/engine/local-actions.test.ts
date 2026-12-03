@@ -1,8 +1,9 @@
-import { cpSync, readFileSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import ssh2 from 'ssh2';
 import { describe, expect, it } from 'vitest';
 import { playbooksDir } from '../app.js';
+import { deliveryDir, deliveryNameFor } from '../delivery/bundle.js';
 import { type Plan, PlanSchema } from '../plan/types.js';
 import type { StepOutcome } from '../playbook/output.js';
 import type { ResolvedStep } from '../playbook/types.js';
@@ -42,7 +43,13 @@ function fakeCtx(
     vault: h.vault,
     hosts: h.hosts,
     connectWith: (t: SshTarget) => h.net.connect(t),
-    state: { inputs: {}, facts: { main: {} } },
+    state: {
+      planName: 'p',
+      hosts: { [role]: host.id },
+      schemeId: 'single-3xui',
+      inputs: {},
+      facts: { main: {} },
+    },
     scheme: { lock: {}, def: { hosts: ['main'] } },
     security: {},
     log: () => {},
@@ -209,6 +216,35 @@ describe('ssh-key-switch', () => {
     const r = await run(ctx, 'ssh-key-switch');
     expect(r.status).toBe('satisfied');
     expect(r.facts.ssh_key_verified).toBe('1');
+  });
+
+  it('关密码登录之前把私钥导出到交付包（并校验能解析）', async () => {
+    const h = await unitHarness();
+    const ctx = fakeCtx(h);
+    await run(ctx, 'ssh-keygen');
+    const r = await run(ctx, 'ssh-key-switch');
+    expect(r.status).toBe('ok');
+    const priv = (await h.vault.get(hostSecretKeys.sshPrivateKey('solo'))) as string;
+    const dir = deliveryDir(
+      deliveryNameFor({ planName: 'p', hosts: { main: 'solo' }, schemeId: 'single-3xui' }),
+    );
+    const file = join(dir, '私钥', 'solo_ed25519');
+    expect(existsSync(file)).toBe(true);
+    expect(readFileSync(file, 'utf8')).toContain('BEGIN OPENSSH PRIVATE KEY');
+    expect(readFileSync(file, 'utf8')).toContain(priv.split('\n')[1] as string);
+    // 日志里不能出现私钥内容
+    expect(r.log.join('\n')).not.toContain('BEGIN OPENSSH PRIVATE KEY');
+  });
+
+  it('私钥无法解析：不导出也不关密码登录', async () => {
+    const h = await unitHarness();
+    const ctx = fakeCtx(h);
+    await run(ctx, 'ssh-keygen');
+    await h.vault.set(hostSecretKeys.sshPrivateKey('solo'), '这不是一把钥匙');
+    const r = await run(ctx, 'ssh-key-switch');
+    expect(r.status).toBe('failed');
+    expect(r.error?.code).toBe('E_SSH_KEY_EXPORT');
+    expect(r.error?.message).toContain('没有关闭密码登录');
   });
 });
 
