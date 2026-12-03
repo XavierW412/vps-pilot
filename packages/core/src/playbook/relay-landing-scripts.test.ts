@@ -674,6 +674,85 @@ step_apply`,
     expect(log).toContain('systemctl stop vps-pilot-relay');
     expect(log).toContain('systemctl restart vps-pilot-relay');
   });
+
+  it('恢复也失败时报 E_RELAY_RECOVER（明确说转发仍然中断）', () => {
+    commonStubs();
+    // 所有 restart 都失败：既装不上新规则，也拉不起旧服务
+    stub(
+      'systemctl',
+      'echo "systemctl $*" >>"$CASE/log"; case "$1" in restart) exit 1;; esac; exit 0',
+    );
+    const r = run(
+      [RELAY],
+      `${setup()}
+${deployed}
+step_apply`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001;24002 10.0.0.3 25001' },
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RELAY_RECOVER');
+    expect(r.out).toContain('转发仍然中断');
+  });
+
+  it('ufw 放行失败报 E_RELAY_FWD_ALLOW；放行动作发生在新规则加载之后', () => {
+    commonStubs();
+    stub('iptables', 'echo "-P FORWARD ACCEPT"');
+    stub(
+      'ufw',
+      `echo "ufw $*" >>"$CASE/log"
+case "$1" in
+  status) echo "Status: active" ;;
+  route) [ "$2" = allow ] && exit 1 ;;
+esac
+exit 0`,
+    );
+    const r = run(
+      [RELAY],
+      `${setup()}
+${deployed}
+step_apply`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001' },
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RELAY_FWD_ALLOW');
+    const log = logOf(r.dir);
+    // 放行规则在服务重启（新规则加载）之后才写
+    expect(log.indexOf('ufw route allow')).toBeGreaterThan(
+      log.indexOf('systemctl restart vps-pilot-relay'),
+    );
+  });
+});
+
+describe.skipIf(!hasBash)('relay-forward：verify 逐个出口检查 DNAT 规则', () => {
+  const setup = () => `
+RELAY_DIR="$CASE/etc"; RELAY_NFT="$RELAY_DIR/relay.nft"; RELAY_UNIT="$CASE/relay.service"; RELAY_SYSCTL="$CASE/fwd.conf"
+relay__landing_reachable() { return 0; }
+pkg_install() { echo "pkg_install $*" >>"$CASE/log"; }`;
+
+  it('表里缺少第二个出口的 DNAT 规则时 verify 失败（E_RELAY_NOT_LOADED）', () => {
+    stub('ss', 'exit 0');
+    stub('systemctl', 'exit 0');
+    stub('sysctl', 'if [ "$1" = -n ]; then echo 1; fi');
+    stub('ufw', 'echo "Status: inactive"');
+    stub('iptables', 'echo "-P FORWARD ACCEPT"');
+    stub('ip', 'echo "10.0.0.2 via 10.0.0.254 dev eth0 src 10.0.0.77 uid 0"');
+    // 表里只有第一个出口的规则
+    stub(
+      'nft',
+      'if [ "$1" = list ]; then echo "fib daddr type local meta l4proto { tcp, udp } th dport 24001 dnat ip to 10.0.0.2:25001"; fi',
+    );
+    const r = run(
+      [RELAY],
+      `${setup()}
+mkdir -p "$RELAY_DIR"
+printf '24001 10.0.0.2 25001\\n24002 10.0.0.3 25001\\n' >"$RELAY_DIR/relay-exits"
+step_verify`,
+      { ...relayEnv, WITH_EXITS: '24001 10.0.0.2 25001;24002 10.0.0.3 25001' },
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain('E_RELAY_NOT_LOADED');
+    expect(r.out).toContain('24002');
+  });
 });
 
 describe.skipIf(!hasBash)('landing-allow-relay：规则文本', () => {

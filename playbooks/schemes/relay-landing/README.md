@@ -1,6 +1,6 @@
 # 方案 relay-landing：中转 + 落地
 
-> 版本 0.4.0（正式方案，入口：Reality + Hysteria2 + 可选 CDN；可选配置 `relayOwnNode`、`cdn`）。设计见 [docs/specs/next-phase.md](../../../docs/specs/next-phase.md)、[docs/specs/schemes.md](../../../docs/specs/schemes.md)。
+> 版本 0.6.1（正式方案，入口：Reality + Hysteria2 + 可选 CDN；可选配置 `relayOwnNode`、`cdn`）。设计见 [docs/specs/next-phase.md](../../../docs/specs/next-phase.md)、[docs/specs/schemes.md](../../../docs/specs/schemes.md)。
 > CDN（P4）还没有；转发 / 放行规则同时覆盖 TCP 和 UDP，Hysteria2 与 Reality 同端口号（UDP）。
 
 ## 结构
