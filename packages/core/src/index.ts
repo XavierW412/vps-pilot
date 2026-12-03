@@ -128,7 +128,15 @@ export type {
 export { panelAccess } from './schemes/single-3xui.js';
 export { CLOUDFLARE_TOKEN_PERMISSIONS, cloudflareSecretKeys } from './secrets/keys.js';
 export { addSecretValue, Redactor } from './secrets/redact.js';
-export { Vault } from './secrets/vault.js';
+export type { KeyringEntryFactory, VaultOpenOptions } from './secrets/vault.js';
+export {
+  FileMasterKey,
+  KeyringMasterKey,
+  keyringAccount,
+  MASTER_KEY_FILE,
+  PersistentMasterKey,
+  Vault,
+} from './secrets/vault.js';
 export {
   fetchHostKey,
   HostKeyMismatchError,

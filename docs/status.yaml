@@ -1,7 +1,7 @@
 # 项目当前状态（机器可读）。`pnpm next` 读取它并打印“下一步提示”。
 # 每个开发会话结束前必须更新本文件（见 CLAUDE.md）。
 
-updatedAt: 2026-12-02
+updatedAt: 2026-12-03
 milestone: M3 # 当前里程碑（本轮重排：M2 = 方案 + 中转 + 入口 + 安全出站，M3 = 界面 + 常驻服务 + 服务端，见 docs/roadmap.md）
 milestoneTitle: 核心开发完成（M2 方案 / 入口 / 安全出站 / 导出 / 错题本 + M3 界面 / 常驻服务 / 服务端），等待统一真机测试
 phase: 真机验证 # 未开始 / 规划中 / 开发中 / 审查中 / 真机验证 / 已完成
@@ -24,11 +24,13 @@ done: # 当前里程碑里已完成的
   - 客户端实测：mihomo v1.19.34 / sing-box v1.14.7 三个入口全部通（出口 IP 67.214.178.60）；修复导出的 mihomo 配置缺 support-x25519mlkem768 导致 Reality 连不上（新服务端 xray 26.x 要求客户端用 X25519MLKEM768 混合密钥交换）；记录见 docs/test-reports/2026-12-02-lisa-single.md
 
   - 客户端配置模板 v3（#33，D59）：海外 / AI / Telegram 规则集前置代理、DNS 防泄漏（国内 DoH + 经节点的国外 DoH + 直连模式用国内 DoH）、去掉无密码面板接口、Verge 设置指引 docs/guides/client-setup.md
+  - 主密钥持久化（计划 1.1，D60）：主密钥改为主键在 <数据目录>/master.key（0600 / Windows icacls 收紧 ACL），系统钥匙串只做第二份副本（Linux 需确认 D-Bus 有 org.freedesktop.secrets，否则不写），钥匙串条目按数据目录区分并兼容旧条目，写入后读不回来就报错，找不到主密钥时给出恢复指引
 
 next: # 接下来按顺序做的
   - 总计划见 docs/specs/remaining-plan.md（第 0–6 批），按顺序做
-  - 找回三台 VPS（QQG / RackNerd / 丽萨）的 SSH 登录：~/vps-pilot-3vps 的主密钥放在系统钥匙串，2026-12-02 检查时已读不到，私钥无法导出；需要维护者用服务商控制台（VNC / 救援模式）加新公钥或重装
-  - 修复：密钥库主密钥只存在钥匙串时会随钥匙串丢失（部署完提示备份 / 导出私钥，或检测钥匙串不持久时改用文件主密钥）
+  - 找回三台 VPS（QQG / RackNerd / 丽萨）的 SSH 登录：~/vps-pilot-3vps 的主密钥已随 WSL 重启丢失，私钥无法导出；需要维护者用服务商控制台（VNC / 救援模式）加新公钥或重装
+  - 计划 1.3：部署结束自动生成交付包（私钥 / ssh_config / known_hosts / 服务器信息 / 客户端配置 / 二维码 / README），关密码登录之前先导出私钥
+  - 计划 1.2：vps-pilot backup / restore（口令加密的整包备份，换电脑能恢复）+ vault show-key
   - 维护者在 Windows / macOS / 手机端用 ~/客户端配置-vps-pilot/mihomo.yaml 实测
   - 真机测试②：`vps-pilot reset <主机>` 后重装（还原 + 幂等）
   - 真机测试④：Windows / macOS 安装 daemon（见 roadmap 待验证清单）
@@ -47,5 +49,6 @@ maintainerTodo: # 需要维护者在开发之外做的（未完成的）
 # 继续开发时对 Claude 说的话（随状态更新）
 resumePrompt: >-
   先读 AGENTS.md 和 docs/handoffs/next-agent-brief.md。真机测试第 1、2 轮（单机、三台 VPS 中转）已完成并合并，
-  客户端模板 v3 已合并（#33）；下一步：修“主密钥只在钥匙串、会丢”的问题 -> 维护者找回 VPS 登录并实测客户端 -> reset 后重装。
+  客户端模板 v3 已合并（#33），主密钥持久化已修（计划 1.1）；下一步：做 1.3 交付包 -> 1.2 备份 / 恢复 ->
+  维护者找回 VPS 登录并实测客户端 -> reset 后重装。
 recommendedModel: opus

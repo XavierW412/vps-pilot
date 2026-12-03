@@ -44,7 +44,7 @@ async function mainMenu(): Promise<void> {
   const active = env.providers.active();
   p.log.message(
     pc.dim(
-      `数据目录：${env.dir}\n密钥主密钥：${env.vault.keySourceKind === 'keyring' ? '系统钥匙串' : 'master.key 文件'}\n` +
+      `数据目录：${env.dir}\n密钥主密钥：${env.vault.masterKeyPath}\n` +
         `排错模型：${active ? `${active.id}（${active.model}）` : '未配置'}`,
     ),
   );
