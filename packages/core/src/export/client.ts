@@ -6,25 +6,15 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stringify } from 'yaml';
-import {
-  type CdnNode,
-  MIHOMO_XHTTP_MIN_VERSION,
-  mihomoCdnProxy,
-  vlessXhttpShareLink,
-} from './cdn.js';
+import { type CdnNode, mihomoCdnProxy, vlessXhttpShareLink } from './cdn.js';
+import { compatNotesFor } from './compat.js';
 import {
   type Hysteria2Node,
   hysteria2ShareLink,
   mihomoHysteria2Proxy,
   singBoxHysteria2Outbound,
 } from './hysteria2.js';
-import {
-  MIHOMO_MLKEM_MIN_VERSION,
-  mihomoProxy,
-  type RealityNode,
-  singBoxOutbound,
-  vlessShareLink,
-} from './reality.js';
+import { mihomoProxy, type RealityNode, singBoxOutbound, vlessShareLink } from './reality.js';
 
 export type EntryKind = 'reality' | 'hysteria2' | 'cdn';
 
@@ -300,7 +290,6 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
   if (validExits.length === 0) {
     throw new Error('没有可导出到 Mihomo 的入口');
   }
-  const hasCdn = validExits.some((e) => e.entries.some((x) => x.kind === 'cdn'));
   const config = {
     'mixed-port': 7890,
     'allow-lan': false,
@@ -420,10 +409,7 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
     ],
   };
   const notes = [
-    ...(hasCdn
-      ? [`CDN 备用入口使用 XHTTP，需要 Mihomo ${MIHOMO_XHTTP_MIN_VERSION} 或更新；不影响其他入口`]
-      : []),
-    `Reality 入口需要客户端支持 X25519MLKEM768 混合密钥交换，否则报“REALITY authentication failed”：Mihomo 需 ${MIHOMO_MLKEM_MIN_VERSION} 或更新（本文件已开启 support-x25519mlkem768；更早的 Mihomo 会忽略这个键）；sing-box 需 1.12 或更新（默认已开启）`,
+    ...compatNotesFor(validExits, 'mihomo'),
     '分流：国内域名 / IP 直连，其余全部走代理；AI / 流媒体 / Telegram 可单独选出口（默认跟随 PROXY）',
     'DNS：fake-ip；国内域名用国内 DoH 解析，其余域名经所选节点用 Cloudflare / Google DoH 解析（查询不落国内 DNS）',
     'PROXY 组内没有 DIRECT：节点全断时海外站点直接打不开，不会退回本地 IP；需要临时全直连请在客户端切“直连”模式（此时 DNS 走国内 DoH）',
@@ -455,7 +441,6 @@ export function singBoxConfigV2(exits: ClientExit[], opts: SingBoxOptions): stri
   if (validExits.length === 0) {
     throw new Error('没有可导出到 sing-box 的入口');
   }
-  const hasCdn = exits.some((e) => e.entries.some((x) => x.kind === 'cdn'));
   const entryOutbounds = validExits.flatMap((e) =>
     e.entries.map((x) => x.singBox as Record<string, unknown>),
   );
@@ -591,8 +576,8 @@ export function singBoxConfigV2(exits: ClientExit[], opts: SingBoxOptions): stri
   };
 
   const notes = [
-    `要求 sing-box ${SING_BOX_MIN_VERSION} 或更新版本（支持类型化 DNS、route action 与 Reality X25519MLKEM768）`,
-    ...(hasCdn ? ['CDN 备用入口使用 XHTTP，sing-box 暂不支持，本配置已自动忽略'] : []),
+    `要求 sing-box ${SING_BOX_MIN_VERSION} 或更新版本（支持类型化 DNS 与 route action）`,
+    ...compatNotesFor(exits, 'sing-box'),
     '节点全部手动选择：PROXY → 出口组 → 入口（不做自动测速 / 切换）',
     '分流：国内域名 / IP 直连，其余全部走代理；AI / 流媒体 / Telegram 可单独选出口（默认跟随 PROXY）；WebRTC / STUN 端口固定走代理防泄漏',
     ...(opts.notes ?? []),
@@ -674,6 +659,12 @@ export function renderOutputsReadme(exits: ClientExit[], files: string[]): strin
       const tag = x.backup ? '（备用 / 慢速，sing-box 不支持）' : '';
       lines.push(`- ${x.name}${tag}`);
     }
+    lines.push('');
+  }
+  const compat = compatNotesFor(exits, 'readme');
+  if (compat.length > 0) {
+    lines.push('## 客户端最低版本要求', '');
+    for (const c of compat) lines.push(`- ${c}`);
     lines.push('');
   }
   return `${lines.join('\n').replace(/\n+$/, '')}\n`;

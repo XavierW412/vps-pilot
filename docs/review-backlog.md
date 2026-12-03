@@ -60,6 +60,9 @@
 - [ ] 〔低〕`packages/cli/src/commands/deploy.ts:124` —— `printOutputs --json` 缺 `entries.json` 时只检查 `share-link.txt` 未检查 `share-links.txt` —— 仅含 `share-links.txt` 的目录会报“还没有导出” —— #54 第 1 轮审查
 - [ ] 〔低〕`packages/core/src/export/client.ts:235-241` —— `RULE_SETS` 上方 JSDoc 注释未同步补充 `streaming_domain` 与 `telegram_domain` —— 仅注释不完整 —— #55 第 1 轮审查
 - [ ] 〔低〕`packages/core/src/export/client.test.ts:411-426` —— `renderOutputsReadme` 与 `bundle.test.ts` 尚未补充断言 `shadowrocket.conf` 的说明行 —— 测试覆盖可再补强 —— #56 第 1 轮审查
+- [ ] 〔低〕`packages/core/src/export/compat.ts:68` —— `compatNotesFor(exits, 'mihomo')` 的 Reality 提示末尾仍带有 `sing-box` 版本说明 —— 在 Mihomo 文件头略冗余 —— #57 第 1 轮审查
+- [ ] 〔低〕`packages/core/src/export/compat.ts:14-36,56-120` —— `CLIENT_COMPAT_MATRIX` 与 `compatNotesFor` 的部分版本号各自硬编码，未共享常量 —— 后续升级版本号需同时改两处 —— #57 第 1 轮审查
+- [ ] 〔低〕`packages/core/src/export/client.test.ts:411-426`、`compat.test.ts:52-74` —— `renderOutputsReadme` 缺 `## 客户端最低版本要求` 断言，`compat.test.ts` 缺空数组与单特性 Hysteria2/CDN 分支 —— 覆盖可再补强 —— #57 第 1 轮审查
 
 ### N3 网页界面与巡检
 

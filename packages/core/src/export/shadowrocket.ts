@@ -1,4 +1,5 @@
 import type { ClientExit } from './client.js';
+import { compatNotesFor } from './compat.js';
 
 export const SHADOWROCKET_FILE = 'shadowrocket.conf';
 
@@ -17,7 +18,6 @@ export function shadowrocketConfig(exits: ClientExit[], opts: ShadowrocketOption
   if (validExits.length === 0) {
     throw new Error('没有可导出到 Shadowrocket 的入口');
   }
-  const hasCdn = validExits.some((e) => e.entries.some((x) => x.kind === 'cdn'));
 
   const headerLines = [
     '# 由 vps-pilot 生成，适用于 Shadowrocket（小火箭）',
@@ -25,7 +25,7 @@ export function shadowrocketConfig(exits: ClientExit[], opts: ShadowrocketOption
     '#   1. 先通过扫码或复制 share-links.txt 在小火箭里导入节点',
     '#   2. 再在「配置」页导入本文件（shadowrocket.conf）并设为当前配置',
     '#   3. 建议在「全局路由」选择「配置」，并在小火箭节点列表手动选择要用的节点（不做自动测速）',
-    ...(hasCdn ? ['# CDN 备用入口使用 XHTTP，请确保小火箭已更新到支持 XHTTP 的最新版'] : []),
+    ...compatNotesFor(validExits, 'shadowrocket').map((l) => `# ${l}`),
     ...(opts.notes ?? []).map((l) => `# ${l}`),
     '#',
     '# 对应节点分享链接清单（便于核对）：',
