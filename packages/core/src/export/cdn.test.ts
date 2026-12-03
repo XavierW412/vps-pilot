@@ -16,13 +16,14 @@ const node: CdnNode = {
 };
 
 describe('CDN 导出', () => {
-  it('分享链接：xhttp / tls / packet-up / 路径编码 / 节点名 -cdn', () => {
+  it('分享链接：xhttp / tls / packet-up / fp=chrome / 路径编码 / 节点名 -cdn', () => {
     const link = vlessXhttpShareLink(node);
     expect(link).toBe(
       'vless://11111111-2222-3333-4444-555555555555@static-1a2b.example.com:2053' +
         '?encryption=none&security=tls&sni=static-1a2b.example.com&type=xhttp' +
-        '&host=static-1a2b.example.com&path=%2FAbC123xyz456QWER&mode=packet-up&alpn=h2%2Chttp%2F1.1#my-node-cdn',
+        '&host=static-1a2b.example.com&path=%2FAbC123xyz456QWER&mode=packet-up&alpn=h2%2Chttp%2F1.1&fp=chrome#my-node-cdn',
     );
+    expect(vlessXhttpShareLink({ ...node, fingerprint: 'firefox' })).toContain('&fp=firefox#');
   });
 
   it('入站 JSON：tag、xhttp、packet-up、证书文件路径、独立 UUID、不用 Vision', () => {
@@ -56,7 +57,7 @@ describe('CDN 导出', () => {
     expect(JSON.stringify(ib)).not.toContain('PRIVATE KEY');
   });
 
-  it('Mihomo 节点：network xhttp + xhttp-opts，tls / servername / alpn 在顶层', () => {
+  it('Mihomo 节点：network xhttp + xhttp-opts + client-fingerprint，tls / servername / alpn 在顶层', () => {
     expect(mihomoCdnProxy(node)).toEqual({
       name: 'my-node-cdn',
       type: 'vless',
@@ -67,11 +68,13 @@ describe('CDN 导出', () => {
       tls: true,
       servername: 'static-1a2b.example.com',
       alpn: ['h2', 'http/1.1'],
+      'client-fingerprint': 'chrome',
       'xhttp-opts': {
         path: '/AbC123xyz456QWER',
         host: 'static-1a2b.example.com',
         mode: 'packet-up',
       },
     });
+    expect(mihomoCdnProxy({ ...node, fingerprint: 'safari' })['client-fingerprint']).toBe('safari');
   });
 });
