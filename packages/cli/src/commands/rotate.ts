@@ -20,6 +20,7 @@ import {
   type RotateKind,
   type RotationAction,
   refFor,
+  targetKeyForOutputs,
 } from '@vps-pilot/core';
 import { type Command, InvalidArgumentError } from 'commander';
 import pc from 'picocolors';
@@ -28,6 +29,7 @@ import type { Env } from '../env.js';
 import { makeOrchestrator } from '../plan-flow.js';
 import { askConfirm } from '../prompts.js';
 import { CliUi } from '../ui.js';
+import { abortOnSigint } from './deploy.js';
 import { autoSyncSubscription } from './sub.js';
 
 /** 轮换的目标：计划（多主机）或单机部署。 */
@@ -113,11 +115,14 @@ export function resolveRotateTarget(env: Env, name: string): RotateTarget {
       return { plan: owner, scheme: ownerScheme, ref, state: ownerState };
     }
   }
-  // 没有计划文件：只能用部署状态还原一个计划（features 只能按状态推断）
-  if (hasCdnStep(state)) {
+  // 没有计划文件：只能用部署状态还原一个计划，但 features 只能按状态推断。
+  // 一旦这台机器开过可选配置（CDN / 端口跳跃）或它本来是计划部署的（planName 不是 deploy 那种），
+  // 还原出来的计划就会静默丢掉这些入口（例如 IPv6 备用入口），所以直接拒绝。
+  if (hasCdnStep(state) || hasHopStep(state) || !looksLikeDeployState(state, host.id)) {
     throw new Error(
-      `主机 ${host.id} 的部署开了 CDN 备用入口，但没找到对应的计划文件（域名等配置在计划里）：` +
-        '请用计划名调用 rotate，或先恢复计划文件',
+      `主机 ${host.id} 的部署用了可选配置（CDN 备用入口 / Hysteria2 端口跳跃 / IPv6 备用入口），` +
+        '但没找到对应的计划文件（这些开关和域名都记在计划里）：' +
+        '请用计划名调用 rotate（vps-pilot plan list 查看），或先恢复计划文件',
     );
   }
   return {
@@ -134,6 +139,22 @@ export function hasCdnStep(state: DeploymentState): boolean {
   return Object.entries(state.steps).some(
     ([key, s]) => key.endsWith('/add-cdn-inbound') && s.status === 'ok',
   );
+}
+
+/** 部署状态里有没有跑过 Hysteria2 端口跳跃（说明计划里开了 hy2PortHopping）。 */
+export function hasHopStep(state: DeploymentState): boolean {
+  return Object.entries(state.steps).some(
+    ([key, s]) => key.endsWith('/hy2-port-hopping') && s.status !== 'skipped',
+  );
+}
+
+/** 状态里的 planName 是否是 `vps-pilot deploy` 快捷方式生成的那种（<主机>-<方案>）。 */
+export function looksLikeDeployState(state: DeploymentState, hostId: string): boolean {
+  const expected = `${hostId}-${state.schemeId}`
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return state.planName === expected;
 }
 
 /** 要轮换哪些凭据：--only 指定的就是凭据种类；没指定时轮换节点凭据（面板要显式要求）。 */
@@ -217,55 +238,88 @@ export async function rotateInteractive(
   const ui = new CliUi(Boolean(opts.verbose), true);
   // 凭据轮换不调用排错 agent：失败时明确告诉用户哪一步没切换成功，由用户决定重试哪一类
   const orchestrator = deps.orchestrator ?? makeOrchestrator(env, ui, true);
+  // Ctrl+C：让编排器保存进度后停下（applyRotation 会把没跑完的那一步回滚成旧凭据）
+  const abort = abortOnSigint();
+
+  // 部署状态恢复成“已完成”：编排器每次运行都会清掉 completedAt，
+  // 而轮换只跑部分步骤（不重新标完成），所以每次跑完都要把原来的值写回去。
+  // 原来就没有（上次部署本来就没完成）时不补时间戳。
+  const restoreCompleted = () => {
+    if (!target.state.completedAt) return;
+    const s = env.deployments.load(target.ref);
+    if (!s || s.completedAt === target.state.completedAt) return;
+    s.completedAt = target.state.completedAt;
+    env.deployments.save(s);
+  };
 
   const runStep = async (selector: string, extra?: { extraSecrets?: Record<string, string> }) => {
     const stepParams = { 'panel-lockdown': { forceCredentialReset: 'true' } };
-    if (target.hostId) {
-      const r = await orchestrator.deploy({
-        hostId: target.hostId,
-        schemeId: target.scheme.def.id,
-        inputs: target.state.inputs,
-        security: target.state.security,
+    try {
+      if (target.hostId) {
+        const r = await orchestrator.deploy({
+          hostId: target.hostId,
+          schemeId: target.scheme.def.id,
+          inputs: target.state.inputs,
+          security: target.state.security,
+          only: selector,
+          stepParams,
+          extraSecrets: extra?.extraSecrets,
+          noAgent: true,
+          signal: abort.signal,
+        });
+        return { ok: r.ok, message: r.message ?? r.failure?.error?.message };
+      }
+      const r = await orchestrator.run(target.plan, {
         only: selector,
         stepParams,
         extraSecrets: extra?.extraSecrets,
         noAgent: true,
+        signal: abort.signal,
       });
       return { ok: r.ok, message: r.message ?? r.failure?.error?.message };
+    } finally {
+      // 失败 / 中断 / 抛异常都要把状态恢复回去，不能把已部署的机器标成“未完成”
+      restoreCompleted();
     }
-    const r = await orchestrator.run(target.plan, {
-      only: selector,
-      stepParams,
-      extraSecrets: extra?.extraSecrets,
-      noAgent: true,
-    });
-    return { ok: r.ok, message: r.message ?? r.failure?.error?.message };
   };
 
-  const result = await applyRotation({
-    vault: env.vault,
-    scheme: target.scheme,
-    actions,
-    stepParams: { 'panel-lockdown': { forceCredentialReset: 'true' } },
-    runner: {
-      run: async (selector, opts) => {
-        p.log.info(
-          `轮换 ${describeAction(actions.find((a) => `${a.role}:${a.stepId}` === selector) as RotationAction)}`,
-        );
-        return runStep(selector, { extraSecrets: opts.extraSecrets });
+  let result: Awaited<ReturnType<typeof applyRotation>>;
+  try {
+    result = await applyRotation({
+      vault: env.vault,
+      scheme: target.scheme,
+      actions,
+      stepParams: { 'panel-lockdown': { forceCredentialReset: 'true' } },
+      runner: {
+        run: async (selector, opts) => {
+          const action = actions.find((a) => `${a.role}:${a.stepId}` === selector);
+          if (action) p.log.info(`轮换 ${describeAction(action)}`);
+          return runStep(selector, { extraSecrets: opts.extraSecrets });
+        },
       },
-    },
-  });
+    });
+  } finally {
+    abort.dispose();
+  }
 
   if (!result.ok) {
     const failed = result.failed as RotationAction;
     p.log.error(`轮换失败：${result.message ?? '步骤失败'}`);
     if (result.done.length) {
       p.log.warn(
-        `已切换成功（远端与本地密钥库都是新凭据）：${result.done.map(describeAction).join('；')}`,
+        `已切换成功（远端与本地密钥库都是新凭据，客户端需重新导入）：${result.done
+          .map(describeAction)
+          .join('；')}`,
       );
-      p.log.info('重新导出客户端配置：vps-pilot show --export <目录>');
+      p.log.info(`重新导出客户端配置：${pc.cyan(`vps-pilot show ${name} --export <目录>`)}`);
     }
+    p.log.warn(
+      `未切换（远端与本地密钥库都还是旧凭据，这一步的本地凭据已回滚）：${describeAction(failed)}`,
+    );
+    p.log.info(
+      '手动核对：SSH 登录该主机后运行 `x-ui setting -show`（面板）与 `/panel/api/inbounds/list`（入站凭据），' +
+        '确认远端用的是哪一份；本地以 `vps-pilot show` 导出的配置为准。',
+    );
     p.log.info(
       `修好后可以只重试这一类：${pc.cyan(`vps-pilot rotate ${name} --only ${failed.kind}`)}`,
     );
@@ -273,28 +327,20 @@ export async function rotateInteractive(
     return;
   }
 
-  // 部署状态恢复成“已完成”（只跑部分步骤不会自动补 completedAt）
-  const restoreCompleted = () => {
-    const s = env.deployments.load(target.ref);
-    if (!s) return;
-    s.completedAt = target.state.completedAt ?? new Date().toISOString();
-    env.deployments.save(s);
-  };
-
   // 重新导出客户端配置（新的凭据要进客户端配置）
   const exportRole = exportRoleOf(target.scheme);
   if (exportRole) {
     p.log.info('重新导出客户端配置');
-    const exported = await runStep(`${exportRole}:export`);
-    restoreCompleted();
+    const exported = await runStep(`${exportRole}:export`, {
+      extraSecrets: result.extraSecrets,
+    });
     if (!exported.ok) {
       p.log.error(`导出失败：${exported.message ?? '未知原因'}`);
       p.log.warn('远端凭据已经切换，但本地客户端配置还是旧的');
+      p.log.info(`重新导出：${pc.cyan(`vps-pilot show ${name} --export <目录>`)}`);
       process.exitCode = 1;
       return;
     }
-  } else {
-    restoreCompleted();
   }
 
   // 重建交付包并同步订阅
@@ -311,7 +357,10 @@ export async function rotateInteractive(
   } catch (e) {
     p.log.warn(`交付包没有重新生成：${e instanceof Error ? e.message : String(e)}`);
   }
-  const targetKey = target.hostId ? `host:${target.hostId}` : `plan:${target.plan.name}`;
+  // 目标键与部署后的自动同步保持一致（计划名与主机 id 同名时也不会推错地方）
+  const targetKey =
+    targetKeyForOutputs(env.dir, outputsDir) ??
+    (target.hostId ? `host:${target.hostId}` : `plan:${target.plan.name}`);
   await autoSyncSubscription(env, targetKey, {
     outputsDir,
     hostIds: Object.values(layout.hosts),

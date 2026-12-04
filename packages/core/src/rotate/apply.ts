@@ -81,10 +81,17 @@ export async function applyRotation(input: ApplyRotationInput): Promise<ApplyRot
     }
     await vault.setMany(toSave);
 
-    const result = await runner.run(`${action.role}:${action.stepId}`, {
-      ...(input.stepParams ? { stepParams: input.stepParams } : {}),
-      extraSecrets,
-    });
+    let result: { ok: boolean; message?: string };
+    try {
+      result = await runner.run(`${action.role}:${action.stepId}`, {
+        ...(input.stepParams ? { stepParams: input.stepParams } : {}),
+        extraSecrets,
+      });
+    } catch (err) {
+      // 编排器在连不上机器、计划不合法等情况下会直接抛异常：
+      // 这也是“这一步没切换成功”，必须走回滚，否则本地密钥库会停在从未下发的新凭据上
+      result = { ok: false, message: err instanceof Error ? err.message : String(err) };
+    }
     if (!result.ok) {
       // 这一步远端没换成功：本地也要换回旧值，避免两边不一致
       const back: Record<string, string> = {};
