@@ -41,6 +41,8 @@ describe('交付包', () => {
     const { mkdirSync, writeFileSync } = await import('node:fs');
     mkdirSync(outputs, { recursive: true });
     writeFileSync(join(outputs, 'sing-box.json'), '{}\n');
+    writeFileSync(join(outputs, 'entries.json'), '{"exits":[]}\n');
+    writeFileSync(join(outputs, '.hidden'), 'skip\n');
     const res = await buildDeliveryBundle({
       planName: 'lisa-single-3xui',
       dir: out,
@@ -75,6 +77,8 @@ describe('交付包', () => {
     ]) {
       expect(res.files).toContain(f);
     }
+    expect(res.files).not.toContain('客户端配置/entries.json');
+    expect(res.files).not.toContain('客户端配置/.hidden');
   });
 
   it('私钥文件是 0600，内容完整', async () => {

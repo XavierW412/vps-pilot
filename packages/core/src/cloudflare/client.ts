@@ -367,9 +367,9 @@ export class CloudflareClient {
     const reused = await this.checkWorkerCustomDomain(accountId, zoneId, hostname, scriptName);
     if (reused) return reused;
 
-    // Cloudflare Workers 自定义域名：集合端点用 POST 创建（PUT 是按 id 更新）
+    // Cloudflare Workers 自定义域名：Attach to Domain 端点为 PUT /accounts/{account_id}/workers/domains
     const created = await this.call<{ id: string }>(
-      'POST',
+      'PUT',
       `/accounts/${acc}/workers/domains`,
       PERMISSION.workersRoutes,
       {
@@ -421,7 +421,7 @@ export class CloudflareClient {
     >(
       'GET',
       `/zones/${encodeURIComponent(zoneId)}/dns_records?name=${encodeURIComponent(hostname)}`,
-      PERMISSION.workersRoutes,
+      PERMISSION.dns,
     );
     const conflict = (dnsRecords ?? []).find(
       (r) =>

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SubscriptionStore } from '@vps-pilot/core';
 import { Command } from 'commander';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Env } from '../env.js';
 import { registerSubCommands, subscriptionDeviceLines, subscriptionStatusText } from './sub.js';
 
@@ -163,5 +163,39 @@ describe('registerSubCommands', () => {
     await expect(program.parseAsync(['sub', 'add', 'iphone'], { from: 'user' })).rejects.toThrow(
       /多个可用目标/,
     );
+  });
+
+  it('sub status --logs（未传 --show-url）也能输出设备日志与泄露警告且隐藏完整链接', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vp-sub-logs-'));
+    seedSubscription(dir, [{ id: 'iphone', name: 'iphone' }]);
+    const logs: string[] = [];
+    const writeSpy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      logs.push(String(chunk));
+      return true;
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify([
+          { at: new Date().toISOString(), country: 'CN', uaKind: 'mihomo' },
+          { at: new Date().toISOString(), country: 'US', uaKind: 'mihomo' },
+        ]),
+        { status: 200 },
+      ),
+    );
+    try {
+      const program = new Command();
+      program.exitOverride();
+      registerSubCommands(program, async () => fakeEnv(dir));
+      await program.parseAsync(['sub', 'status', '--logs'], { from: 'user' });
+      const text = logs.join('\n');
+      expect(text).toContain('iphone');
+      expect(text).toContain('CN、US');
+      expect(text).toContain('疑似泄露');
+      expect(text).toContain('<已隐藏>');
+      expect(text).not.toContain('订阅链接等于钥匙');
+    } finally {
+      fetchSpy.mockRestore();
+      writeSpy.mockRestore();
+    }
   });
 });

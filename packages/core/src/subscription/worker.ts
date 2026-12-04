@@ -58,16 +58,22 @@ async function sha256Hex(input: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function resolveSubscriptionFormat(
-  formatParam: string | null,
-  userAgent: string | null,
-): SubscriptionFormat {
+export function parseExplicitFormat(formatParam: string | null): SubscriptionFormat | undefined {
   const fmt = (formatParam ?? '').trim().toLowerCase();
   if (fmt === 'mihomo' || fmt === 'clash') return 'mihomo';
   if (fmt === 'sing-box' || fmt === 'singbox' || fmt === 'sfa' || fmt === 'sfi' || fmt === 'sfm') {
     return 'singbox';
   }
   if (fmt === 'base64' || fmt === 'links' || fmt === 'v2ray') return 'links';
+  return undefined;
+}
+
+export function resolveSubscriptionFormat(
+  formatParam: string | null,
+  userAgent: string | null,
+): SubscriptionFormat {
+  const explicit = parseExplicitFormat(formatParam);
+  if (explicit) return explicit;
   const ua = (userAgent ?? '').toLowerCase();
   if (ua.includes('shadowrocket')) return 'links';
   if (ua.includes('sing-box') || ua.includes('singbox') || /\b(sfa|sfi|sfm)\b/.test(ua)) {
@@ -174,7 +180,7 @@ export async function handleSubscriptionRequest(
     return notFoundResponse(isHead, '尚未推送节点配置');
   }
 
-  const explicitFormat = Boolean((url.searchParams.get('format') ?? '').trim());
+  const explicitFormat = Boolean(parseExplicitFormat(url.searchParams.get('format')));
   const requested = resolveSubscriptionFormat(
     url.searchParams.get('format'),
     request.headers.get('user-agent'),
@@ -275,13 +281,19 @@ async function sha256Hex(input) {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function resolveSubscriptionFormat(formatParam, userAgent) {
+function parseExplicitFormat(formatParam) {
   const fmt = (formatParam ?? '').trim().toLowerCase();
   if (fmt === 'mihomo' || fmt === 'clash') return 'mihomo';
   if (fmt === 'sing-box' || fmt === 'singbox' || fmt === 'sfa' || fmt === 'sfi' || fmt === 'sfm') {
     return 'singbox';
   }
   if (fmt === 'base64' || fmt === 'links' || fmt === 'v2ray') return 'links';
+  return undefined;
+}
+
+function resolveSubscriptionFormat(formatParam, userAgent) {
+  const explicit = parseExplicitFormat(formatParam);
+  if (explicit) return explicit;
   const ua = (userAgent ?? '').toLowerCase();
   if (ua.includes('shadowrocket')) return 'links';
   if (ua.includes('sing-box') || ua.includes('singbox') || /\\b(sfa|sfi|sfm)\\b/.test(ua)) {
@@ -375,7 +387,7 @@ export async function handleSubscriptionRequest(request, kv, waitUntil, cfCountr
     return notFoundResponse(isHead, '尚未推送节点配置');
   }
 
-  const explicitFormat = Boolean((url.searchParams.get('format') ?? '').trim());
+  const explicitFormat = Boolean(parseExplicitFormat(url.searchParams.get('format')));
   const requested = resolveSubscriptionFormat(
     url.searchParams.get('format'),
     request.headers.get('user-agent'),

@@ -69,24 +69,24 @@
 
 ### N3 网页界面与巡检
 
-- [ ] 〔低〕`packages/cli/src/delivery.ts:261-269` —— `buildServerInfoZip` 遍历 `outputsDir` 未排除内部文件 `entries.json` —— 下载的 ZIP 中 `客户端配置/` 会多出内部索引文件 —— #59 第 1 轮审查
-- [ ] 〔低〕`packages/cli/src/web/routes/state.ts:223` —— `POST /api/plans/:name/server-info/key/:hostId` 直接调用 `layoutFor(plan)` 未包 `try/catch` 转 `409 E_PLAN_INVALID` —— 遇到损坏计划文件可能返回 500 —— #59 第 1 轮审查
-- [ ] 〔低〕`packages/core/src/delivery/bundle.ts:295-305` —— CLI 版 `buildDeliveryBundle` 同样未过滤 `outputsDir` 下的 `entries.json`（范围外发现） —— #59 第 1 轮审查
+- [x] 〔低〕`packages/cli/src/delivery.ts:261-269` —— `buildServerInfoZip` 遍历 `outputsDir` 未排除内部文件 `entries.json` —— 下载的 ZIP 中 `客户端配置/` 会多出内部索引文件 —— #59 第 1 轮审查 → #65
+- [x] 〔低〕`packages/cli/src/web/routes/state.ts:223` —— `POST /api/plans/:name/server-info/key/:hostId` 直接调用 `layoutFor(plan)` 未包 `try/catch` 转 `409 E_PLAN_INVALID` —— 遇到损坏计划文件可能返回 500 —— #59 第 1 轮审查 → #65
+- [x] 〔低〕`packages/core/src/delivery/bundle.ts:295-305` —— CLI 版 `buildDeliveryBundle` 同样未过滤 `outputsDir` 下的 `entries.json`（范围外发现） —— #59 第 1 轮审查 → #65
 - [ ] 〔低〕`packages/core/src/schemes/single-3xui.ts:195,223` —— `single-3xui.test.ts` 尚未直接断言 `clientProbeDirect` 与 `client-probe` 的成功日志文案 —— 测试覆盖可再补强 —— #60 第 1 轮审查
 - [ ] 〔低〕`packages/cli/src/commands/daemon.ts:222-227` —— `daemon uninstall` 在临时目录执行时也会打印 `isTempCliPath` 提醒安装路径的提示 —— 不影响卸载功能 —— #61 第 1 轮审查
-- [ ] 〔中〕`packages/cli/src/delivery.ts:152-157` —— `collectPlanDeliveryInfo` 将 `openPorts()` 返回的 SSH 端口一律标为“节点入站” —— 服务器信息页与下载 ZIP 的 `服务器信息.md` 误标 SSH 端口用途 —— 统帅总审 N3/N4（排入 N4-3）
-- [ ] 〔中〕`packages/cli/src/web/routes/state.ts:33` —— `hostView(h)` 将 `expiresAt` 硬编码为 `null` 而未透出 `h.expiresAt ?? null` —— 界面接口始终拿不到主机到期时间 —— 统帅总审 N3/N4（排入 N4-3）
+- [x] 〔中〕`packages/cli/src/delivery.ts:152-157` —— `collectPlanDeliveryInfo` 将 `openPorts()` 返回的 SSH 端口一律标为“节点入站” —— 服务器信息页与下载 ZIP 的 `服务器信息.md` 误标 SSH 端口用途 —— 统帅总审 N3/N4（排入 N4-3） → #65
+- [x] 〔中〕`packages/cli/src/web/routes/state.ts:33` —— `hostView(h)` 将 `expiresAt` 硬编码为 `null` 而未透出 `h.expiresAt ?? null` —— 界面接口始终拿不到主机到期时间 —— 统帅总审 N3/N4（排入 N4-3） → #65
 - [ ] 〔低〕`packages/cli/src/web/routes/state.ts:225,254,272` —— `Content-Disposition` 缺少 RFC 5987 `filename*=UTF-8''` —— 中文计划名下载文件时部分浏览器显示百分号编码 —— 统帅总审 N3/N4
 - [ ] 〔低〕`packages/cli/src/web/routes/state.ts:121` —— `PlanStore.list()` 静默跳过损坏的 `plans/*.yaml`，界面目前仅提示损坏的 `state.json` —— 损坏计划文件在首页静默消失 —— 统帅总审 N3/N4
 
 ### N4 订阅
 
-- [ ] 〔低〕`packages/core/src/subscription/worker.ts:177-194`（及 `SUBSCRIPTION_WORKER_SOURCE:378-395`） —— `explicitFormat` 仅判断 `?format=` 非空而未校验是否为已知格式 —— 传入未知 `?format=foo` 且 UA 为 `sing-box`、目标无 `singBox` 时会返回 404 而非回退 `links` —— #63 第 1 轮审查
-- [ ] 〔低〕`packages/core/src/subscription/service.ts:748-758` —— `publishSubscription` 迁移目标键时先删除 KV 旧键再写入新键 —— 写新键遇到网络失败时旧键已删（本地 `cfg` 未落盘，重跑 `sub push` 可恢复） —— #63 第 1 轮审查
-- [ ] 〔高〕`packages/core/src/cloudflare/client.ts:370-382` —— `ensureWorkerCustomDomain` 使用 `POST /accounts/{accountId}/workers/domains` 而 Cloudflare 官方 API 仅接受 `PUT` —— 实机 `vps-pilot sub init` 必报 HTTP 405 并在账号残留 Worker 与 KV —— 统帅总审 N3/N4（排入 N4-3）
-- [ ] 〔高〕`packages/core/src/subscription/service.ts:748-799` —— `publishSubscription` 迁移目标键（`migratedKeys`）时未更新 Cloudflare KV 中的 `tok:${d.tokenHash}`（`worker.ts:162` 仍按旧 `tok.target` 查 KV） —— 已迁移设备永久返回 404「尚未推送节点配置」 —— 统帅总审 N3/N4（排入 N4-3）
-- [ ] 〔中〕`packages/cli/src/commands/sub.ts:348-353` —— `vps-pilot sub status --logs`（未传 `--show-url` 时）因外层条件写成 `if (flags.showUrl && status.devices.length)` 而丢弃设备日志与泄露警告 —— 查看状态加 `--logs` 看不到访问记录和泄露告警 —— 统帅总审 N3/N4（排入 N4-3）
-- [ ] 〔中〕`packages/cli/src/web/run-flow.ts:181-192` —— Web 界面部署成功后仅建交付包，未调用 `syncSubscriptionAfterDeploy` —— 从 Web 界面部署后订阅不会自动更新 —— 统帅总审 N3/N4（排入 N4-3）
-- [ ] 〔低〕`packages/core/src/cloudflare/client.ts:424` —— `checkWorkerCustomDomain` 查询 DNS 记录失败时的权限提示传入 `PERMISSION.workersRoutes` 而非 `PERMISSION.dns` —— 403 权限提示不够精确 —— 统帅总审 N3/N4（排入 N4-3）
-- [ ] 〔低〕`packages/core/src/subscription/service.ts:578` —— 旧 KV 复用未检查 `existing.accountId === accountId` —— 跨账号重初始化时若未触发前序校验可能混淆状态 —— 统帅总审 N3/N4（排入 N4-3）
+- [x] 〔低〕`packages/core/src/subscription/worker.ts:177-194`（及 `SUBSCRIPTION_WORKER_SOURCE:378-395`） —— `explicitFormat` 仅判断 `?format=` 非空而未校验是否为已知格式 —— 传入未知 `?format=foo` 且 UA 为 `sing-box`、目标无 `singBox` 时会返回 404 而非回退 `links` —— #63 第 1 轮审查 → #65
+- [x] 〔低〕`packages/core/src/subscription/service.ts:748-758` —— `publishSubscription` 迁移目标键时先删除 KV 旧键再写入新键 —— 写新键遇到网络失败时旧键已删（本地 `cfg` 未落盘，重跑 `sub push` 可恢复） —— #63 第 1 轮审查 → #65
+- [x] 〔高〕`packages/core/src/cloudflare/client.ts:370-382` —— `ensureWorkerCustomDomain` 使用 `POST /accounts/{accountId}/workers/domains` 而 Cloudflare 官方 API 仅接受 `PUT` —— 实机 `vps-pilot sub init` 必报 HTTP 405 并在账号残留 Worker 与 KV —— 统帅总审 N3/N4（排入 N4-3） → #65
+- [x] 〔高〕`packages/core/src/subscription/service.ts:748-799` —— `publishSubscription` 迁移目标键（`migratedKeys`）时未更新 Cloudflare KV 中的 `tok:${d.tokenHash}`（`worker.ts:162` 仍按旧 `tok.target` 查 KV） —— 已迁移设备永久返回 404「尚未推送节点配置」 —— 统帅总审 N3/N4（排入 N4-3） → #65
+- [x] 〔中〕`packages/cli/src/commands/sub.ts:348-353` —— `vps-pilot sub status --logs`（未传 `--show-url` 时）因外层条件写成 `if (flags.showUrl && status.devices.length)` 而丢弃设备日志与泄露警告 —— 查看状态加 `--logs` 看不到访问记录和泄露告警 —— 统帅总审 N3/N4（排入 N4-3） → #65
+- [x] 〔中〕`packages/cli/src/web/run-flow.ts:181-192` —— Web 界面部署成功后仅建交付包，未调用 `syncSubscriptionAfterDeploy` —— 从 Web 界面部署后订阅不会自动更新 —— 统帅总审 N3/N4（排入 N4-3） → #65
+- [x] 〔低〕`packages/core/src/cloudflare/client.ts:424` —— `checkWorkerCustomDomain` 查询 DNS 记录失败时的权限提示传入 `PERMISSION.workersRoutes` 而非 `PERMISSION.dns` —— 403 权限提示不够精确 —— 统帅总审 N3/N4（排入 N4-3） → #65
+- [x] 〔低〕`packages/core/src/subscription/service.ts:578` —— 旧 KV 复用未检查 `existing.accountId === accountId` —— 跨账号重初始化时若未触发前序校验可能混淆状态 —— 统帅总审 N3/N4（排入 N4-3） → #65
 - [ ] 〔低〕`packages/cli/src/commands/sub.ts:276,341` —— `sub list --logs` / `sub status --logs` 缺订阅 Token 时静默跳过日志拉取未给出提示 —— 用户误以为没有访问记录 —— 统帅总审 N3/N4

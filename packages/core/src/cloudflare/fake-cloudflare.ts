@@ -287,7 +287,7 @@ export function fakeCloudflare(
       if (method === 'GET') {
         return json([...workerDomains.values()]);
       }
-      if (method === 'POST') {
+      if (method === 'PUT') {
         const b = body as {
           account_id: string;
           zone_id: string;
@@ -308,7 +308,7 @@ export function fakeCloudflare(
         }
         return json(record);
       }
-      // 集合端点只接受 POST（真实 API：POST 创建、PUT 按 id 更新）：写错方法直接报错
+      // Cloudflare Workers Domains Attach 端点仅接受 PUT（GET 列表、PUT 绑定）：写错方法直接报错
       return new Response(
         JSON.stringify({ success: false, errors: [{ code: 405, message: 'Method Not Allowed' }] }),
         { status: 405, headers: { 'Content-Type': 'application/json' } },

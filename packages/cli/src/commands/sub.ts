@@ -345,11 +345,11 @@ export function registerSubCommands(program: Command, getEnv: () => Promise<Env>
         checkLogs: Boolean(flags.logs),
       });
       p.log.message(subscriptionStatusText(status));
-      if (flags.showUrl && status.devices.length) {
+      if ((flags.showUrl || flags.logs) && status.devices.length) {
         for (const line of subscriptionDeviceLines(status.devices)) {
           p.log.message(line);
         }
-        p.log.warn(subscriptionSecretNotice());
+        if (flags.showUrl) p.log.warn(subscriptionSecretNotice());
       }
     });
 }

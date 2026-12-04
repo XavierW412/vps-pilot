@@ -1353,4 +1353,151 @@ describe('subscription service', () => {
     const cdnRaw = await kv.get('target:host:h-cdn');
     expect((JSON.parse(cdnRaw as string) as { singBox?: string }).singBox).toBeUndefined();
   });
+
+  it('目标键迁移（host:lisa -> plan:jp）同步更新 KV 中的 tok:*，旧设备 Token 拉取返回 200', async () => {
+    const env = await createTempEnv();
+    env.hosts.upsert({
+      id: 'lisa',
+      address: '203.0.113.10',
+      sshPort: 22,
+      username: 'root',
+      auth: 'password',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+    const cf = fakeCloudflare();
+    const outDir = env.deployments.outputsDir('lisa', 'single-3xui');
+    writeExportOutputs(outDir, ['vless://v1#old'], 'proxies:\n  - name: old\n');
+
+    await initSubscription({
+      dataDir: env.dir,
+      vault: env.vault,
+      domain: 'example.com',
+      subdomain: 'sub-mig',
+      fetchImpl: cf.f,
+    });
+    const added = await addSubscriptionDevice({
+      dataDir: env.dir,
+      vault: env.vault,
+      deviceName: 'ipad',
+      target: 'host:lisa',
+      fetchImpl: cf.f,
+    });
+    expect(added.device.target).toBe('host:lisa');
+
+    // 同台机器新建单机计划（共享同一个 outputsDir）：规范键变为 plan:jp
+    env.plans.save({
+      schemaVersion: 2,
+      name: 'jp',
+      topology: 'single',
+      scheme: 'single-3xui',
+      features: { cdn: false, relayOwnNode: false },
+      hosts: { main: 'lisa' },
+      systemState: { lisa: 'fresh' },
+      security: {
+        sshKeyLogin: true,
+        disablePassword: true,
+        sshPort: 22,
+        fail2ban: true,
+        firewall: false,
+      },
+      inputs: { inboundPort: '24001', realityTarget: 'www.microsoft.com' },
+      options: { agent: false, agentConfirm: true },
+    });
+    writeExportOutputs(outDir, ['vless://v2#new'], 'proxies:\n  - name: new\n');
+
+    const res = await publishSubscription({
+      dataDir: env.dir,
+      vault: env.vault,
+      fetchImpl: cf.f,
+    });
+    expect(res.warnings?.some((w) => w.includes('host:lisa → plan:jp'))).toBe(true);
+
+    const cfg = new SubscriptionStore(env.dir).require();
+    const kv = cf.kvFor(cfg.kvNamespaceId);
+    expect(await kv.get('target:host:lisa')).toBeNull();
+    expect(await kv.get('target:plan:jp')).not.toBeNull();
+
+    const tokRaw = await kv.get(`tok:${added.device.tokenHash}`);
+    expect((JSON.parse(tokRaw as string) as { target: string }).target).toBe('plan:jp');
+
+    // 用旧设备订阅链接拉取应直接成功（200）且拿到新配置
+    const pullRes = await handleSubscriptionRequest(
+      new Request(added.url, { headers: { 'User-Agent': 'Clash-Verge/2.0.2' } }),
+      kv,
+    );
+    expect(pullRes.status).toBe(200);
+    expect(await pullRes.text()).toContain('name: new');
+  });
+
+  it('目标键迁移写新 target 失败时，不会提前删除 KV 里的旧 target 键', async () => {
+    const env = await createTempEnv();
+    env.hosts.upsert({
+      id: 'lisa',
+      address: '203.0.113.10',
+      sshPort: 22,
+      username: 'root',
+      auth: 'password',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+    const cf = fakeCloudflare();
+    const outDir = env.deployments.outputsDir('lisa', 'single-3xui');
+    writeExportOutputs(outDir, ['vless://v1#old'], 'proxies:\n  - name: old\n');
+
+    await initSubscription({
+      dataDir: env.dir,
+      vault: env.vault,
+      domain: 'example.com',
+      subdomain: 'sub-mig-fail',
+      fetchImpl: cf.f,
+    });
+    const added = await addSubscriptionDevice({
+      dataDir: env.dir,
+      vault: env.vault,
+      deviceName: 'mac',
+      target: 'host:lisa',
+      fetchImpl: cf.f,
+    });
+    env.plans.save({
+      schemaVersion: 2,
+      name: 'jp',
+      topology: 'single',
+      scheme: 'single-3xui',
+      features: { cdn: false, relayOwnNode: false },
+      hosts: { main: 'lisa' },
+      systemState: { lisa: 'fresh' },
+      security: {
+        sshKeyLogin: true,
+        disablePassword: true,
+        sshPort: 22,
+        fail2ban: true,
+        firewall: false,
+      },
+      inputs: { inboundPort: '24001', realityTarget: 'www.microsoft.com' },
+      options: { agent: false, agentConfirm: true },
+    });
+
+    const failingFetch: typeof cf.f = async (url, init) => {
+      if (init?.method === 'PUT' && url.includes('/values/target%3Aplan%3Ajp')) {
+        return new Response(
+          JSON.stringify({ success: false, errors: [{ code: 500, message: 'KV write failed' }] }),
+          { status: 500, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return cf.f(url, init);
+    };
+
+    await expect(
+      publishSubscription({ dataDir: env.dir, vault: env.vault, fetchImpl: failingFetch }),
+    ).rejects.toThrow();
+
+    const cfg = new SubscriptionStore(env.dir).require();
+    const kv = cf.kvFor(cfg.kvNamespaceId);
+    // 旧 target 仍在 KV 中，设备拉取依然正常
+    expect(await kv.get('target:host:lisa')).not.toBeNull();
+    const pullRes = await handleSubscriptionRequest(
+      new Request(added.url, { headers: { 'User-Agent': 'Clash-Verge/2.0.2' } }),
+      kv,
+    );
+    expect(pullRes.status).toBe(200);
+  });
 });

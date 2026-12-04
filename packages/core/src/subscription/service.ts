@@ -573,9 +573,9 @@ export async function initSubscription(
   const { zoneId, accountId } = await client.zoneInfo(domain);
   // 先只读检查域名能不能绑（最常见的失败点）：失败时账号里还什么都没建
   await client.checkWorkerCustomDomain(accountId, zoneId, hostname, workerName);
-  // 旧配置：沿用原来的 KV 命名空间（按 id），不新建也不吊销设备
+  // 旧配置：同账号沿用原来的 KV 命名空间（按 id），不新建也不吊销设备
   const kv =
-    legacyKv && existing
+    legacyKv && existing && existing.accountId === accountId
       ? { id: existing.kvNamespaceId, created: false }
       : await client.ensureKvNamespace(accountId, kvTitle);
   try {
@@ -744,19 +744,7 @@ export async function publishSubscription(
   const hostStore = new HostStore(opts.dataDir);
   const published: PublishSubscriptionItem[] = [];
 
-  // 目标键改名：迁移已发布记录与设备绑定，并删掉 KV 里的旧键
-  for (const m of migratedKeys) {
-    const rec = cfg.published[m.from];
-    if (rec) {
-      cfg.published[m.to] = rec;
-      delete cfg.published[m.from];
-    }
-    for (const d of cfg.devices) {
-      if (d.target === m.from) d.target = m.to;
-    }
-    await deleteKvKey(client, cfg, `target:${m.from}`);
-  }
-
+  // 1. 先向 KV 写入所有新目标配置（含迁移后的 target:<m.to>），确保设备改绑前新配置已就绪
   for (const t of targets) {
     const mihomo = readExportFile(t.outputsDir, 'mihomo.yaml');
     const singBoxPath = join(t.outputsDir, 'sing-box.json');
@@ -795,6 +783,28 @@ export async function publishSubscription(
     };
     cfg.published[targetKeyOf(t)] = record;
     published.push({ target: targetKeyOf(t), ...record });
+  }
+
+  // 2. 目标键改名：先更新受影响设备在 KV 里的 tok:<hash> 指向新目标，再更新本地记录并删除 KV 旧目标键
+  for (const m of migratedKeys) {
+    for (const d of cfg.devices) {
+      if (d.target !== m.from) continue;
+      const kvPayload: SubscriptionTokenPayload = {
+        deviceId: d.id,
+        deviceName: d.name,
+        target: m.to,
+        createdAt: d.createdAt,
+      };
+      await client.putKvValue(
+        cfg.accountId,
+        cfg.kvNamespaceId,
+        `tok:${d.tokenHash}`,
+        JSON.stringify(kvPayload),
+      );
+      d.target = m.to;
+    }
+    delete cfg.published[m.from];
+    await deleteKvKey(client, cfg, `target:${m.from}`);
   }
 
   store.save(cfg);

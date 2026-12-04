@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
-import { ENTRIES_FILE, type EntriesFile, readEntriesFile } from '../export/client.js';
+import { type EntriesFile, readEntriesFile } from '../export/client.js';
 import { renderSshConfigBlock } from '../ssh/export-key.js';
 
 /** 交付包的默认根目录：`~/vps-pilot/`（三平台都能在用户主目录下看到）。 */
@@ -189,7 +189,6 @@ const CLIENT_FILES = [
   'shadowrocket.conf',
   'share-links.txt',
   'README.md',
-  ENTRIES_FILE,
   // 兼容旧版部署输出目录
   'share-link.txt',
   'sing-box-outbounds.json',
@@ -291,9 +290,9 @@ export async function buildDeliveryBundle(
       writeFileSecure(join(clientDir, name), readFileSync(src, 'utf8'));
       files.push(`${DELIVERY_DIRS.clients}/${name}`);
     }
-    // 输出目录里的其他文件（例如以后新增的模板）也一并带上
+    // 输出目录里的其他文件（例如以后新增的模板），跳过隐藏文件与内部索引 entries.json
     for (const name of readdirSync(opts.outputsDir)) {
-      if (CLIENT_FILES.includes(name)) continue;
+      if (CLIENT_FILES.includes(name) || name.startsWith('.') || name === 'entries.json') continue;
       const src = join(opts.outputsDir, name);
       try {
         if (!readFileSync(src)) continue;

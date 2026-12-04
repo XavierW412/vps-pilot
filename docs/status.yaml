@@ -35,13 +35,12 @@ done: # 当前里程碑里已完成的
   - 节点 N2 客户端导出完成（PR #51–#58）：2.1 sing-box 1.12+ 完整配置（#51）、2.4 CDN 端口统一为 cdnPort（#52）、2.5 CDN 入口补 TLS 指纹（#53）、2.7 跳过空出口组与统一输出文件名 / README（#54）、2.6 按用途分组 AI/流媒体/Telegram（#55）、2.2 小火箭 .conf 与多客户端支持表及 v2rayN/v2rayNG 指引（#56）、2.3 客户端最低版本兼容说明（#57）、2.8+2.9 规则集可用性 CI、可选 blockAds 与更新完美清单第 11 节（#58，待 Clash Verge / sing-box / 小火箭实测导入）
   - 节点 N3 网页界面与巡检完成（PR #59–#62）：1.5 服务器信息页与 zip/私钥下载及兼容矩阵（#59）、4.6 Reality 巡检措辞修正为端口 + TLS 可达（#60）、4.8 daemon 临时路径提醒 / referenceHosts 入口 / 损坏配置提示与 update-check 帮助文案（#61）、N3-4 界面 state.json 损坏提示与二次确认还原入口（#62）
   - 节点 N4 Cloudflare 订阅托管完成（PR #63）：Worker + KV 订阅托管、独立 subscriptionToken、按设备独立 Token 与吊销/轮换、24h 多地区拉取泄露检测、部署后自动同步，以及 Mihomo v3 + sing-box 1.12+ 完整配置 + Base64 链接自动分发（待真机试订阅）
+  - N3 / N4 总审修复与 N5 / N6 规格（PR #64、#65）：拍板 D61（IPv6 可选备用入口 / MIT / vps-pilot / 首版遥测保持 undefined）、编写 docs/specs/n5-n6.md 并修复 N3/N4 总审全部高/中问题（Cloudflare 自定义域名改 PUT、订阅迁移更新 KV tok:*、sub status --logs 输出、Web 部署同步订阅、SSH 端口标注、expiresAt 透出）
 
 next: # 接下来按顺序做的（任务队列以 docs/handoffs/next-agent-brief.md 为准）
-  - N3/N4 总审已完成，N5/N6 规格已写入 docs/specs/n5-n6.md（待合并规格 PR）
-  - N4-3（最高优先）：修复 N3/N4 总审发现的 2 高 4 中缺陷（Cloudflare 自定义域名改 PUT、订阅迁移更新 KV tok:*、sub status --logs 输出、Web 部署同步订阅、服务器信息 SSH 端口标注、hostView.expiresAt）
   - 节点 N5（N5-1 窗口缩放 → N5-2 Hy2 端口跳跃 → N5-3 IPv6 入口 → N5-4a/4b 凭据与 SSH 密钥轮换 → N5-5 流量额度）
   - 节点 N6（N6-1 换 IP → N6-2 被墙引导与补开 CDN → N6-3 安全升级与回滚 → N6-4 npm 打包 → N6-5 开源治理与发布）
-  - 真机测试（计划第 5 批 / 3.3 订阅）：维护者找回 VPS 登录并合并 N4-3 后统一跑
+  - 真机测试（计划第 5 批 / 3.3 订阅）：维护者找回 VPS 登录后统一跑
 
 openPRs: []
 

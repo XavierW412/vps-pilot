@@ -3,9 +3,12 @@ import {
   listSchemes,
   loadScheme,
   type Plan,
+  planHostIds,
   type RunResult,
   refFor,
   type SchemeDef,
+  syncSubscriptionAfterDeploy,
+  targetKeyForOutputs,
 } from '@vps-pilot/core';
 import { ensureCloudflareToken } from '../cloudflare.js';
 import { hasOutputs } from '../commands/deploy.js';
@@ -187,6 +190,22 @@ export async function executeRun(
         for (const w of bundle.warnings) ui.warn(w);
       } catch (e) {
         ui.warn(`交付包没有生成：${e instanceof Error ? e.message : String(e)}`);
+      }
+      // 部署成功后自动把最新配置推送到 Cloudflare 订阅（未初始化时静默跳过；失败只告警不中断）
+      try {
+        const targetKey = targetKeyForOutputs(env.dir, result.outputsDir) ?? `plan:${plan.name}`;
+        const subRes = await syncSubscriptionAfterDeploy({
+          dataDir: env.dir,
+          vault: env.vault,
+          target: targetKey,
+          outputsDir: result.outputsDir,
+          kind: 'plan',
+          hostIds: planHostIds(plan),
+        });
+        if (subRes.synced) ui.info('已自动更新 Cloudflare 订阅配置');
+        else if (subRes.warning) ui.warn(subRes.warning);
+      } catch (e) {
+        ui.warn(`自动同步 Cloudflare 订阅失败：${e instanceof Error ? e.message : String(e)}`);
       }
     }
     session.end(runEndOf(result, redact, action));

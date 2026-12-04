@@ -30,7 +30,7 @@ export function hostView(h: HostRecord) {
     username: h.username,
     provider: h.provider ?? null,
     auth: h.auth,
-    expiresAt: null,
+    expiresAt: h.expiresAt ?? null,
   };
 }
 
@@ -235,7 +235,12 @@ export function registerStateRoutes(router: Router, deps: UiDeps): void {
     if (b.confirm !== true) {
       throw new HttpError(409, 'E_CONFIRM_REQUIRED', '下载私钥需要二次确认');
     }
-    const planHosts = new Set(Object.values(layoutFor(plan).hosts));
+    let planHosts: Set<string>;
+    try {
+      planHosts = new Set(Object.values(layoutFor(plan).hosts));
+    } catch (err) {
+      throw new HttpError(409, 'E_PLAN_INVALID', err instanceof Error ? err.message : String(err));
+    }
     if (!planHosts.has(hostId)) {
       throw new HttpError(404, 'E_NO_KEY', '这台主机不在该计划里');
     }

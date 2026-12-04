@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cloudflareSecretKeys } from '@vps-pilot/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RunManager, RunSession, type UiEvent } from './runs.js';
 import {
   commandAgent,
@@ -541,5 +541,41 @@ describe('SSE：Last-Event-ID / 断开清理', () => {
     expect(session.ended).toBe(false);
     await h.client.api(`/api/runs/${runId}/abort`, { method: 'POST', json: {} });
     await session.done;
+  });
+
+  it('部署成功后自动同步 Cloudflare 订阅（同步失败仅 warn，不让部署失败）', async () => {
+    const h = await harness();
+    h.env.plans.save(unoPlan());
+    const { SubscriptionStore } = await import('@vps-pilot/core');
+    new SubscriptionStore(h.env.dir).save({
+      version: 1,
+      domain: 'example.com',
+      hostname: 'sub.example.com',
+      zoneId: 'z1',
+      accountId: 'a1',
+      kvNamespaceId: 'kv1',
+      workerName: 'vps-pilot-sub-1234',
+      createdAt: '2026-12-03T00:00:00.000Z',
+      published: {},
+      devices: [],
+    });
+    await h.env.vault.set(cloudflareSecretKeys.subscriptionToken, 'sub-tok-secret');
+    const origFetch = globalThis.fetch.bind(globalThis);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('api.cloudflare.com')) {
+        throw new Error('network unreachable');
+      }
+      return origFetch(input, init);
+    });
+    try {
+      const { runId } = (await (await startRun(h, 'solo-plan')).json()) as { runId: string };
+      const { events: evs } = await readSse(await h.client.api(`/api/runs/${runId}/events`));
+      expect(evs.at(-1)).toMatchObject({ t: 'run_end', ok: true });
+      const warns = evs.filter((e) => e.t === 'warn').map((e) => String(e.message ?? ''));
+      expect(warns.some((m) => m.includes('自动同步 Cloudflare 订阅失败'))).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
