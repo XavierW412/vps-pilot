@@ -57,12 +57,11 @@ exit 0
   const liveFile = join(dir, 'live');
   writeFileSync(
     liveFile,
-    [
-      `LIVE_RESTART=${live.restart ?? 'on-failure'}`,
-      `LIVE_OOM=${live.oom ?? '0'}`,
-      `LIVE_NOFILE=${live.nofile ?? '524288'}`,
-      `LIVE_ACTIVE=${live.active === false ? '3' : '0'}`,
-    ].join('\n') + '\n',
+    `LIVE_RESTART=${live.restart ?? 'on-failure'}
+LIVE_OOM=${live.oom ?? '0'}
+LIVE_NOFILE=${live.nofile ?? '524288'}
+LIVE_ACTIVE=${live.active === false ? '3' : '0'}
+`,
   );
 
   return { dir, binDir, dropin, liveFile };
