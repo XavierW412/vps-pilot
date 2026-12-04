@@ -76,3 +76,6 @@
 - [ ] 〔低〕`packages/cli/src/commands/daemon.ts:222-227` —— `daemon uninstall` 在临时目录执行时也会打印 `isTempCliPath` 提醒安装路径的提示 —— 不影响卸载功能 —— #61 第 1 轮审查
 
 ### N4 订阅
+
+- [ ] 〔低〕`packages/core/src/subscription/worker.ts:177-194`（及 `SUBSCRIPTION_WORKER_SOURCE:378-395`） —— `explicitFormat` 仅判断 `?format=` 非空而未校验是否为已知格式 —— 传入未知 `?format=foo` 且 UA 为 `sing-box`、目标无 `singBox` 时会返回 404 而非回退 `links` —— #63 第 1 轮审查
+- [ ] 〔低〕`packages/core/src/subscription/service.ts:748-758` —— `publishSubscription` 迁移目标键时先删除 KV 旧键再写入新键 —— 写新键遇到网络失败时旧键已删（本地 `cfg` 未落盘，重跑 `sub push` 可恢复） —— #63 第 1 轮审查
