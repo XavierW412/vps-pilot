@@ -72,7 +72,7 @@ SSH 与防火墙相关的选项由部署计划的 `security` 提供（模板 `${
 | 34    | xray-hardening          | VPS        | 加固 xray 出站（屏蔽 BT / 邮件端口、仅 IPv4）                                                                               |
 | 35–37 | common/firewall         | VPS + 本机 | `security.firewall` 为真时（[说明](../../common/firewall/README.md)）                                                       |
 | 38    | common/cdn-allow        | VPS        | `features.cdn` 为真时：回源端口只放行 Cloudflare 网段（[说明](../../common/cdn-allow/README.md)）                           |
-| 39    | client-probe            | 本机       | 从你的电脑验证节点                                                                                                          |
+| 39    | client-probe            | 本机       | 从你的电脑验证端口 + TLS 可达（不验证 Reality 密钥）                                                                        |
 | 40    | cdn-probe               | 本机       | `features.cdn` 为真时：经 Cloudflare 验证回源                                                                               |
 | 41    | export                  | 本机       | 生成客户端配置                                                                                                              |
 
@@ -238,7 +238,7 @@ IP 被墙时的最后一条退路：客户端 → Cloudflare → 出口机，出
    - 拒绝等 → `E_CLIENT_TCP_REFUSED`
 2. **TLS 握手**，SNI 设为伪装目标。Reality 对没有通过认证的连接会转发给真实网站，所以应该拿到**伪装目标网站的真实证书**：
    - 证书域名不匹配或证书链不可信 → `E_CLIENT_TLS_FAIL`
-   - 通过 → 证明端口可达、xray 在工作、伪装目标配置正确
+   - 通过 → 证明端口 + TLS 可达、xray 在监听、伪装目标握手正常（**不验证 Reality 密钥**；真实可用性请用客户端实测）
 
 > 如果你的电脑正开着全局代理或 TUN 模式，探测会经过代理，结果可能不准。
 

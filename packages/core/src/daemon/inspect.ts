@@ -76,6 +76,9 @@ export const probeTarget: ProbeFn = async (t, timeoutMs, signal) => {
     if (!http.ok) return res(classifyError(http.detail), http.detail);
     return res('ok', `${tls.detail}；${http.detail}`);
   }
+  if (t.kind === 'reality') {
+    return res('ok', `端口 + TLS 可达（未验证 Reality 密钥；${tls.detail}）`);
+  }
   return res('ok', tls.detail);
 };
 

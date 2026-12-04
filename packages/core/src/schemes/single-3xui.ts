@@ -189,7 +189,11 @@ export async function clientProbeDirect(
       log: [],
     });
   }
-  return outcome('ok', { facts: { client_probe_direct: 'ok' }, warnings: [], log: [tls.detail] });
+  return outcome('ok', {
+    facts: { client_probe_direct: 'ok' },
+    warnings: [],
+    log: [`直连入口端口 + TLS 可达（未验证 Reality 密钥；${tls.detail}）`],
+  });
 }
 
 registerLocalAction('client-probe-direct', (ctx, step, withParams) =>
@@ -214,7 +218,10 @@ registerLocalAction('client-probe', async (ctx, _step, withParams) => {
   }
   const tls = await tlsProbe(node.server, node.port, node.sni, 10_000);
   if (!tls.ok) return failed('E_CLIENT_TLS_FAIL', tls.detail);
-  return outcome('ok', { facts: { client_probe: 'ok' }, log: [tls.detail, ...udpProbeNote(ctx)] });
+  return outcome('ok', {
+    facts: { client_probe: 'ok' },
+    log: [`端口 + TLS 可达（未验证 Reality 密钥；${tls.detail}）`, ...udpProbeNote(ctx)],
+  });
 });
 
 /** export-reality 要导出的节点：主节点 + （可选）中转机自己的节点。 */
