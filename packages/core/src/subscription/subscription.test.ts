@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fakeCloudflare } from '../cloudflare/fake-cloudflare.js';
+import { buildClientExits, mihomoConfigV2, singBoxConfigV2 } from '../export/client.js';
 import { PlanStore } from '../plan/store.js';
 import { PlanSchema } from '../plan/types.js';
 import { cloudflareSecretKeys, subscriptionDeviceTokenKey } from '../secrets/keys.js';
@@ -1223,5 +1224,133 @@ describe('subscription service', () => {
         'base64',
       ).toString('utf8'),
     ).toContain('vless://plan#1');
+  });
+
+  it('端到端：发布 Mihomo v3 与 sing-box 1.12+ 完整配置并按客户端分发；纯 CDN 无 sing-box.json 也可发布', async () => {
+    const env = await createTempEnv();
+    const cf = fakeCloudflare();
+    env.hosts.upsert({
+      id: 'h-v3',
+      address: '203.0.113.100',
+      sshPort: 22,
+      username: 'root',
+      auth: 'password',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+
+    const exits = buildClientExits([
+      {
+        id: 'main',
+        name: 'lisa',
+        reality: {
+          name: 'lisa',
+          server: '203.0.113.100',
+          port: 443,
+          uuid: '11111111-2222-4333-8444-555555555555',
+          sni: 'www.apple.com',
+          publicKey: 'PUBKEY123456',
+          shortId: 'abcd1234',
+        },
+        hysteria2: {
+          name: 'lisa',
+          server: '203.0.113.100',
+          port: 443,
+          password: 'hy2-password-1234',
+          sni: 'www.apple.com',
+          pinSHA256: 'a'.repeat(64),
+        },
+        cdn: {
+          name: 'lisa',
+          cdnHost: 'cdn.example.com',
+          port: 2087,
+          uuid: '22222222-2222-4333-8444-555555555555',
+          path: '/xhttp-path',
+          fingerprint: 'chrome',
+        },
+      },
+    ]);
+    const rules = {
+      repo: 'MetaCubeX/meta-rules-dat',
+      commit: '1234567890abcdef1234567890abcdef12345678',
+      singCommit: 'abcdef1234567890abcdef1234567890abcdef12',
+      urlTemplate: 'https://cdn.jsdelivr.net/gh/{repo}@{commit}/{path}',
+    };
+    const mihomoText = mihomoConfigV2(exits, { rules });
+    const singBoxText = singBoxConfigV2(exits, { rules });
+    const linksText = exits.flatMap((e) => e.entries.map((x) => x.shareLink));
+
+    const outDir = env.deployments.outputsDir('h-v3', 'single-3xui');
+    writeExportOutputs(outDir, linksText, mihomoText);
+    writeFileSync(join(outDir, 'sing-box.json'), singBoxText, { mode: 0o600 });
+
+    await initSubscription({
+      dataDir: env.dir,
+      vault: env.vault,
+      domain: 'example.com',
+      subdomain: 'sub-v3',
+      fetchImpl: cf.f,
+    });
+    const added = await addSubscriptionDevice({
+      dataDir: env.dir,
+      vault: env.vault,
+      deviceName: 'phone',
+      fetchImpl: cf.f,
+    });
+
+    const cfg = new SubscriptionStore(env.dir).require();
+    const kv = cf.kvFor(cfg.kvNamespaceId);
+
+    // Clash Verge -> Mihomo v3（含 dns 防泄漏、用途分组、CDN chrome 指纹）
+    const clashRes = await handleSubscriptionRequest(
+      new Request(added.url, { headers: { 'User-Agent': 'Clash-Verge/2.0.2' } }),
+      kv,
+    );
+    expect(clashRes.status).toBe(200);
+    const clashBody = await clashRes.text();
+    expect(clashBody).toBe(mihomoText);
+    expect(clashBody).toContain('ai_domain');
+    expect(clashBody).toContain('client-fingerprint: chrome');
+
+    // sing-box SFA -> 完整 sing-box 1.12+ 配置
+    const sfaRes = await handleSubscriptionRequest(
+      new Request(added.url, { headers: { 'User-Agent': 'SFA/1.12.0' } }),
+      kv,
+    );
+    expect(sfaRes.status).toBe(200);
+    expect(sfaRes.headers.get('Content-Type')).toBe('application/json; charset=utf-8');
+    const sfaBody = await sfaRes.text();
+    expect(sfaBody).toBe(singBoxText);
+    expect(sfaBody).toContain('"inbounds"');
+    expect(sfaBody).toContain('"default_domain_resolver"');
+
+    // Shadowrocket -> Base64 分享链接（含 fp=chrome）
+    const srRes = await handleSubscriptionRequest(
+      new Request(added.url, { headers: { 'User-Agent': 'Shadowrocket/2.2' } }),
+      kv,
+    );
+    expect(srRes.status).toBe(200);
+    const decodedLinks = Buffer.from(await srRes.text(), 'base64').toString('utf8');
+    expect(decodedLinks).toContain('fp=chrome');
+
+    // 无 sing-box.json（如纯 CDN 导出目录）仍可成功发布，且 payload 不含 singBox
+    env.hosts.upsert({
+      id: 'h-cdn',
+      address: '203.0.113.101',
+      sshPort: 22,
+      username: 'root',
+      auth: 'password',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+    const cdnDir = env.deployments.outputsDir('h-cdn', 'single-3xui');
+    writeExportOutputs(cdnDir, ['vless://cdn-only#cdn'], 'proxies:\n  - name: cdn\n');
+    const pub = await publishSubscription({
+      dataDir: env.dir,
+      vault: env.vault,
+      target: 'host:h-cdn',
+      fetchImpl: cf.f,
+    });
+    expect(pub.published).toHaveLength(1);
+    const cdnRaw = await kv.get('target:host:h-cdn');
+    expect((JSON.parse(cdnRaw as string) as { singBox?: string }).singBox).toBeUndefined();
   });
 });

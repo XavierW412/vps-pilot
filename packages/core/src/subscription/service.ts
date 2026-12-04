@@ -759,6 +759,9 @@ export async function publishSubscription(
 
   for (const t of targets) {
     const mihomo = readExportFile(t.outputsDir, 'mihomo.yaml');
+    const singBoxPath = join(t.outputsDir, 'sing-box.json');
+    const singBoxRaw = existsSync(singBoxPath) ? readFileSync(singBoxPath, 'utf8') : undefined;
+    const singBox = singBoxRaw?.trim() ? singBoxRaw : undefined;
     const linksRaw = readExportFile(t.outputsDir, 'share-links.txt').trim();
     const entryCount = linksRaw
       ? linksRaw
@@ -772,6 +775,7 @@ export async function publishSubscription(
 
     const payload: SubscriptionTargetPayload = {
       mihomo,
+      ...(singBox ? { singBox } : {}),
       linksBase64,
       profileName: t.name,
       ...(expireUnix !== undefined ? { expireUnix } : {}),

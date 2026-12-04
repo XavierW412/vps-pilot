@@ -11,8 +11,11 @@ export interface SubscriptionTokenPayload {
   createdAt: string;
 }
 
+export type SubscriptionFormat = 'mihomo' | 'singbox' | 'links';
+
 export interface SubscriptionTargetPayload {
   mihomo: string;
+  singBox?: string;
   linksBase64: string;
   profileName: string;
   expireUnix?: number;
@@ -22,7 +25,7 @@ export interface SubscriptionTargetPayload {
 export interface SubscriptionAccessLogEntry {
   at: string;
   country: string;
-  uaKind: 'mihomo' | 'links';
+  uaKind: SubscriptionFormat;
 }
 
 const BASE_HEADERS = {
@@ -58,18 +61,24 @@ async function sha256Hex(input: string): Promise<string> {
 export function resolveSubscriptionFormat(
   formatParam: string | null,
   userAgent: string | null,
-): 'mihomo' | 'links' {
+): SubscriptionFormat {
   const fmt = (formatParam ?? '').trim().toLowerCase();
   if (fmt === 'mihomo' || fmt === 'clash') return 'mihomo';
+  if (fmt === 'sing-box' || fmt === 'singbox' || fmt === 'sfa' || fmt === 'sfi' || fmt === 'sfm') {
+    return 'singbox';
+  }
   if (fmt === 'base64' || fmt === 'links' || fmt === 'v2ray') return 'links';
   const ua = (userAgent ?? '').toLowerCase();
+  if (ua.includes('shadowrocket')) return 'links';
+  if (ua.includes('sing-box') || ua.includes('singbox') || /\b(sfa|sfi|sfm)\b/.test(ua)) {
+    return 'singbox';
+  }
   if (
-    !ua.includes('shadowrocket') &&
-    (ua.includes('clash') ||
-      ua.includes('mihomo') ||
-      ua.includes('flclash') ||
-      ua.includes('stash') ||
-      ua.includes('verge'))
+    ua.includes('clash') ||
+    ua.includes('mihomo') ||
+    ua.includes('flclash') ||
+    ua.includes('stash') ||
+    ua.includes('verge')
   ) {
     return 'mihomo';
   }
@@ -165,17 +174,43 @@ export async function handleSubscriptionRequest(
     return notFoundResponse(isHead, '尚未推送节点配置');
   }
 
-  const uaKind = resolveSubscriptionFormat(
+  const explicitFormat = Boolean((url.searchParams.get('format') ?? '').trim());
+  const requested = resolveSubscriptionFormat(
     url.searchParams.get('format'),
     request.headers.get('user-agent'),
   );
+  const hasSingBox = typeof payload.singBox === 'string' && payload.singBox.trim().length > 0;
+  let uaKind: SubscriptionFormat;
+  if (requested === 'singbox' && !hasSingBox) {
+    if (explicitFormat) {
+      return notFoundResponse(
+        isHead,
+        '该目标没有 sing-box 配置（例如仅包含 sing-box 不支持的 CDN 入口）',
+      );
+    }
+    uaKind = 'links';
+  } else {
+    uaKind = requested;
+  }
+
   const rawName = (payload.profileName || tok.target || 'vps-pilot').replace(/[\r\n]/g, '');
   const profileFileName =
-    uaKind === 'mihomo' && !rawName.endsWith('.yaml') ? `${rawName}.yaml` : rawName;
+    uaKind === 'mihomo' && !rawName.endsWith('.yaml')
+      ? `${rawName}.yaml`
+      : uaKind === 'singbox' && !rawName.endsWith('.json')
+        ? `${rawName}.json`
+        : rawName;
+
+  const contentType =
+    uaKind === 'mihomo'
+      ? 'text/yaml; charset=utf-8'
+      : uaKind === 'singbox'
+        ? 'application/json; charset=utf-8'
+        : 'text/plain; charset=utf-8';
 
   const headers = new Headers({
     ...BASE_HEADERS,
-    'Content-Type': uaKind === 'mihomo' ? 'text/yaml; charset=utf-8' : 'text/plain; charset=utf-8',
+    'Content-Type': contentType,
     'Profile-Update-Interval': '12',
     'Content-Disposition': contentDisposition(profileFileName),
   });
@@ -201,7 +236,12 @@ export async function handleSubscriptionRequest(
     await logPromise;
   }
 
-  const body = uaKind === 'mihomo' ? payload.mihomo : payload.linksBase64;
+  const body =
+    uaKind === 'mihomo'
+      ? payload.mihomo
+      : uaKind === 'singbox'
+        ? (payload.singBox as string)
+        : payload.linksBase64;
   return new Response(isHead ? null : body, { status: 200, headers });
 }
 
@@ -238,15 +278,21 @@ async function sha256Hex(input) {
 function resolveSubscriptionFormat(formatParam, userAgent) {
   const fmt = (formatParam ?? '').trim().toLowerCase();
   if (fmt === 'mihomo' || fmt === 'clash') return 'mihomo';
+  if (fmt === 'sing-box' || fmt === 'singbox' || fmt === 'sfa' || fmt === 'sfi' || fmt === 'sfm') {
+    return 'singbox';
+  }
   if (fmt === 'base64' || fmt === 'links' || fmt === 'v2ray') return 'links';
   const ua = (userAgent ?? '').toLowerCase();
+  if (ua.includes('shadowrocket')) return 'links';
+  if (ua.includes('sing-box') || ua.includes('singbox') || /\\b(sfa|sfi|sfm)\\b/.test(ua)) {
+    return 'singbox';
+  }
   if (
-    !ua.includes('shadowrocket') &&
-    (ua.includes('clash') ||
-      ua.includes('mihomo') ||
-      ua.includes('flclash') ||
-      ua.includes('stash') ||
-      ua.includes('verge'))
+    ua.includes('clash') ||
+    ua.includes('mihomo') ||
+    ua.includes('flclash') ||
+    ua.includes('stash') ||
+    ua.includes('verge')
   ) {
     return 'mihomo';
   }
@@ -329,18 +375,43 @@ export async function handleSubscriptionRequest(request, kv, waitUntil, cfCountr
     return notFoundResponse(isHead, '尚未推送节点配置');
   }
 
-  const uaKind = resolveSubscriptionFormat(
+  const explicitFormat = Boolean((url.searchParams.get('format') ?? '').trim());
+  const requested = resolveSubscriptionFormat(
     url.searchParams.get('format'),
     request.headers.get('user-agent'),
   );
+  const hasSingBox = typeof payload.singBox === 'string' && payload.singBox.trim().length > 0;
+  let uaKind;
+  if (requested === 'singbox' && !hasSingBox) {
+    if (explicitFormat) {
+      return notFoundResponse(
+        isHead,
+        '该目标没有 sing-box 配置（例如仅包含 sing-box 不支持的 CDN 入口）',
+      );
+    }
+    uaKind = 'links';
+  } else {
+    uaKind = requested;
+  }
+
   const rawName = (payload.profileName || tok.target || 'vps-pilot').replace(/[\\r\\n]/g, '');
   const profileFileName =
-    uaKind === 'mihomo' && !rawName.endsWith('.yaml') ? \`\${rawName}.yaml\` : rawName;
+    uaKind === 'mihomo' && !rawName.endsWith('.yaml')
+      ? \`\${rawName}.yaml\`
+      : uaKind === 'singbox' && !rawName.endsWith('.json')
+        ? \`\${rawName}.json\`
+        : rawName;
+
+  const contentType =
+    uaKind === 'mihomo'
+      ? 'text/yaml; charset=utf-8'
+      : uaKind === 'singbox'
+        ? 'application/json; charset=utf-8'
+        : 'text/plain; charset=utf-8';
 
   const headers = new Headers({
     ...BASE_HEADERS,
-    'Content-Type':
-      uaKind === 'mihomo' ? 'text/yaml; charset=utf-8' : 'text/plain; charset=utf-8',
+    'Content-Type': contentType,
     'Profile-Update-Interval': '12',
     'Content-Disposition': contentDisposition(profileFileName),
   });
@@ -366,7 +437,12 @@ export async function handleSubscriptionRequest(request, kv, waitUntil, cfCountr
     await logPromise;
   }
 
-  const body = uaKind === 'mihomo' ? payload.mihomo : payload.linksBase64;
+  const body =
+    uaKind === 'mihomo'
+      ? payload.mihomo
+      : uaKind === 'singbox'
+        ? payload.singBox
+        : payload.linksBase64;
   return new Response(isHead ? null : body, { status: 200, headers });
 }
 

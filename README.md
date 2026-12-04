@@ -52,7 +52,7 @@ vps-pilot sub token                 # 重新录入 Cloudflare API Token（旧 To
 ```
 
 > 订阅说明：订阅托管在 Cloudflare Worker + KV（不在 VPS 上，VPS 被墙也能更新），每台设备一个随机 Token，
-> 单独吊销不影响其他设备。客户端按 User-Agent 自动拿 Mihomo YAML 或 Base64 分享链接（也可用 `?format=mihomo` / `?format=base64` 指定）。
+> 单独吊销不影响其他设备。客户端按 User-Agent 自动拿 Mihomo YAML（v3）、sing-box 1.12+ 完整 JSON 配置或 Base64 分享链接（也可用 `?format=mihomo` / `?format=sing-box` / `?format=base64` 指定）。
 > 初始化过订阅后，每次部署成功会自动把最新配置推上去（失败只告警，不影响部署）。订阅链接等于钥匙，别发到聊天里。
 > 订阅的到期时间按 UTC 当天 23:59:59 计算，客户端里显示的到期日可能比你填的日期晚一天；KV 是最终一致，新链接最长约 1 分钟生效。
 

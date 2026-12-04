@@ -37,6 +37,7 @@ const SAMPLE_TOKEN: SubscriptionTokenPayload = {
 
 const SAMPLE_TARGET: SubscriptionTargetPayload = {
   mihomo: 'proxies:\n  - name: demo\n',
+  singBox: '// sing-box 1.12+\n{"inbounds":[]}\n',
   linksBase64: Buffer.from('vless://demo#node1', 'utf8').toString('base64'),
   profileName: 'my-plan',
   expireUnix: 1798761599,
@@ -106,12 +107,30 @@ describe('subscription worker', () => {
     };
     const cases: Array<{ name: string; url: string; ua?: string; method?: string }> = [
       { name: 'Clash UA', url: `https://sub.example.com/${TOKEN}`, ua: 'Clash-Verge/2.0.2' },
+      { name: 'SFA UA', url: `https://sub.example.com/${TOKEN}`, ua: 'SFA/1.12.0' },
+      { name: 'SFI UA', url: `https://sub.example.com/${TOKEN}`, ua: 'SFI/1.12.0' },
+      { name: 'SFM UA', url: `https://sub.example.com/${TOKEN}`, ua: 'SFM/1.12.0' },
+      { name: 'sing-box UA', url: `https://sub.example.com/${TOKEN}`, ua: 'sing-box/1.12.0' },
       { name: 'Shadowrocket UA', url: `https://sub.example.com/${TOKEN}`, ua: 'Shadowrocket/2.2' },
       { name: 'format=base64', url: `https://sub.example.com/${TOKEN}?format=base64` },
       {
         name: 'format=mihomo',
         url: `https://sub.example.com/${TOKEN}?format=mihomo`,
         ua: 'v2rayN',
+      },
+      {
+        name: 'format=sing-box',
+        url: `https://sub.example.com/${TOKEN}?format=sing-box`,
+        ua: 'curl/8.0',
+      },
+      {
+        name: 'format=singbox',
+        url: `https://sub.example.com/${TOKEN}?format=singbox`,
+      },
+      {
+        name: 'HEAD sing-box',
+        url: `https://sub.example.com/${TOKEN}?format=sing-box`,
+        method: 'HEAD',
       },
       { name: '未知 token', url: `https://sub.example.com/${'f'.repeat(64)}` },
       { name: '路径不合法', url: 'https://sub.example.com/abc' },
@@ -353,5 +372,81 @@ describe('subscription worker', () => {
     );
     expect(okRes.status).toBe(200);
     expect(await okRes.text()).toBe(SAMPLE_TARGET.linksBase64);
+  });
+
+  it('sing-box 响应头、Content-Disposition 与缺少 singBox 时的降级/404（含同构校验）', async () => {
+    const mod = await loadBundledWorker();
+    const fullKv = memoryKv({
+      [`tok:${TOKEN_HASH}`]: JSON.stringify(SAMPLE_TOKEN),
+      'target:my-plan': JSON.stringify(SAMPLE_TARGET),
+    });
+
+    const singRes = await handleSubscriptionRequest(
+      new Request(`https://sub.example.com/${TOKEN}`, {
+        headers: { 'User-Agent': 'SFA/1.12.0' },
+      }),
+      fullKv.kv,
+    );
+    expect(singRes.status).toBe(200);
+    expect(await singRes.text()).toBe(SAMPLE_TARGET.singBox);
+    expect(singRes.headers.get('Content-Type')).toBe('application/json; charset=utf-8');
+    expect(singRes.headers.get('Content-Disposition')).toBe(
+      "attachment; filename='my-plan.json'; filename*=UTF-8''my-plan.json",
+    );
+    const fullLogs = JSON.parse(fullKv.store.get('log:iphone') ?? '[]') as Array<{
+      uaKind: string;
+    }>;
+    expect(fullLogs[0]?.uaKind).toBe('singbox');
+
+    // 目标不含 singBox（例如纯 CDN 出口或旧版 KV 数据）
+    const cdnOnlyTarget: SubscriptionTargetPayload = {
+      mihomo: SAMPLE_TARGET.mihomo,
+      linksBase64: SAMPLE_TARGET.linksBase64,
+      profileName: 'cdn-only',
+      updatedAt: SAMPLE_TARGET.updatedAt,
+    };
+    const noSingSeed = {
+      [`tok:${TOKEN_HASH}`]: JSON.stringify(SAMPLE_TOKEN),
+      'target:my-plan': JSON.stringify(cdnOnlyTarget),
+    };
+
+    for (const run of [
+      (req: Request, kv: KvLike) => handleSubscriptionRequest(req, kv),
+      async (req: Request, kv: KvLike) => {
+        const pending: Promise<unknown>[] = [];
+        const r = await mod.default.fetch(
+          req,
+          { SUB_KV: kv },
+          { waitUntil: (p) => pending.push(p) },
+        );
+        await Promise.all(pending);
+        return r;
+      },
+    ]) {
+      // 显式 ?format=sing-box -> 404
+      const explicitKv = memoryKv(noSingSeed);
+      const explicitRes = await run(
+        new Request(`https://sub.example.com/${TOKEN}?format=sing-box`),
+        explicitKv.kv,
+      );
+      expect(explicitRes.status).toBe(404);
+      expect(await explicitRes.text()).toContain('sing-box');
+
+      // 仅靠 UA 自动判断 -> 自动回退到 Base64 分享链接
+      const fallbackKv = memoryKv(noSingSeed);
+      const fallbackRes = await run(
+        new Request(`https://sub.example.com/${TOKEN}`, {
+          headers: { 'User-Agent': 'sing-box/1.12.0' },
+        }),
+        fallbackKv.kv,
+      );
+      expect(fallbackRes.status).toBe(200);
+      expect(await fallbackRes.text()).toBe(SAMPLE_TARGET.linksBase64);
+      expect(fallbackRes.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
+      const logs = JSON.parse(fallbackKv.store.get('log:iphone') ?? '[]') as Array<{
+        uaKind: string;
+      }>;
+      expect(logs[0]?.uaKind).toBe('links');
+    }
   });
 });
