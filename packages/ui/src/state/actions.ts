@@ -19,9 +19,9 @@ const ACTIONS: PlanActionSpec[] = [
   { action: 'reset', label: '还原服务器（撤销本工具的改动）', confirm: RESET_CONFIRM },
 ];
 
-/** 计划详情页显示的操作：draft（还没有部署记录）的计划没有东西可还原，不显示还原按钮。 */
-export function planActions(status: PlanSummary['status']): PlanActionSpec[] {
-  return ACTIONS.filter((a) => a.action !== 'reset' || status !== 'draft');
+/** 计划详情页显示的操作：draft 且状态未损坏时没有东西可还原，不显示还原按钮；state.json 损坏时允许还原清理。 */
+export function planActions(status: PlanSummary['status'], stateCorrupt = false): PlanActionSpec[] {
+  return ACTIONS.filter((a) => a.action !== 'reset' || status !== 'draft' || stateCorrupt);
 }
 
 export type RemoveHostResult =

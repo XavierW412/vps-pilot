@@ -263,5 +263,12 @@ async function executeReset(
     );
     ui.info(`已清除主机 ${hostId} 的部署记录（凭据保留，重新部署时不变）`);
   }
+  // 多主机计划的 state.json 若已损坏，resetHostInPlans 无法解析会跳过；全部主机还原完成后显式清理该计划的状态文件
+  try {
+    const scheme = loadPlanScheme(env, plan, deps.playbooksRoot);
+    env.deployments.clear(refFor(plan, scheme));
+  } catch {
+    env.deployments.clear({ planName: plan.name });
+  }
   session.end({ t: 'run_end', mode: 'reset', ok: true, message: '还原完成', outputsReady: false });
 }

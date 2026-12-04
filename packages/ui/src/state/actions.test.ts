@@ -7,6 +7,9 @@ const toError = (e: unknown) => e as ApiError;
 describe('planActions', () => {
   it('draft 不显示还原；其余状态显示，文案是“还原服务器”而不是“重置并重新部署”', () => {
     expect(planActions('draft').map((a) => a.action)).toEqual(['deploy', 'resume']);
+    expect(planActions('draft', false).map((a) => a.action)).toEqual(['deploy', 'resume']);
+    const corruptReset = planActions('draft', true).find((a) => a.action === 'reset');
+    expect(corruptReset?.confirm).toBe(RESET_CONFIRM);
     for (const st of ['deployed', 'failed', 'running']) {
       const reset = planActions(st).find((a) => a.action === 'reset');
       expect(reset?.label).toBe('还原服务器（撤销本工具的改动）');

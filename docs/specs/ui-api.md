@@ -61,6 +61,8 @@
       "features": { "cdn": false, "relayOwnNode": false },
       "hosts": { "main": "lisa" },
       "status": "draft|deployed|failed|running",
+      "stateCorrupt": true,
+      "stateError": "部署状态文件（state.json）已损坏…",
       "updatedAt": "…"
     }
   ],
@@ -69,11 +71,11 @@
   "activeRun": null
 }
 ```
-`activeRun`：正在进行的运行 `{ runId, plan }` 或 null（同一时间只允许一个运行）。
+`activeRun`：正在进行的运行 `{ runId, plan }` 或 null（同一时间只允许一个运行）。`stateCorrupt` / `stateError` 仅在 `state.json` 损坏无法读取时返回。
 
 ### `GET /api/plans/:name`
 
-`{ plan: <计划对象，不含密钥>, overview: <buildOverview 的结果（结构化，不是渲染后的文本）> }`
+`{ plan: <计划对象，不含密钥>, status: "draft|deployed|failed|running", stateCorrupt?: true, stateError?: "…", overview: <buildOverview 的结果（结构化，不是渲染后的文本）> }`（`stateCorrupt` / `stateError` 仅在 `state.json` 损坏时返回）
 
 ### `GET /api/plans/:name/outputs`
 

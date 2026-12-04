@@ -18,6 +18,8 @@ export interface PlanSummary {
   features: { cdn?: boolean; relayOwnNode?: boolean };
   hosts: Record<string, string>;
   status: 'draft' | 'deployed' | 'failed' | 'running' | string;
+  stateCorrupt?: boolean;
+  stateError?: string;
   updatedAt: string;
 }
 
@@ -89,6 +91,8 @@ export interface Overview {
 export interface PlanDetail {
   plan: Record<string, unknown>;
   status: PlanSummary['status'];
+  stateCorrupt?: boolean;
+  stateError?: string;
   overview: Overview;
 }
 

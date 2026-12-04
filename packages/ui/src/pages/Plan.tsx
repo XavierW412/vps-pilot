@@ -29,7 +29,7 @@ export function Plan(props: { name: string }) {
   if (d.loading && !d.data) return <Loading />;
   if (d.error) return <Notice tone="bad">{d.error.message}</Notice>;
   if (!d.data) return null;
-  const actions = planActions(d.data.status);
+  const actions = planActions(d.data.status, d.data.stateCorrupt);
   const conf = actions.find((a) => a.action === confirming);
   return (
     <div class="stack">
@@ -50,6 +50,12 @@ export function Plan(props: { name: string }) {
           </Button>
         </div>
       </div>
+      {d.data.stateCorrupt && (
+        <Notice tone="bad">
+          {d.data.stateError ??
+            '部署状态文件（state.json）已损坏，无法读取。可点击下方“还原服务器”清理损坏状态并撤销本工具改动。'}
+        </Notice>
+      )}
       {err && <Notice tone="bad">{err}</Notice>}
       <OverviewView overview={d.data.overview} />
       <Card title="操作">

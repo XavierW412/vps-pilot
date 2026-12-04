@@ -43,13 +43,24 @@ export function planStatus(state: DeploymentState | null, running: boolean): Pla
   return state.completedAt ? 'deployed' : 'failed';
 }
 
+const CORRUPT_STATE_MSG =
+  '部署状态文件（state.json）已损坏，无法读取。可还原服务器以清理损坏状态并撤销本工具改动。';
+
 function planView(deps: UiDeps, plan: Plan, activePlan: string | undefined) {
   let state: DeploymentState | null = null;
+  let stateCorrupt = false;
+  let scheme: ReturnType<typeof loadPlanScheme> | undefined;
   try {
-    const scheme = loadPlanScheme({ hosts: deps.env.hosts }, plan, deps.playbooksRoot);
-    state = deps.env.deployments.load(refFor(plan, scheme));
+    scheme = loadPlanScheme({ hosts: deps.env.hosts }, plan, deps.playbooksRoot);
   } catch {
-    // 方案不存在 / 计划不合法 / 状态损坏：按“还没部署”显示
+    // 方案不存在 / 计划不合法：按“还没部署”显示
+  }
+  if (scheme) {
+    try {
+      state = deps.env.deployments.load(refFor(plan, scheme));
+    } catch {
+      stateCorrupt = true;
+    }
   }
   let updatedAt = state?.updatedAt;
   if (!updatedAt) {
@@ -74,6 +85,7 @@ function planView(deps: UiDeps, plan: Plan, activePlan: string | undefined) {
     // 角色 → 主机 id（多出口方案的落地机各有角色：landing:<id>）
     hosts,
     status: planStatus(state, activePlan === plan.name),
+    ...(stateCorrupt ? { stateCorrupt: true, stateError: CORRUPT_STATE_MSG } : {}),
     updatedAt,
   };
 }
@@ -125,14 +137,17 @@ export function registerStateRoutes(router: Router, deps: UiDeps): void {
       throw new HttpError(409, 'E_PLAN_INVALID', err instanceof Error ? err.message : String(err));
     }
     let state: DeploymentState | null = null;
+    let stateCorrupt = false;
     try {
       state = deps.env.deployments.load(refFor(plan, scheme));
     } catch {
-      // state.json 损坏：与 planView 一致按“还没部署”处理，页面仍能打开（才能从界面还原）
+      // state.json 损坏：按“还没部署”处理，页面仍能打开并提示可从界面还原
+      stateCorrupt = true;
     }
     json(200, {
       plan,
       status: planStatus(state, deps.runs.activeRun()?.plan === plan.name),
+      ...(stateCorrupt ? { stateCorrupt: true, stateError: CORRUPT_STATE_MSG } : {}),
       overview: buildOverview(plan, scheme, hostsById({ hosts: deps.env.hosts }, plan)),
     });
   });
