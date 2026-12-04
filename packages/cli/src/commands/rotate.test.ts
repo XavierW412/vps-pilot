@@ -150,6 +150,28 @@ describe('planFromState / resolveRotateTarget', () => {
     expect(target.state.steps['main:single-3xui/add-inbound']?.status).toBe('ok');
   });
 
+  it('部署开了 CDN 但找不到计划文件时明确报错（不静默跳过）', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vp-rot-cli-'));
+    const env = makeEnv(dir);
+    env.hosts.upsert({
+      id: 'h1',
+      address: '203.0.113.1',
+      sshPort: 22,
+      username: 'root',
+      auth: 'password',
+      createdAt: '',
+    });
+    env.deployments.save(
+      stateOf({
+        steps: {
+          ...stateOf().steps,
+          'main:single-3xui/add-cdn-inbound': { status: 'ok', at: '' },
+        },
+      }),
+    );
+    expect(() => resolveRotateTarget(env, 'h1')).toThrow(/计划文件/);
+  });
+
   it('找不到计划或主机时明确报错', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'vp-rot-cli-'));
     const env = makeEnv(dir);

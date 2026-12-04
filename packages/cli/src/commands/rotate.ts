@@ -94,6 +94,32 @@ export function resolveRotateTarget(env: Env, name: string): RotateTarget {
     throw new Error(`主机 ${host.id} 上没有 single-3xui 的部署记录，先部署再用 rotate`);
   }
   const scheme = loadScheme(state.schemeId);
+  // 单主机计划的状态也按主机存：找到那个计划才能拿到准确的 features（例如 CDN 备用入口）
+  const owner = env.plans.list().find((pl) => {
+    try {
+      const s = loadScheme(pl.scheme);
+      if (s.def.id !== state.schemeId) return false;
+      const ref = refFor(pl, s);
+      return 'hostId' in ref && ref.hostId === host.id;
+    } catch {
+      return false;
+    }
+  });
+  if (owner) {
+    const ownerScheme = loadScheme(owner.scheme);
+    const ref = refFor(owner, ownerScheme);
+    const ownerState = env.deployments.load(ref);
+    if (ownerState) {
+      return { plan: owner, scheme: ownerScheme, ref, state: ownerState };
+    }
+  }
+  // 没有计划文件：只能用部署状态还原一个计划（features 只能按状态推断）
+  if (hasCdnStep(state)) {
+    throw new Error(
+      `主机 ${host.id} 的部署开了 CDN 备用入口，但没找到对应的计划文件（域名等配置在计划里）：` +
+        '请用计划名调用 rotate，或先恢复计划文件',
+    );
+  }
   return {
     plan: planFromState(state, host.id),
     scheme,
@@ -101,6 +127,13 @@ export function resolveRotateTarget(env: Env, name: string): RotateTarget {
     state,
     hostId: host.id,
   };
+}
+
+/** 部署状态里有没有跑过 CDN 入站（说明这台机器开了 CDN 备用入口）。 */
+export function hasCdnStep(state: DeploymentState): boolean {
+  return Object.entries(state.steps).some(
+    ([key, s]) => key.endsWith('/add-cdn-inbound') && s.status === 'ok',
+  );
 }
 
 /** 要轮换哪些凭据：--only 指定的就是凭据种类；没指定时轮换节点凭据（面板要显式要求）。 */
