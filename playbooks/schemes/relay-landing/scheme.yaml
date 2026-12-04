@@ -1,5 +1,5 @@
 id: relay-landing
-version: 0.6.3
+version: 0.6.4
 title: 中转 + 落地（nftables 转发 + VLESS Reality）
 description: |
   落地机部署 3x-ui + VLESS Reality + Hysteria2（UDP）；中转机用 nftables 把端口（TCP + UDP）四层转发到落地机。
@@ -12,7 +12,7 @@ hosts: [relay, landing]
 
 # 这个方案的剧本目前真正实现了什么；入口、向导选项、总览都按它过滤。
 capabilities:
-  features: [cdn, relayOwnNode, hy2PortHopping]
+  features: [cdn, relayOwnNode, hy2PortHopping, ipv6]
   protocols: [reality, hysteria2, cdn-xhttp]
 
 inputs:
@@ -126,9 +126,11 @@ pipeline:
       - use: single-3xui/add-inbound
         with:
           inboundPort: ${inputs.landingPort}
+          ipv6: ${features.ipv6}
       - use: single-3xui/add-hysteria2
         with:
           inboundPort: ${inputs.landingPort}
+          ipv6: ${features.ipv6}
       - use: single-3xui/hy2-port-hopping
         when: ${features.hy2PortHopping}
         with:
@@ -136,6 +138,7 @@ pipeline:
           enabled: ${features.hy2PortHopping}
           allowDirect: ${exit.direct}
           hopRange: ${exit.hy2HopRange?}
+          ipv6: ${features.ipv6}
       # CDN 备用入口：local 步骤在 landing 阶段里照常执行（ctx 是落地机角色），证书 / 私钥只进落地机的脚本
       - use: single-3xui/cdn-prepare
         when: ${exit.cdn}
@@ -161,15 +164,18 @@ pipeline:
       - use: single-3xui/add-inbound
         with:
           inboundPort: ${inputs.relayOwnPort}
+          ipv6: ${features.ipv6}
       - use: single-3xui/add-hysteria2
         with:
           inboundPort: ${inputs.relayOwnPort}
+          ipv6: ${features.ipv6}
       - use: single-3xui/hy2-port-hopping
         when: ${features.hy2PortHopping}
         with:
           inboundPort: ${inputs.relayOwnPort}
           enabled: ${features.hy2PortHopping}
           hopRange: ${plan.hy2HopRange?}
+          ipv6: ${features.ipv6}
       - use: single-3xui/xray-hardening
         with:
           inboundPort: ${inputs.relayOwnPort}
@@ -278,3 +284,4 @@ pipeline:
           ownRole: relay
           ownPortInput: relayOwnPort
           cdnEnabled: ${features.cdn}
+          ipv6Enabled: ${features.ipv6}

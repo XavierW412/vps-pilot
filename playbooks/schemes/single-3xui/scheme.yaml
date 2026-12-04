@@ -1,5 +1,5 @@
 id: single-3xui
-version: 0.9.3
+version: 0.9.4
 title: 单机 3x-ui（VLESS + Reality + Vision）
 description: |
   一台全新的 Ubuntu / Debian VPS：基线备份、系统更新与初始化、优化、fail2ban、安装 3x-ui，创建 VLESS + Reality + Vision 入站
@@ -9,7 +9,7 @@ hosts: [main]
 
 # 这个方案的剧本目前真正实现了什么；入口、向导选项、总览都按它过滤。
 capabilities:
-  features: [cdn, hy2PortHopping]
+  features: [cdn, hy2PortHopping, ipv6]
   protocols: [reality, hysteria2, cdn-xhttp]
 
 inputs:
@@ -127,6 +127,7 @@ pipeline:
     estimateSec: 10
     with:
       inboundPort: ${inputs.inboundPort}
+      ipv6: ${features.ipv6}
   - step: add-hysteria2
     title: 创建 Hysteria2 入站（UDP，自签证书 + 指纹钉扎）
     script: steps/add-hysteria2.sh
@@ -135,6 +136,7 @@ pipeline:
     estimateSec: 12
     with:
       inboundPort: ${inputs.inboundPort}
+      ipv6: ${features.ipv6}
   - step: hy2-port-hopping
     title: 配置 Hysteria2 UDP 端口跳跃（nftables redirect）
     script: steps/hy2-port-hopping.sh
@@ -145,6 +147,7 @@ pipeline:
     with:
       inboundPort: ${inputs.inboundPort}
       hopRange: ${plan.hy2HopRange?}
+      ipv6: ${features.ipv6}
   # CDN 备用入口（features.cdn）：本地申请证书 / 创建 DNS → 出口机写证书并建入站；放在 xray 加固之前，让嗅探 / 规则覆盖新入站
   - step: cdn-prepare
     title: Cloudflare：DNS 记录 + Origin CA 证书（本地）
@@ -211,3 +214,4 @@ pipeline:
     with:
       inboundPort: ${inputs.inboundPort}
       cdnEnabled: ${features.cdn}
+      ipv6Enabled: ${features.ipv6}

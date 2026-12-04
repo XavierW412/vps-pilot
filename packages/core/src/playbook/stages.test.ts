@@ -82,10 +82,16 @@ describe('relay-landing 正式方案', () => {
     expect(
       land?.scriptFile?.endsWith(join('schemes', 'single-3xui', 'steps', 'add-inbound.sh')),
     ).toBe(true);
-    expect(land?.withRaw).toEqual({ inboundPort: '${inputs.landingPort}' });
+    expect(land?.withRaw).toEqual({
+      inboundPort: '${inputs.landingPort}',
+      ipv6: '${features.ipv6}',
+    });
     expect(land?.origin.id).toBe('single-3xui');
     const own = s.stages[2]?.steps.find((x) => x.key === 'single-3xui/add-inbound');
-    expect(own?.withRaw).toEqual({ inboundPort: '${inputs.relayOwnPort}' });
+    expect(own?.withRaw).toEqual({
+      inboundPort: '${inputs.relayOwnPort}',
+      ipv6: '${features.ipv6}',
+    });
     const hard = s.stages[1]?.steps.find((x) => x.key === 'single-3xui/xray-hardening');
     expect(hard?.withRaw).toEqual({ inboundPort: '${inputs.landingPort}' });
     const lock = s.stages[1]?.steps.find((x) => x.key === 'single-3xui/install-3xui');

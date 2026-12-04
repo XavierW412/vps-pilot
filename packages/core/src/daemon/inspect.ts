@@ -54,33 +54,46 @@ export type ProbeFn = (
 ) => Promise<TargetResult>;
 
 /** 真实探测：Reality = TCP + TLS（不验证证书）；CDN = TCP + TLS（验证）+ HTTP；SSH = 仅 TCP；hy2 不探测。 */
-export const probeTarget: ProbeFn = async (t, timeoutMs, signal) => {
-  const at = new Date().toISOString();
-  const res = (kind: TargetResult['kind'], detail: string): TargetResult => ({ at, kind, detail });
-  if (signal?.aborted) return res('skipped', '已中断');
-  if (t.kind === 'hysteria2') return res('skipped', 'UDP 入口无法从本机检测');
-  const tcp = await tcpProbe(t.host, t.port, timeoutMs, undefined, signal);
-  if (signal?.aborted) return res('skipped', '已中断');
-  if (tcp !== 'ok') return res(classifyError(tcp), `TCP 连接失败：${tcp}`);
-  if (t.kind === 'ssh') return res('ok', 'TCP 连接成功');
-  const sni = t.sni ?? t.host;
-  const tls = await tlsProbe(t.host, t.port, sni, timeoutMs, {
-    verify: t.kind === 'cdn',
-    signal,
-  });
-  if (signal?.aborted) return res('skipped', '已中断');
-  if (!tls.ok) return res(classifyError(tls.detail), tls.detail);
-  if (t.kind === 'cdn') {
-    const http = await httpProbe(t.host, t.port, sni, timeoutMs, { signal });
+export function createProbeTarget(tcpFn: typeof tcpProbe = tcpProbe): ProbeFn {
+  return async (t, timeoutMs, signal) => {
+    const at = new Date().toISOString();
+    const res = (kind: TargetResult['kind'], detail: string): TargetResult => ({
+      at,
+      kind,
+      detail,
+    });
     if (signal?.aborted) return res('skipped', '已中断');
-    if (!http.ok) return res(classifyError(http.detail), http.detail);
-    return res('ok', `${tls.detail}；${http.detail}`);
-  }
-  if (t.kind === 'reality') {
-    return res('ok', `端口 + TLS 可达（未验证 Reality 密钥；${tls.detail}）`);
-  }
-  return res('ok', tls.detail);
-};
+    if (t.kind === 'hysteria2') return res('skipped', 'UDP 入口无法从本机检测');
+    const tcp = await tcpFn(t.host, t.port, timeoutMs, undefined, signal);
+    if (signal?.aborted) return res('skipped', '已中断');
+    if (tcp !== 'ok') {
+      if (isIP(t.host) === 6 && /^(ENETUNREACH|EHOSTUNREACH|EADDRNOTAVAIL)$/i.test(tcp)) {
+        return res('skipped', '本机无 IPv6 网络路由，跳过 IPv6 入口检测');
+      }
+      return res(classifyError(tcp), `TCP 连接失败：${tcp}`);
+    }
+    if (t.kind === 'ssh') return res('ok', 'TCP 连接成功');
+    const sni = t.sni ?? t.host;
+    const tls = await tlsProbe(t.host, t.port, sni, timeoutMs, {
+      verify: t.kind === 'cdn',
+      signal,
+    });
+    if (signal?.aborted) return res('skipped', '已中断');
+    if (!tls.ok) return res(classifyError(tls.detail), tls.detail);
+    if (t.kind === 'cdn') {
+      const http = await httpProbe(t.host, t.port, sni, timeoutMs, { signal });
+      if (signal?.aborted) return res('skipped', '已中断');
+      if (!http.ok) return res(classifyError(http.detail), http.detail);
+      return res('ok', `${tls.detail}；${http.detail}`);
+    }
+    if (t.kind === 'reality') {
+      return res('ok', `端口 + TLS 可达（未验证 Reality 密钥；${tls.detail}）`);
+    }
+    return res('ok', tls.detail);
+  };
+}
+
+export const probeTarget: ProbeFn = createProbeTarget();
 
 /** 可注入的参照点探测：任一参照点 TLS 握手成功返回 true。 */
 export type ReferenceProbeFn = (

@@ -55,6 +55,8 @@ export const FeaturesSchema = z
     relayOwnNode: z.boolean().default(false),
     /** Hysteria2 端口跳跃（默认关闭，遵守 D52） */
     hy2PortHopping: z.boolean().optional(),
+    /** IPv6 备用入口（默认关闭，D61） */
+    ipv6: z.boolean().optional(),
   })
   .strict();
 export type Features = z.infer<typeof FeaturesSchema>;
@@ -188,6 +190,7 @@ export function featuresTemplateValues(f: Features): Record<string, string> {
     cdn: String(f.cdn),
     relayOwnNode: String(f.relayOwnNode),
     hy2PortHopping: String(Boolean(f.hy2PortHopping)),
+    ipv6: String(Boolean(f.ipv6)),
   };
 }
 

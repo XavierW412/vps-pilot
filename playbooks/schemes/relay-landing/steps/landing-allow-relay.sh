@@ -89,15 +89,36 @@ allow__port_set() {
   printf '%s' "$out"
 }
 
-# allow__ruleset <中转机来源地址集合> <端口集合>
+# allow__ipv6_port_set：可选的直连 IPv6 放行端口集合（仅放行开启直连的端口，不放行仅中转的端口）
+allow__ipv6_port_set() {
+  local item out=""
+  local -a items
+  [[ -n "${WITH_ALLOW_IPV6_PORTS:-}" ]] || return 0
+  IFS=',' read -r -a items <<<"${WITH_ALLOW_IPV6_PORTS}"
+  for item in "${items[@]}"; do
+    item="${item// /}"
+    [[ -n "$item" ]] || continue
+    [[ "$item" =~ ^[0-9]+$ ]] || return 1
+    out="${out:+${out}, }${item}"
+  done
+  printf '%s' "$out"
+}
+
+# allow__ruleset <中转机来源地址集合> <端口集合> [直连 IPv6 放行端口集合]
 allow__ruleset() {
+  local srcs="$1" ports="$2" v6ports="${3:-}"
   cat <<EOT
 # 由 vps-pilot 生成（relay-landing/landing-allow-relay）
 table inet vps_pilot_landing {
   chain input {
     type filter hook input priority filter; policy accept;
-    meta l4proto { tcp, udp } th dport { ${2} } ip saddr { ${1} } accept
-    meta l4proto { tcp, udp } th dport { ${2} } drop
+    meta l4proto { tcp, udp } th dport { ${ports} } ip saddr { ${srcs} } accept
+EOT
+  if [[ -n "$v6ports" ]]; then
+    printf '    meta nfproto ipv6 meta l4proto { tcp, udp } th dport { %s } accept\n' "$v6ports"
+  fi
+  cat <<EOT
+    meta l4proto { tcp, udp } th dport { ${ports} } drop
   }
 }
 EOT
@@ -130,7 +151,7 @@ allow__direct_enabled() {
 }
 
 step_check() {
-  local srcs set
+  local srcs set v6set
   if allow__direct_enabled; then
     # 直连模式：限制表不该加载、服务不该启用、规则文件也该删掉
     # （少了任何一条，重启后限制表可能被重新加载回来，“允许直连”就静默变回“只允许中转”）
@@ -141,13 +162,14 @@ step_check() {
   fi
   srcs="$(allow__relay_set)" || return 1
   set="$(allow__port_set)" || return 1
-  [[ -n "$srcs" && -f "$ALLOW_NFT" && "$(cat "$ALLOW_NFT")" == "$(allow__ruleset "$srcs" "$set")" ]] &&
+  v6set="$(allow__ipv6_port_set)" || return 1
+  [[ -n "$srcs" && -f "$ALLOW_NFT" && "$(cat "$ALLOW_NFT")" == "$(allow__ruleset "$srcs" "$set" "$v6set")" ]] &&
     nft list table inet vps_pilot_landing >/dev/null 2>&1 &&
     systemctl is-enabled --quiet vps-pilot-landing-allow
 }
 
 step_apply() {
-  local srcs set ip tmp_dir tmp_nft
+  local srcs set v6set ip tmp_dir tmp_nft
   if allow__direct_enabled; then
     # 允许直连：撤掉限制（节点端口对所有来源开放，中转机照常能连）
     systemctl stop vps-pilot-landing-allow >/dev/null 2>&1 || true
@@ -164,12 +186,13 @@ step_apply() {
   [[ -n "$ip" ]] || vp_fail E_ALLOW_RESOLVE "无法解析中转机地址：${WITH_RELAY_ADDRESS}"
   srcs="$(allow__relay_set)"
   set="$(allow__port_set)" || vp_fail E_ALLOW_PORTS "端口列表不合法：${WITH_PORTS:-（空）}"
+  v6set="$(allow__ipv6_port_set)" || vp_fail E_ALLOW_PORTS "IPv6 放行端口列表不合法：${WITH_ALLOW_IPV6_PORTS:-（空）}"
   allow__warn_mismatch "$ip"
   pkg_install nftables
   tmp_dir="$(dirname "$ALLOW_NFT")"
   mkdir -p "$ALLOW_DIR" "$tmp_dir"
   tmp_nft="$(mktemp "${tmp_dir}/.landing-allow.nft.XXXXXX")"
-  allow__ruleset "$srcs" "$set" >"$tmp_nft"
+  allow__ruleset "$srcs" "$set" "$v6set" >"$tmp_nft"
   if ! nft -c -f "$tmp_nft"; then
     rm -f "$tmp_nft"
     vp_fail E_ALLOW_NFT "nftables 规则校验失败"
@@ -198,6 +221,11 @@ step_verify() {
     vp_fail E_ALLOW_NOT_LOADED "放行规则没有加载"
   if ! grep -E 'l4proto \{ ?tcp, udp ?\}' <<<"$table" >/dev/null; then
     vp_fail E_ALLOW_NOT_LOADED "已加载的规则里没有同时覆盖 TCP 和 UDP 的限制"
+  fi
+  local v6set
+  v6set="$(allow__ipv6_port_set || true)"
+  if [[ -n "$v6set" ]] && ! grep -E 'meta nfproto ipv6 .*accept' <<<"$table" >/dev/null; then
+    vp_fail E_ALLOW_NOT_LOADED "已开启直连 IPv6 放行，但规则里缺少 IPv6 accept 规则"
   fi
   vp_fact landing_allow_relay "$(allow__relay_set)"
 }

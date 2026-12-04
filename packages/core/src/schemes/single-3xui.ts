@@ -7,6 +7,7 @@ import { buildXuiCdnInbound, type CdnNode, MIHOMO_XHTTP_MIN_VERSION } from '../e
 import {
   buildClientExits,
   buildClientExitsFrom,
+  type ClientEntrySpec,
   type ClientExitSpec,
   clientRulesFromLock,
   ENTRIES_FILE,
@@ -305,14 +306,20 @@ export function cdnNodeFor(
   };
 }
 
+function ipv6Of(ctx: RunContext, role: string): string | undefined {
+  const v6 = (ctx.state.facts[role]?.public_ipv6 ?? '').trim();
+  return v6 || undefined;
+}
+
 /**
  * 多出口（1 中转 + N 落地机）的客户端配置：
- * 每个出口一组，组里有「经中转」「直连」（允许时）「CDN 备用」（开了时）几个入口；
+ * 每个出口一组，组里有「经中转」「直连」（允许时）「IPv6 备用」（开启时）「CDN 备用」（开了时）几个入口；
  * 中转机自己的节点单独一组。
  */
 export function multiExitSpecs(
   ctx: RunContext,
   withParams: Record<string, string>,
+  warnings: string[] = [],
 ): ClientExitSpec[] {
   const exits = ctx.exits ?? [];
   const relayRole = ctx.relayRole;
@@ -321,6 +328,7 @@ export function multiExitSpecs(
   const specs: ClientExitSpec[] = [];
 
   const hopEnabled = isTruthy(ctx.features?.hy2PortHopping ?? 'false');
+  const ipv6Enabled = isTruthy(withParams.ipv6Enabled ?? ctx.features?.ipv6 ?? 'false');
 
   for (const ex of exits) {
     const sec = secretsOfRole(ctx, ex.role);
@@ -374,6 +382,32 @@ export function multiExitSpecs(
       );
       const hy2 = hysteria2NodeFor(ctx, reality, ex.role, exHop);
       entries.push({ kind: 'reality', label: '直连', reality, hysteria2: hy2 });
+
+      if (ipv6Enabled) {
+        const v6 = ipv6Of(ctx, ex.role);
+        if (v6) {
+          const realityV6 = realityNode(
+            ctx,
+            {},
+            {
+              server: v6,
+              port: String(landingPort),
+              exitRole: ex.role,
+              name: ex.spec.id,
+            },
+          );
+          const hy2V6 = hysteria2NodeFor(ctx, realityV6, ex.role, exHop);
+          entries.push({
+            kind: 'reality',
+            label: '直连 (IPv6)',
+            backup: true,
+            reality: realityV6,
+            hysteria2: hy2V6,
+          });
+        } else {
+          warnings.push(`出口 ${ex.spec.id} 开启了 IPv6 入口，但主机没有公网 IPv6，已跳过`);
+        }
+      }
     }
 
     // CDN 备用：不经中转，直接回源到这台落地机
@@ -400,6 +434,7 @@ export function multiExitSpecs(
       ownSec.realityPublicKey &&
       ownSec.realityShortId
     ) {
+      const ownHop = hopEnabled ? ctx.planHy2HopRange?.trim() || undefined : undefined;
       const reality = realityNode(
         ctx,
         {},
@@ -410,12 +445,37 @@ export function multiExitSpecs(
           name: relayHost.id,
         },
       );
-      const hy2 = hysteria2NodeFor(
-        ctx,
-        reality,
-        relayRole,
-        hopEnabled ? ctx.planHy2HopRange?.trim() || undefined : undefined,
-      );
+      const hy2 = hysteria2NodeFor(ctx, reality, relayRole, ownHop);
+      const ownEntries: ClientEntrySpec[] = [
+        { kind: 'reality', label: '直连', reality, hysteria2: hy2 },
+      ];
+      if (ipv6Enabled) {
+        const v6 = ipv6Of(ctx, relayRole);
+        if (v6) {
+          const realityV6 = realityNode(
+            ctx,
+            {},
+            {
+              server: v6,
+              port: String(ownPort),
+              exitRole: relayRole,
+              name: relayHost.id,
+            },
+          );
+          const hy2V6 = hysteria2NodeFor(ctx, realityV6, relayRole, ownHop);
+          ownEntries.push({
+            kind: 'reality',
+            label: 'IPv6',
+            backup: true,
+            reality: realityV6,
+            hysteria2: hy2V6,
+          });
+        } else {
+          warnings.push(
+            `中转自有节点 ${relayHost.id} 开启了 IPv6 入口，但主机没有公网 IPv6，已跳过`,
+          );
+        }
+      }
       // 兜底防重名：避免中转自有节点组名与某个出口 id 冲突
       const usedIds = new Set(specs.map((s) => s.id));
       let ownId = relayHost.id;
@@ -428,7 +488,7 @@ export function multiExitSpecs(
       specs.push({
         id: ownId,
         name: ownName,
-        entries: [{ kind: 'reality', label: '直连', reality, hysteria2: hy2 }],
+        entries: ownEntries,
       });
     }
   }
@@ -437,7 +497,8 @@ export function multiExitSpecs(
 
 /** 多出口的导出（写到输出目录，返回 ok）。 */
 export async function exportMulti(ctx: RunContext, withParams: Record<string, string>) {
-  const specs = multiExitSpecs(ctx, withParams);
+  const warnings: string[] = [];
+  const specs = multiExitSpecs(ctx, withParams, warnings);
   if (!specs.length) return failed('E_EXPORT', '没有可导出的入口');
   const exits = buildClientExitsFrom(specs);
   const entries = exits.flatMap((e) => e.entries);
@@ -458,7 +519,6 @@ export async function exportMulti(ctx: RunContext, withParams: Record<string, st
   for (const [name, content] of Object.entries(files)) {
     writeFileSync(join(ctx.outputsDir, name), content, { mode: 0o600 });
   }
-  const warnings: string[] = [];
   for (const e of exits) {
     const kinds = e.entries.map((x) => x.name).join('、');
     warnings.push(`出口 ${e.name}：${kinds}`);
@@ -499,23 +559,34 @@ registerLocalAction('export-reality', async (ctx, _step, withParamsIn) => {
     ...(nodes.length > 1 ? [withParams.ownRole as string] : []),
   ];
   const missingHy2: string[] = [];
+  const missingIpv6: string[] = [];
   const hopEnabled = isTruthy(ctx.features?.hy2PortHopping ?? 'false');
+  const ipv6Enabled = isTruthy(withParams.ipv6Enabled ?? ctx.features?.ipv6 ?? 'false');
+  const hopRange = hopEnabled ? ctx.planHy2HopRange?.trim() || undefined : undefined;
   const specs: ExitSpec[] = nodes.map((reality, i) => {
     const role = roles[i] as string;
-    const hy2 = hasHysteria2(ctx)
-      ? hysteria2NodeFor(
-          ctx,
-          reality,
-          role,
-          hopEnabled ? ctx.planHy2HopRange?.trim() || undefined : undefined,
-        )
-      : undefined;
+    const hy2 = hasHysteria2(ctx) ? hysteria2NodeFor(ctx, reality, role, hopRange) : undefined;
     if (hasHysteria2(ctx) && !hy2) missingHy2.push(role);
+    let ipv6: ExitSpec['ipv6'];
+    // 非中转方案或中转自有节点（exitRole === connectRole）：可加 IPv6 直连备用入口
+    if (ipv6Enabled && (i > 0 || !ctx.relayRole)) {
+      const v6 = ipv6Of(ctx, role);
+      if (v6) {
+        const realityV6: RealityNode = { ...reality, server: v6 };
+        const hy2V6 = hasHysteria2(ctx)
+          ? hysteria2NodeFor(ctx, realityV6, role, hopRange)
+          : undefined;
+        ipv6 = { reality: realityV6, hysteria2: hy2V6 };
+      } else {
+        missingIpv6.push(role);
+      }
+    }
     return {
       id: role,
       name: i === 0 ? base : relayExitName(base),
       reality,
       hysteria2: hy2,
+      ...(ipv6 ? { ipv6 } : {}),
       cdn: i === 0 ? cdnNode : undefined,
     };
   });
@@ -542,6 +613,9 @@ registerLocalAction('export-reality', async (ctx, _step, withParamsIn) => {
   const warnings = missingHy2.map(
     (role) => `没有找到角色 ${role} 的 Hysteria2 证书事实或密码，未导出该出口的 Hysteria2 节点`,
   );
+  for (const role of missingIpv6) {
+    warnings.push(`角色 ${role} 开启了 IPv6 入口，但主机没有公网 IPv6（public_ipv6），已跳过`);
+  }
   if (cdnWanted && !cdnNode)
     warnings.push('没有找到 CDN 入口的域名事实或密钥，未导出 CDN 备用节点');
   if (cdnNode) {

@@ -159,7 +159,7 @@ export type Stage = z.infer<typeof StageSchema>;
 /** 方案当前的剧本真正实现了哪些可选配置与协议（P3/P4 加剧本时再打开）。 */
 export const CapabilitiesSchema = z
   .object({
-    features: z.array(z.enum(['cdn', 'relayOwnNode', 'hy2PortHopping'])).default([]),
+    features: z.array(z.enum(['cdn', 'relayOwnNode', 'hy2PortHopping', 'ipv6'])).default([]),
     protocols: z.array(z.enum(['reality', 'hysteria2', 'cdn-xhttp'])).default([]),
   })
   .strict();

@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { MIHOMO_XHTTP_MIN_VERSION } from './cdn.js';
 import type { ClientExit } from './client.js';
 import { MIHOMO_MLKEM_MIN_VERSION } from './reality.js';
@@ -39,6 +40,7 @@ export interface EntryFeatureFlags {
   hasReality: boolean;
   hasHysteria2: boolean;
   hasCdn: boolean;
+  hasIpv6: boolean;
 }
 
 export function entryFeatureFlags(exits: ClientExit[]): EntryFeatureFlags {
@@ -47,6 +49,7 @@ export function entryFeatureFlags(exits: ClientExit[]): EntryFeatureFlags {
     hasReality: entries.some((x) => x.kind === 'reality'),
     hasHysteria2: entries.some((x) => x.kind === 'hysteria2'),
     hasCdn: entries.some((x) => x.kind === 'cdn'),
+    hasIpv6: entries.some((x) => isIP(String(x.mihomo?.server ?? '')) === 6),
   };
 }
 
@@ -54,8 +57,9 @@ export type CompatTarget = 'mihomo' | 'sing-box' | 'shadowrocket' | 'readme';
 
 /** 按实际包含的协议特性生成对应客户端的版本兼容提示行。 */
 export function compatNotesFor(exits: ClientExit[], target: CompatTarget): string[] {
-  const { hasReality, hasHysteria2, hasCdn } = entryFeatureFlags(exits);
+  const { hasReality, hasHysteria2, hasCdn, hasIpv6 } = entryFeatureFlags(exits);
   const notes: string[] = [];
+  const ipv6Note = '含 IPv6 备用入口：需要客户端本地网络具备 IPv6 访问能力（出口仍固定仅 IPv4）';
 
   if (target === 'mihomo') {
     if (hasCdn) {
@@ -71,6 +75,7 @@ export function compatNotesFor(exits: ClientExit[], target: CompatTarget): strin
     if (hasHysteria2) {
       notes.push('Hysteria2 入口使用自签证书 SHA-256 指纹钉扎，需 Mihomo v1.18.0 或更新');
     }
+    if (hasIpv6) notes.push(ipv6Note);
     return notes;
   }
 
@@ -84,6 +89,7 @@ export function compatNotesFor(exits: ClientExit[], target: CompatTarget): strin
     if (hasCdn) {
       notes.push('CDN 备用入口使用 XHTTP，sing-box 暂不支持，本配置已自动忽略');
     }
+    if (hasIpv6) notes.push(ipv6Note);
     return notes;
   }
 
@@ -97,6 +103,7 @@ export function compatNotesFor(exits: ClientExit[], target: CompatTarget): strin
     if (hasCdn) {
       notes.push('CDN 备用入口使用 XHTTP，需 Shadowrocket 2.2.58 或更新版本');
     }
+    if (hasIpv6) notes.push(ipv6Note);
     return notes;
   }
 
@@ -116,5 +123,6 @@ export function compatNotesFor(exits: ClientExit[], target: CompatTarget): strin
       `CDN 备用 (XHTTP)：Mihomo ${MIHOMO_XHTTP_MIN_VERSION}+ / Shadowrocket 2.2.58+ / v2rayN 7.x+ / v2rayNG 1.9.x+（sing-box 不支持）`,
     );
   }
+  if (hasIpv6) notes.push(ipv6Note);
   return notes;
 }

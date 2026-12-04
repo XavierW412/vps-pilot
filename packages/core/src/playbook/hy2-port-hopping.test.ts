@@ -30,6 +30,7 @@ function makeHopCase(opts: {
   allowDirect?: string;
   ufwActive?: boolean;
   nftCheckFail?: boolean;
+  ipv6?: string;
   preExistingNft?: string;
   body: string;
 }) {
@@ -125,6 +126,7 @@ exit 0`,
       WITH_HOP_RANGE: opts.hopRange ?? '30000-30999',
       WITH_ENABLED: opts.enabled ?? 'true',
       WITH_ALLOW_DIRECT: opts.allowDirect ?? 'true',
+      ...(opts.ipv6 ? { WITH_IPV6: opts.ipv6 } : {}),
     },
   });
   return { status: r.status, out: r.stdout, err: r.stderr, nftFile, unitFile, stateDir, dir };
@@ -144,6 +146,29 @@ describe.skipIf(!hasBash)('hy2-port-hopping.sh 与 relay-forward / reset 兼容 
       '30000-30999',
     );
     expect(r.out).toContain('::fact::hy2_hop_range=30000-30999');
+  });
+
+  it('开启 IPv6（WITH_IPV6=true）时规则同时包含 ipv4 与 ipv6 的 redirect；默认不含 ipv6', () => {
+    const on = makeHopCase({ ipv6: 'true', body: 'step_apply && step_verify && step_check' });
+    expect(on.status, `${on.out}\n${on.err}`).toBe(0);
+    const nftOn = readFileSync(on.nftFile, 'utf8');
+    expect(nftOn).toContain('meta nfproto ipv4 udp dport 30000-30999 redirect to :24000');
+    expect(nftOn).toContain('meta nfproto ipv6 udp dport 30000-30999 redirect to :24000');
+
+    const off = makeHopCase({ body: 'step_apply && step_verify && step_check' });
+    expect(off.status, `${off.out}\n${off.err}`).toBe(0);
+    expect(readFileSync(off.nftFile, 'utf8')).not.toContain('nfproto ipv6');
+  });
+
+  it('scheme.yaml 的三处 hy2-port-hopping 都把 features.ipv6 传给步骤', () => {
+    for (const f of ['single-3xui', 'relay-landing']) {
+      const text = readFileSync(join(playbooksDir(), 'schemes', f, 'scheme.yaml'), 'utf8');
+      const blocks = text
+        .split(/(?=\n\s*- (?:step|use): )/)
+        .filter((b) => b.includes('hy2-port-hopping'));
+      expect(blocks.length).toBeGreaterThan(0);
+      for (const b of blocks) expect(b).toContain('ipv6: ${features.ipv6}');
+    }
   });
 
   it('nft -c 校验失败时保留原有 hy2-hop.nft 不破坏现网', () => {
