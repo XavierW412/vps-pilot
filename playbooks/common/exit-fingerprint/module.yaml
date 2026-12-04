@@ -1,7 +1,7 @@
 id: common/exit-fingerprint
-version: 1.0.0
+version: 1.1.0
 title: 出口机指纹
-description: 让出口机自己发出的包 TTL / hop limit（默认值 64 的 TCP / UDP 包）为 128 并关闭 TCP 时间戳，减少“代理出口是 Linux”的特征。只用于出口机（落地机），不用于中转机。
+description: 让出口机自己发出的包 TTL / hop limit（默认值 64 的 TCP / UDP 包）为 128、关闭 TCP 时间戳并调整 TCP 窗口缩放因子（wscale = 8），减少“代理出口是 Linux”的特征。只用于出口机（落地机），不用于中转机。
 params:
   exitHost:
     description: 这台主机是否是出口机。false 时整个模块不适用（供 relay-landing 在中转机上传入 false）；中转机不要用本模块
