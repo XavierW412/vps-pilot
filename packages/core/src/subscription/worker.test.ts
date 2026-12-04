@@ -447,6 +447,17 @@ describe('subscription worker', () => {
         uaKind: string;
       }>;
       expect(logs[0]?.uaKind).toBe('links');
+
+      // 未知 ?format=foo 且 UA 为 sing-box、无 singBox 时应视同未显式指定格式，回退 links（不报 404）
+      const unknownFmtKv = memoryKv(noSingSeed);
+      const unknownFmtRes = await run(
+        new Request(`https://sub.example.com/${TOKEN}?format=foo`, {
+          headers: { 'User-Agent': 'sing-box/1.12.0' },
+        }),
+        unknownFmtKv.kv,
+      );
+      expect(unknownFmtRes.status).toBe(200);
+      expect(await unknownFmtRes.text()).toBe(SAMPLE_TARGET.linksBase64);
     }
   });
 });

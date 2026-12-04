@@ -316,17 +316,25 @@ describe('outputs', () => {
     expect(infoText).not.toContain('PRIVATE-KEY-DEMO');
     expect(infoText).not.toContain('PANEL-SECRET-PW');
     const info = JSON.parse(infoText) as {
-      hosts: Array<{ id: string; hasVaultPrivateKey: boolean; hostKeyFingerprint?: string }>;
+      hosts: Array<{
+        id: string;
+        hasVaultPrivateKey: boolean;
+        hostKeyFingerprint?: string;
+        ports: Array<{ proto: string; port: number; purpose: string }>;
+      }>;
       compat: Array<{ feature: string }>;
     };
     expect(info.hosts[0]).toMatchObject({
       id: 'solo',
       hasVaultPrivateKey: true,
     });
+    expect(info.hosts[0]?.ports.find((p) => p.proto === 'TCP' && p.port === 22)?.purpose).toBe(
+      'SSH',
+    );
     expect(info.hosts[0]?.hostKeyFingerprint).toMatch(/^SHA256:/);
     expect(info.compat.length).toBeGreaterThan(0);
 
-    // 2. ZIP：不带私钥直接下载（PK 头），不含私钥内容
+    // 2. ZIP：不带私钥直接下载（PK 头），不含私钥内容与内部 entries.json
     const zipPublic = await h.client.api('/api/plans/home/server-info/zip', {
       method: 'POST',
       json: { includePrivateKeys: false },
@@ -336,6 +344,7 @@ describe('outputs', () => {
     const pubBuf = Buffer.from(await zipPublic.arrayBuffer());
     expect(pubBuf.subarray(0, 2).toString('ascii')).toBe('PK');
     expect(pubBuf.toString('utf8')).not.toContain('PRIVATE-KEY-DEMO');
+    expect(pubBuf.toString('utf8')).not.toContain('entries.json');
 
     // 3. ZIP 含私钥：缺 confirm -> 409；带 confirm -> 200
     const zipNoConf = await h.client.api('/api/plans/home/server-info/zip', {
@@ -609,7 +618,7 @@ describe('hosts（假 SSH）', () => {
     expect((await c.api('/api/hosts/none', { method: 'DELETE' })).status).toBe(404);
   });
 
-  it('GET /api/state：vault-key 主机如实返回 auth=vault-key，且不含私钥', async () => {
+  it('GET /api/state：vault-key 主机如实返回 auth=vault-key，透出 expiresAt 且不含私钥', async () => {
     const c = await start();
     const env = c.srv.deps.env;
     env.hosts.upsert({
@@ -618,12 +627,49 @@ describe('hosts（假 SSH）', () => {
       sshPort: 22,
       username: 'root',
       auth: 'vault-key',
+      expiresAt: '2027-01-15',
       createdAt: '',
     });
     await env.vault.set(hostSecretKeys.sshPrivateKey('vk2'), 'PRIVATE-KEY-BODY');
     const text = await (await c.api('/api/state')).text();
     expect(text).not.toContain('PRIVATE-KEY-BODY');
-    const st = JSON.parse(text) as { hosts: { id: string; auth: string }[] };
-    expect(st.hosts.find((h) => h.id === 'vk2')?.auth).toBe('vault-key');
+    const st = JSON.parse(text) as {
+      hosts: { id: string; auth: string; expiresAt: string | null }[];
+    };
+    expect(st.hosts.find((h) => h.id === 'vk2')).toMatchObject({
+      auth: 'vault-key',
+      expiresAt: '2027-01-15',
+    });
+  });
+
+  it('POST /api/plans/:name/server-info/key/:hostId：计划拓扑不合法返回 409 E_PLAN_INVALID', async () => {
+    const c = await start();
+    const env = c.srv.deps.env;
+    env.plans.save({
+      schemaVersion: 2,
+      name: 'bad-relay',
+      topology: 'relay',
+      scheme: 'relay-landing',
+      features: { cdn: false, relayOwnNode: false },
+      hosts: { main: 'solo' },
+      exits: [{ id: 'e1', host: 'solo', relayPort: '24001', direct: 'false', cdn: 'false' }],
+      systemState: { solo: 'fresh' },
+      security: {
+        sshKeyLogin: false,
+        disablePassword: false,
+        sshPort: 22,
+        fail2ban: false,
+        firewall: false,
+      },
+      inputs: {},
+      options: { agent: false, agentConfirm: true },
+    });
+    const res = await c.api('/api/plans/bad-relay/server-info/key/solo', {
+      method: 'POST',
+      json: { confirm: true },
+    });
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { error: { code: string } };
+    expect(body.error.code).toBe('E_PLAN_INVALID');
   });
 });

@@ -371,7 +371,7 @@ describe('CloudflareClient', () => {
     expect(okWorkersDns.created).toBe(true);
   });
 
-  it('ensureWorkerCustomDomain：集合端点用 POST 创建（PUT 是按 id 更新，写错方法会报错）', async () => {
+  it('ensureWorkerCustomDomain：使用 PUT 绑定域名（写错方法会报错）', async () => {
     const cf = fakeCloudflare();
     await new CloudflareClient('tok', cf.f).ensureWorkerCustomDomain(
       'acc1',
@@ -382,7 +382,29 @@ describe('CloudflareClient', () => {
     const createCall = cf.calls.find(
       (x) => x.path === '/accounts/acc1/workers/domains' && x.method !== 'GET',
     );
-    expect(createCall?.method).toBe('POST');
+    expect(createCall?.method).toBe('PUT');
+  });
+
+  it('checkWorkerCustomDomain：查 DNS 记录返回 403 时提示 DNS:Edit 权限', async () => {
+    const secret = 'cf-super-secret-token';
+    const fetchMock = async (url: string) => {
+      if (url.includes('/workers/domains')) {
+        return new Response(JSON.stringify({ success: true, result: [] }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          success: false,
+          errors: [{ code: 10000, message: 'Authentication error' }],
+        }),
+        { status: 403 },
+      );
+    };
+    const eDns = await new CloudflareClient(secret, fetchMock)
+      .checkWorkerCustomDomain('acc1', 'zone1', 'sub.example.com', 'vps-pilot-sub')
+      .catch((e) => e);
+    expect(eDns.code).toBe('E_CF_PERMISSION');
+    expect(eDns.message).toContain('DNS:Edit');
+    expect(eDns.message).not.toContain(secret);
   });
 
   it('Workers / KV / Custom Domain 403 给出精确中文权限提示且不含 Token', async () => {

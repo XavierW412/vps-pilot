@@ -19,6 +19,7 @@ import {
   type Plan,
   renderServerInfo,
   renderSshConfigBlock,
+  sshPortFor,
   type ZipEntry,
 } from '@vps-pilot/core';
 import QRCode from 'qrcode';
@@ -149,11 +150,17 @@ export async function collectPlanDeliveryInfo(
     if (!host) continue;
     const rp = portsByRole[role] ?? { tcp: [], udp: [], cloudflareOnly: [] };
     const cfSet = new Set(rp.cloudflareOnly);
+    const hostSshPort = sshPortFor(plan.security, host.id);
     const ports: DeliveryPort[] = [
       ...rp.tcp.map((port) => ({
         proto: 'TCP' as const,
         port,
-        purpose: cfSet.has(port) ? 'CDN 回源（只需对 Cloudflare 开放）' : '节点入站',
+        purpose:
+          port === hostSshPort || port === host.sshPort
+            ? 'SSH'
+            : cfSet.has(port)
+              ? 'CDN 回源（只需对 Cloudflare 开放）'
+              : '节点入站',
       })),
       ...rp.udp.map((port) => ({
         proto: 'UDP' as const,
@@ -260,7 +267,7 @@ export async function buildServerInfoZip(
 
   if (existsSync(outputsDir)) {
     for (const d of readdirSync(outputsDir, { withFileTypes: true })) {
-      if (!d.isFile() || d.name.startsWith('.')) continue;
+      if (!d.isFile() || d.name.startsWith('.') || d.name === 'entries.json') continue;
       zipEntries.push({
         name: `${DELIVERY_DIRS.clients}/${d.name}`,
         data: readFileSync(join(outputsDir, d.name)),
