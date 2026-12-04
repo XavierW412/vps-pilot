@@ -74,7 +74,7 @@
 
 - ✅ #63 **N4-1**〔强〕计划 3.1：从 `feat/cf-subscription` 切新分支 `feat/n4-1-subscription`（**不要动** `~/workspace/wps_proxy-cf-sub` 那个 worktree，自己另开 worktree），变基到最新 main，解决冲突；订阅内容改用最新模板（Mihomo v3 + N2-1 的完整 sing-box）。
 - ✅ #63 **N4-2**〔强〕计划 3.2：独立审查（最多 3 轮）→ 开 PR → 合并。不要真的部署 Cloudflare Worker。
-- ⬜ **N4-3**〔强〕N3 / N4 总审高/中问题修复（详见 `docs/specs/n5-n6.md` 第 0 节）：Cloudflare `ensureWorkerCustomDomain` 改 `PUT`（同步改 `fake-cloudflare` 与测试）、订阅目标键迁移同步更新 KV `tok:*` 且先写新键再删旧键、`sub status --logs` 输出设备日志与泄露告警、Web 部署后自动同步订阅、服务器信息 SSH 端口标注修正与 `hostView.expiresAt` 透出，并顺手清理 `state.ts` 409 / `entries.json` 排除 / `PERMISSION.dns` / `existing.accountId` / `explicitFormat` 校验。
+- ✅ #65 **N4-3**〔强〕N3 / N4 总审高/中问题修复（详见 `docs/specs/n5-n6.md` 第 0 节）：Cloudflare `ensureWorkerCustomDomain` 改 `PUT`（同步改 `fake-cloudflare` 与测试）、订阅目标键迁移同步更新 KV `tok:*` 且先写新键再删旧键、`sub status --logs` 输出设备日志与泄露告警、Web 部署后自动同步订阅、服务器信息 SSH 端口标注修正与 `hostView.expiresAt` 透出，并顺手清理 `state.ts` 409 / `entries.json` 排除 / `PERMISSION.dns` / `existing.accountId` / `explicitFormat` 校验。
 - ⏸ **节点 N4 结束**：停下，请维护者真机试订阅（计划 3.3），并确认是否继续进入 N5。
 
 ### 节点 N5：完美清单剩余项（规格见 `docs/specs/n5-n6.md` 第 1 节）
