@@ -192,6 +192,7 @@ describe('真实剧本', () => {
       'common/ssh-port/ssh-recheck',
       'common/ssh-port/confirm',
       'single-3xui/install-3xui',
+      'single-3xui/harden-3xui-service',
       'single-3xui/panel-lockdown',
       'single-3xui/reality-target',
       'single-3xui/add-inbound',

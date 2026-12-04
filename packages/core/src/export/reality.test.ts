@@ -99,8 +99,15 @@ describe('3x-ui 入站 JSON', () => {
       target: 'www.microsoft.com:443',
       serverNames: ['www.microsoft.com'],
       privateKey: 'PRIV',
+      // 留空会让新版 Xray 把最低客户端版本抬到 26.3.27，Mihomo / sing-box 会握手失败
+      minClientVer: '1.0.0',
       shortIds: ['abcd1234'],
       settings: { publicKey: 'PUBKEY', fingerprint: 'chrome' },
+    });
+    // routeOnly：嗅探域名只用于路由，不改写目标（fallback / BT 规则仍生效）
+    expect(JSON.parse(inbound.sniffing as string)).toMatchObject({
+      enabled: true,
+      routeOnly: true,
     });
   });
 });

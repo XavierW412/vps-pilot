@@ -1,7 +1,7 @@
 id: common/optimize
-version: 1.0.0
+version: 1.1.0
 title: 网络优化
-description: 开启 BBR + fq，设置适度的 TCP 参数。容器虚拟化下不适用，自动跳过。
+description: 开启 BBR + fq，按内存分档设置缓冲区与队列参数，并关闭 MPTCP。容器虚拟化下不适用，自动跳过。
 steps:
   - id: bbr
     title: 开启 BBR 拥塞控制

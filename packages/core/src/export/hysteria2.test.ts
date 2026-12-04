@@ -71,8 +71,12 @@ describe('buildXuiHysteria2Inbound', () => {
     expect(HY2_KEY_FILE).toBe('/etc/x-ui/vps-pilot-hy2/server.key');
   });
 
-  it('嗅探开启（http / tls / quic）', () => {
-    expect(sniffing).toMatchObject({ enabled: true, destOverride: ['http', 'tls', 'quic'] });
+  it('嗅探开启（http / tls / quic），域名只用于路由', () => {
+    expect(sniffing).toMatchObject({
+      enabled: true,
+      destOverride: ['http', 'tls', 'quic'],
+      routeOnly: true,
+    });
   });
 
   it('证书路径可覆盖', () => {

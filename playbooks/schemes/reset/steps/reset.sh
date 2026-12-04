@@ -36,6 +36,8 @@ OUR_FILES=(
   # common/cdn-allow：CDN 回源端口只放行 Cloudflare 网段
   /etc/vps-pilot/cdn-allow.nft
   /etc/systemd/system/vps-pilot-cdn-allow.service
+  # single-3xui/harden-3xui-service：3x-ui 服务的 systemd drop-in（自动重启 / OOM 保护 / 句柄上限）
+  /etc/systemd/system/x-ui.service.d/90-vps-pilot.conf
   # single-3xui/hy2-port-hopping：Hysteria2 UDP 端口跳跃
   /etc/vps-pilot/hy2-hop.nft
   /etc/systemd/system/vps-pilot-hy2-hop.service

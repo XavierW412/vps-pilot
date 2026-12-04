@@ -64,7 +64,8 @@ export function buildXuiRealityInbound(p: {
         target: `${p.target}:443`,
         serverNames: [p.target],
         privateKey: p.privateKey,
-        minClientVer: '',
+        // 留空时新版 Xray 默认要求客户端 >= 26.3.27，Mihomo / sing-box / 旧小火箭会握手失败
+        minClientVer: '1.0.0',
         maxClientVer: '',
         maxTimediff: 0,
         shortIds: [p.shortId],
@@ -83,7 +84,8 @@ export function buildXuiRealityInbound(p: {
       enabled: true,
       destOverride: ['http', 'tls', 'quic', 'fakedns'],
       metadataOnly: false,
-      routeOnly: false,
+      // routeOnly：嗅探出的域名只用于路由，不用它改写目标地址（避免影响 fallback / 出站）
+      routeOnly: true,
     }),
   };
 }

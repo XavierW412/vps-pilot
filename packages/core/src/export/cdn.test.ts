@@ -55,6 +55,8 @@ describe('CDN 导出', () => {
     expect(st.clients[0]).toMatchObject({ id: node.uuid, flow: '' });
     // 证书与私钥内容不在入站 JSON 里（只引用文件）
     expect(JSON.stringify(ib)).not.toContain('PRIVATE KEY');
+    // routeOnly：嗅探域名只用于路由，不改写目标
+    expect(JSON.parse(ib.sniffing as string)).toMatchObject({ enabled: true, routeOnly: true });
   });
 
   it('Mihomo 节点：network xhttp + xhttp-opts + client-fingerprint，tls / servername / alpn 在顶层', () => {
