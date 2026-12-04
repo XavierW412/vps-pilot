@@ -1,10 +1,11 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type EntriesFile, hostSecretKeys, loadScheme, PlanSchema, refFor } from '@vps-pilot/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   duoPlan,
   makeTestEnv,
+  readSse,
   runHarness,
   startTest,
   type TestClient,
@@ -122,21 +123,92 @@ describe('GET /api/plans/:name', () => {
     expect((await h.client.api('/api/plans/Bad_Name')).status).toBe(404);
   });
 
-  it('state.json 损坏：仍返回 200，status 与首页一致（按没有部署记录处理）', async () => {
+  it('state.json 损坏：仍返回 200，标记 stateCorrupt=true 且可通过 reset 清理', async () => {
     const h = await runHarness();
     clients.push(h.client);
     h.env.plans.save(unoPlan('broken'));
     const dir = join(h.env.dir, 'deployments', 'solo', 'uno2');
+    const stateFile = join(dir, 'state.json');
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'state.json'), '{ not json');
+    writeFileSync(stateFile, '{ not json');
+
     const r = await h.client.api('/api/plans/broken');
     expect(r.status).toBe(200);
-    const body = (await r.json()) as { status: string };
-    const st = (await (await h.client.api('/api/state')).json()) as {
-      plans: { name: string; status: string }[];
+    const body = (await r.json()) as {
+      status: string;
+      stateCorrupt?: boolean;
+      stateError?: string;
     };
-    expect(body.status).toBe(st.plans.find((p) => p.name === 'broken')?.status);
+    const st = (await (await h.client.api('/api/state')).json()) as {
+      plans: { name: string; status: string; stateCorrupt?: boolean; stateError?: string }[];
+    };
+    const summary = st.plans.find((p) => p.name === 'broken');
+    expect(body.status).toBe(summary?.status);
     expect(body.status).toBe('draft');
+    expect(body.stateCorrupt).toBe(true);
+    expect(summary?.stateCorrupt).toBe(true);
+    expect(body.stateError).toContain('state.json');
+    expect(summary?.stateError).toContain('state.json');
+
+    // 通过 POST /api/runs 执行还原并清理损坏的 state.json（runRoot 已内置 reset 方案）
+    const runRes = await h.client.api('/api/runs', {
+      method: 'POST',
+      json: { plan: 'broken', action: 'reset' },
+    });
+    expect(runRes.status).toBe(200);
+    const { runId } = (await runRes.json()) as { runId: string };
+    const sse = await readSse(await h.client.api(`/api/runs/${runId}/events`));
+    const end = sse.events.find((e) => e.t === 'run_end');
+    expect(end && 'ok' in end ? end.ok : false).toBe(true);
+    expect(existsSync(stateFile)).toBe(false);
+
+    const after = (await (await h.client.api('/api/plans/broken')).json()) as {
+      stateCorrupt?: boolean;
+    };
+    expect(after.stateCorrupt).toBeUndefined();
+  });
+
+  it('多主机计划 state.json 损坏：标记 stateCorrupt=true，还原完成后清理损坏文件', async () => {
+    const h = await runHarness();
+    clients.push(h.client);
+    h.env.plans.save(duoPlan('broken-duo'));
+    const stateFile = join(h.env.dir, 'deployments', '_plans', 'broken-duo', 'state.json');
+    mkdirSync(join(h.env.dir, 'deployments', '_plans', 'broken-duo'), { recursive: true });
+    writeFileSync(stateFile, '{ not json');
+
+    const r = await h.client.api('/api/plans/broken-duo');
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as {
+      status: string;
+      stateCorrupt?: boolean;
+      stateError?: string;
+    };
+    const st = (await (await h.client.api('/api/state')).json()) as {
+      plans: { name: string; status: string; stateCorrupt?: boolean; stateError?: string }[];
+    };
+    const summary = st.plans.find((p) => p.name === 'broken-duo');
+    expect(body.status).toBe('draft');
+    expect(summary?.status).toBe('draft');
+    expect(body.stateCorrupt).toBe(true);
+    expect(summary?.stateCorrupt).toBe(true);
+    expect(body.stateError).toContain('state.json');
+    expect(summary?.stateError).toContain('state.json');
+
+    const runRes = await h.client.api('/api/runs', {
+      method: 'POST',
+      json: { plan: 'broken-duo', action: 'reset' },
+    });
+    expect(runRes.status).toBe(200);
+    const { runId } = (await runRes.json()) as { runId: string };
+    const sse = await readSse(await h.client.api(`/api/runs/${runId}/events`));
+    const end = sse.events.find((e) => e.t === 'run_end');
+    expect(end && 'ok' in end ? end.ok : false).toBe(true);
+    expect(existsSync(stateFile)).toBe(false);
+
+    const after = (await (await h.client.api('/api/plans/broken-duo')).json()) as {
+      stateCorrupt?: boolean;
+    };
+    expect(after.stateCorrupt).toBeUndefined();
   });
 });
 

@@ -48,8 +48,19 @@ export function Home() {
             <Card
               key={p.name}
               title={p.name}
-              actions={<Badge tone={statusTone(p.status)}>{planStatusName(p.status)}</Badge>}
+              actions={
+                p.stateCorrupt && p.status !== 'running' ? (
+                  <Badge tone="bad">状态损坏</Badge>
+                ) : (
+                  <Badge tone={statusTone(p.status)}>{planStatusName(p.status)}</Badge>
+                )
+              }
             >
+              {p.stateCorrupt && (
+                <p class="small tone-bad">
+                  部署记录（state.json）已损坏，请进入详情页还原服务器以清理损坏状态。
+                </p>
+              )}
               <div class="kv">
                 <span>拓扑</span>
                 <span>{topologyName(p.topology)}</span>
