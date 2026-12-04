@@ -90,3 +90,7 @@
 - [x] 〔低〕`packages/core/src/cloudflare/client.ts:424` —— `checkWorkerCustomDomain` 查询 DNS 记录失败时的权限提示传入 `PERMISSION.workersRoutes` 而非 `PERMISSION.dns` —— 403 权限提示不够精确 —— 统帅总审 N3/N4（排入 N4-3） → #65
 - [x] 〔低〕`packages/core/src/subscription/service.ts:578` —— 旧 KV 复用未检查 `existing.accountId === accountId` —— 跨账号重初始化时若未触发前序校验可能混淆状态 —— 统帅总审 N3/N4（排入 N4-3） → #65
 - [ ] 〔低〕`packages/cli/src/commands/sub.ts:276,341` —— `sub list --logs` / `sub status --logs` 缺订阅 Token 时静默跳过日志拉取未给出提示 —— 用户误以为没有访问记录 —— 统帅总审 N3/N4
+
+### N5 完美清单剩余项
+
+- [ ] 〔低〕`playbooks/schemes/reset/README.md:28`、`playbooks/schemes/single-3xui/README.md:289` —— 仍沿用旧版描述（仅写恢复 `tcp_timestamps` 及 `90-vps-pilot-exit.conf` 路径） —— 文档措辞滞后（不影响脚本执行） —— #66 第 1 轮审查
