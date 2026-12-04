@@ -97,3 +97,9 @@
 - [ ] 〔低〕`playbooks/schemes/single-3xui/steps/hy2-port-hopping.sh:91-105` —— `hy2_hop__cleanup` 删除并移除整个 `fw-inbound-udp-range` 文件，与 `relay-forward.sh` 共用时单独停用可能误删出口 ufw 记录 —— 多出口中转机同时开 `relayOwnNode` 且单独重跑停用本步骤时丢失出口范围记录（重跑完整流程会补回） —— #67 第 1 轮审查
 - [ ] 〔低〕`playbooks/schemes/relay-landing/steps/relay-forward.sh:697-755` —— `step_verify` 未显式断言跳跃段 DNAT 规则与 ufw 放行（`step_check` 已检查） —— 仅 verify 断言不够细 —— #67 第 1 轮审查
 - [ ] 〔低〕`playbooks/schemes/single-3xui/steps/hy2-port-hopping.sh:144-166`、`packages/core/src/wizard/tree.ts` —— 新增错误码尚未补进 `single-3xui` README，且多出口 `relayOwnNode=false` 时向导仍保留计划级 `hy2HopRange` 提问 —— 仅文档/向导小体验 —— #67 第 1 轮审查
+- [ ] 〔低〕`playbooks/schemes/relay-landing/steps/landing-allow-relay.sh:92-105` —— `WITH_ALLOW_IPV6_PORTS` 在两份 `scheme.yaml` 里都没有传入，是死代码 —— 实际无故障（直连模式整张限制表被撤掉、不导出 IPv6 入口时也不受影响），但会让维护者误以为管线已接上 —— #68 第 1 轮审查
+- [ ] 〔低〕`packages/cli/src/commands/deploy.ts:183,281` —— 对所有 `backup` 入口都显示「（备用 / 慢速）」，IPv6 备用入口也被标成慢速，与 README 的「IPv6 备用入口」措辞不一致 —— 交付输出文案不准 —— #68 第 1 轮审查
+- [ ] 〔低〕`packages/core/src/daemon/targets.ts` —— `KIND_LABELS` 里 IPv4 / IPv6 的 Reality 都叫 `Reality`，巡检告警里分不清是哪个入口 —— 排错时不易定位 —— #68 第 1 轮审查
+- [ ] 〔低〕`packages/core/src/playbook/ipv6-entry.test.ts` —— 缺「开启 `features.ipv6` 但主机没有 `public_ipv6` 时只告警跳过」与「`targetsFromEntries` 解析方括号 IPv6 链接」的用例（实现本身看着是对的） —— 测试覆盖可再补强 —— #68 第 1 轮审查
+- [ ] 〔低〕`packages/core/src/export/client.ts:327,336`、`packages/core/src/export/shadowrocket.ts:42` —— Mihomo / sing-box 配置里保留 `ipv6: false` —— Mihomo 在 `ipv6: false` 下是否仍会拨 IPv6 字面量的代理服务器本地无法验证，需列入真机验证清单 —— #68 第 1 轮审查
+- [ ] 〔低〕`packages/core/src/schemes/relay-multi.test.ts:252-262` —— 「client-probe-direct 失败时只产生警告」用例先 `listen(0)` 再 `close` 取端口，该端口随即可能被并行测试占用 —— 并行跑全套测试时该用例偶发失败（2026-12-03 本地 `pnpm check` 出现过一次，重跑通过） —— 范围外发现（#68 实现方记录）
