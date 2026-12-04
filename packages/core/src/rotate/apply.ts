@@ -51,12 +51,17 @@ export async function applyRotation(input: ApplyRotationInput): Promise<ApplyRot
   const { vault, scheme, actions, runner } = input;
   const schemeId = scheme.def.id;
 
-  // 先把旧值都读出来（既能回滚，也能登记进脱敏器）
+  // 先生成新值：才知道一共要写哪些键（x25519 会连公钥一起产出），
+  // 这样旧值快照和回滚都覆盖到全部键，不会漏掉配对的公钥。
+  const freshValues: Record<string, string>[] = actions.map((action) =>
+    generateSecretValues(scheme.def.secrets, action.secretNames),
+  );
+
   const olds: Record<string, string>[] = [];
   const extraSecrets: Record<string, string> = {};
-  for (const action of actions) {
+  for (const [i, action] of actions.entries()) {
     const old: Record<string, string> = {};
-    for (const name of action.secretNames) {
+    for (const name of Object.keys(freshValues[i] as Record<string, string>)) {
       const value = await vault.get(deploySecretKey(action.hostId, schemeId, name));
       if (!value) continue;
       old[name] = value;
@@ -68,7 +73,7 @@ export async function applyRotation(input: ApplyRotationInput): Promise<ApplyRot
   const done: RotationAction[] = [];
   const fresh: Record<string, string> = {};
   for (const [i, action] of actions.entries()) {
-    const values = generateSecretValues(scheme.def.secrets, action.secretNames);
+    const values = freshValues[i] as Record<string, string>;
     const toSave: Record<string, string> = {};
     for (const [name, value] of Object.entries(values)) {
       toSave[deploySecretKey(action.hostId, schemeId, name)] = value;

@@ -103,9 +103,9 @@ SSH 与防火墙相关的选项由部署计划的 `security` 提供（模板 `${
 
 - **check**：`x-ui setting -getListen` 是 127.0.0.1；`x-ui setting -show` 里的端口、路径和本地保存的一致，且不是默认账号；面板正在 127.0.0.1 上监听。
 - **apply**：设置不一致就重新写入账号、密码、端口、路径；设置 `-listenIP 127.0.0.1`；重启 `x-ui`。
-- **强制重置凭据**（`WITH_FORCE_CREDENTIAL_RESET=true`，只有凭据轮换 `vps-pilot rotate` 会用）：check 直接判定为“需要重跑”，apply 只重写用户名与密码（不动端口与路径）。3x-ui v3.12.0 的 `setting` 子命令只认命令行参数（没有从 stdin 读密码的入口），密码会短暂出现在进程参数里；输出全部丢弃，不进日志。
+- **强制重置凭据**（`WITH_FORCE_CREDENTIAL_RESET=true`，只有凭据轮换 `vps-pilot rotate` 会用）：check 直接判定为“需要重跑”，apply 只重写用户名与密码（不动端口与路径），并**检查 x-ui 的输出**确认更新成功（`x-ui setting` 更新用户失败时仍然退出 0，只打印一行 `Failed to update…`；只看退出码会漏掉失败）→ `E_PANEL_CREDENTIALS`。3x-ui v3.12.0 的 `setting` 子命令只认命令行参数（没有从 stdin 读密码的入口），密码会短暂出现在进程参数里；输出只用来判断成败，不进日志。
 - **verify**：上面几项都满足，并且面板端口**没有**在任何非本地地址上监听。
-- **错误码**：`E_PANEL_LISTEN`、`E_PANEL_SETTINGS`、`E_PANEL_NOT_LISTENING`、`E_PANEL_EXPOSED`
+- **错误码**：`E_PANEL_LISTEN`、`E_PANEL_SETTINGS`、`E_PANEL_NOT_LISTENING`、`E_PANEL_EXPOSED`、`E_PANEL_CREDENTIALS`（强制重置凭据时 x-ui 没有确认更新）
 
 ### reality-target：检测伪装目标
 

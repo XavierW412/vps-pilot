@@ -82,6 +82,40 @@ describe('applyRotation', () => {
     expect(await vault.get(deploySecretKey('h1', schemeId, 'hy2Password'))).toBe('old-hy2-pw');
   });
 
+  it('失败回滚覆盖配对的公钥（不只是私钥）', async () => {
+    const vault = await makeVault();
+    await vault.set(deploySecretKey('h1', schemeId, 'realityPrivateKey'), 'old-priv');
+    await vault.set(deploySecretKey('h1', schemeId, 'realityPublicKey'), 'old-pub');
+    const runner: RotationRunner = { run: async () => ({ ok: false, message: '失败' }) };
+    const result = await applyRotation({
+      vault,
+      scheme,
+      actions: actions(['reality']),
+      runner,
+    });
+    expect(result.ok).toBe(false);
+    expect(await vault.get(deploySecretKey('h1', schemeId, 'realityPrivateKey'))).toBe('old-priv');
+    expect(await vault.get(deploySecretKey('h1', schemeId, 'realityPublicKey'))).toBe('old-pub');
+  });
+
+  it('重跑后状态为 satisfied 的步骤也算已启用（可以轮换）', async () => {
+    const vault = await makeVault();
+    const runner: RotationRunner = { run: async () => ({ ok: true }) };
+    const result = await applyRotation({
+      vault,
+      scheme,
+      actions: planRotation({
+        roles: ['main'],
+        hosts: { main: 'h1' },
+        steps: { 'main:single-3xui/add-inbound': { status: 'satisfied' } },
+        kinds: ['reality'],
+      }),
+      runner,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.done).toHaveLength(1);
+  });
+
   it('步骤参数会传给执行器（面板强制重置）', async () => {
     const vault = await makeVault();
     const seen: Array<Record<string, Record<string, string>> | undefined> = [];

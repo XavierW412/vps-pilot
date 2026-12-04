@@ -71,6 +71,9 @@ export function roleStepStatus(
   return undefined;
 }
 
+/** 步骤状态算“已启用”：跑成功或重跑时检查通过（satisfied）都算；skipped / failed 不算。 */
+const ENABLED_STATUSES = new Set(['ok', 'satisfied']);
+
 /** 该角色上启用的凭据种类（按上次部署的步骤状态判断）。 */
 export function enabledKindsFor(
   steps: Record<string, StepState>,
@@ -81,7 +84,7 @@ export function enabledKindsFor(
   for (const kind of ROTATE_KINDS) {
     const status = roleStepStatus(steps, roles, role, ROTATE_STEPS[kind]);
     // skipped / failed 都视为没启用（例如没开 CDN 时 add-cdn-inbound 是 skipped）
-    if (status === 'ok') out.push(kind);
+    if (status !== undefined && ENABLED_STATUSES.has(status)) out.push(kind);
   }
   return out;
 }

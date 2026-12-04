@@ -37,6 +37,15 @@ stub(
 esac
 if [ "$1" = "setting" ]; then
   echo "x-ui $*" >>"$STUB_DIR/xui.log"
+  case "$*" in
+    *-password*)
+      if [ -n "$XUI_FAIL_CREDENTIALS" ]; then
+        echo "Failed to update username and password: stub"
+      else
+        echo "Username and password updated successfully"
+      fi
+      ;;
+  esac
   exit 0
 fi
 exit 1`,
@@ -67,7 +76,9 @@ const BASEPATH = 'basepath';
 
 let caseNo = 0;
 
-function makeCase(opts: { force?: string; password?: string; username?: string } = {}) {
+function makeCase(
+  opts: { force?: string; password?: string; username?: string; failCredentials?: boolean } = {},
+) {
   const dir = join(root, `case-${caseNo++}`);
   const stubDir = join(dir, 'stub');
   mkdirSync(stubDir, { recursive: true });
@@ -100,6 +111,7 @@ function makeCase(opts: { force?: string; password?: string; username?: string }
         SECRET_PANEL_USERNAME: opts.username ?? 'paneluser',
         SECRET_PANEL_PASSWORD: opts.password ?? 'panelpassword',
         ...(opts.force ? { WITH_FORCE_CREDENTIAL_RESET: opts.force } : {}),
+        ...(opts.failCredentials ? { XUI_FAIL_CREDENTIALS: '1' } : {}),
       },
     });
     return { status: r.status, out: r.stdout, err: r.stderr };
@@ -139,6 +151,13 @@ describe.skipIf(!hasTools)('panel-lockdown：强制重置凭据', () => {
     // 只重置凭据：端口与路径不动
     expect(resets[0]).not.toContain('-port');
     expect(resets[0]).not.toContain('-webBasePath');
+  });
+
+  it('x-ui 没有确认更新（退出码仍是 0）时必须报错，不能静默通过', () => {
+    const c = makeCase({ force: 'true', failCredentials: true });
+    const r = c.run('step_apply');
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('E_PANEL_CREDENTIALS');
   });
 
   it('强制开关的值不是真时不强制（false / 空 / 乱写都不触发）', () => {

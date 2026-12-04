@@ -72,10 +72,15 @@ step_apply() {
   if lock__force_reset; then
     # 只重写凭据，不动端口与路径（面板的访问方式不变）。
     # 3x-ui v3.12.0 的 setting 子命令只认命令行参数（没有从 stdin 读密码的入口），
-    # 所以密码会短暂出现在进程参数里；输出全部丢弃，不进日志。
+    # 所以密码会短暂出现在进程参数里；输出只用来判断成败，不进日志。
+    # 注意：x-ui setting 更新用户失败时仍然退出 0（只打印一行 Failed to update…），
+    # 所以不能只看退出码，必须看输出里有没有成功的那一行。
     vp_log "强制重置面板凭据"
-    "$XUI_BIN" setting -username "$SECRET_PANEL_USERNAME" -password "$SECRET_PANEL_PASSWORD" \
-      </dev/null >/dev/null
+    local out
+    out="$("$XUI_BIN" setting -username "$SECRET_PANEL_USERNAME" -password "$SECRET_PANEL_PASSWORD" \
+      </dev/null 2>&1 || true)"
+    grep -q 'Username and password updated successfully' <<<"$out" ||
+      vp_fail E_PANEL_CREDENTIALS "重置面板凭据失败：x-ui 没有确认更新（输出：$(tr '\n' ' ' <<<"$out" | cut -c1-200)）"
   elif ! lock__settings_match; then
     vp_log "面板设置与本地记录不一致，重新写入"
     "$XUI_BIN" setting -username "$SECRET_PANEL_USERNAME" -password "$SECRET_PANEL_PASSWORD" \

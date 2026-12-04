@@ -41,6 +41,16 @@ describe('enabledKindsFor', () => {
     expect(enabledKindsFor(steps, ['main'], 'main')).toEqual(['reality', 'hy2', 'panel']);
   });
 
+  it('重跑后状态是 satisfied（检查通过、跳过执行）也算已启用', () => {
+    expect(
+      enabledKindsFor(
+        { 'main:single-3xui/add-inbound': { status: 'satisfied' } },
+        ['main'],
+        'main',
+      ),
+    ).toEqual(['reality']);
+  });
+
   it('多出口方案里每个落地机各算各的', () => {
     const roles = ['relay', 'landing:lisa'];
     expect(enabledKindsFor(steps, roles, 'landing:lisa')).toEqual([
