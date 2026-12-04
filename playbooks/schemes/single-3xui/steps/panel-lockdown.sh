@@ -13,6 +13,14 @@ lock__listen() {
   "$XUI_BIN" setting -getListen true 2>/dev/null | awk '/^listenIP:/ {print $2}'
 }
 
+# 强制重置凭据（凭据轮换时用）：为真时忽略“设置已经一致”的判断，直接重写用户名与密码。
+lock__force_reset() {
+  case "${WITH_FORCE_CREDENTIAL_RESET:-false}" in
+    true|1|yes|on) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 lock__show() {
   "$XUI_BIN" setting -show true 2>/dev/null
 }
@@ -49,7 +57,9 @@ lock__sub_private() {
 }
 
 step_check() {
-  [[ "$(lock__listen)" == "127.0.0.1" ]] && lock__settings_match &&
+  # 强制重置时不认为“已经设置好”，让 step_apply 重写凭据
+  ! lock__force_reset &&
+    [[ "$(lock__listen)" == "127.0.0.1" ]] && lock__settings_match &&
     vp_port_listening "$SECRET_PANEL_PORT" 127.0.0.1 &&
     [[ "$(lock__sub_setting subListen)" == "127.0.0.1" ]] && lock__sub_private &&
     [[ -f "$TOKEN_ROTATED_MARK" ]]
@@ -59,7 +69,19 @@ step_apply() {
   pkg_install sqlite3
   [[ -f "$XUI_DB" ]] || vp_fail E_PANEL_DB "找不到面板数据库 ${XUI_DB}"
 
-  if ! lock__settings_match; then
+  if lock__force_reset; then
+    # 只重写凭据，不动端口与路径（面板的访问方式不变）。
+    # 3x-ui v3.12.0 的 setting 子命令只认命令行参数（没有从 stdin 读密码的入口），
+    # 所以密码会短暂出现在进程参数里；输出只用来判断成败，不进日志。
+    # 注意：x-ui setting 更新用户失败时仍然退出 0（只打印一行 Failed to update…），
+    # 所以不能只看退出码，必须看输出里有没有成功的那一行。
+    vp_log "强制重置面板凭据"
+    local out
+    out="$("$XUI_BIN" setting -username "$SECRET_PANEL_USERNAME" -password "$SECRET_PANEL_PASSWORD" \
+      </dev/null 2>&1 || true)"
+    grep -q 'Username and password updated successfully' <<<"$out" ||
+      vp_fail E_PANEL_CREDENTIALS "重置面板凭据失败：x-ui 没有确认更新（输出：$(tr '\n' ' ' <<<"$out" | cut -c1-200)）"
+  elif ! lock__settings_match; then
     vp_log "面板设置与本地记录不一致，重新写入"
     "$XUI_BIN" setting -username "$SECRET_PANEL_USERNAME" -password "$SECRET_PANEL_PASSWORD" \
       -port "$SECRET_PANEL_PORT" -webBasePath "$SECRET_PANEL_BASE_PATH" </dev/null >/dev/null

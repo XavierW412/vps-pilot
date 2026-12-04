@@ -40,6 +40,7 @@ vps-pilot plan list        # 查看已保存的部署计划；plan show/run/remo
 vps-pilot host add         # 单独添加 VPS（向导里也可以现场添加）
 vps-pilot deploy           # 快捷方式：单机推荐配置直接部署
 vps-pilot show <主机>      # 查看节点配置和二维码
+vps-pilot rotate <计划名或主机>   # 轮换已部署节点的凭据（Reality / Hysteria2 / CDN；面板密码要加 --include-panel）
 vps-pilot tunnel <主机>    # 通过 SSH 隧道打开 3x-ui 面板
 vps-pilot incidents        # 查看错题本
 vps-pilot daemon check     # 立即巡检一次所有入口（TCP / TLS / CDN；Hysteria2 的 UDP 无法从本机检测）

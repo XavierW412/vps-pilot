@@ -103,8 +103,9 @@ SSH 与防火墙相关的选项由部署计划的 `security` 提供（模板 `${
 
 - **check**：`x-ui setting -getListen` 是 127.0.0.1；`x-ui setting -show` 里的端口、路径和本地保存的一致，且不是默认账号；面板正在 127.0.0.1 上监听。
 - **apply**：设置不一致就重新写入账号、密码、端口、路径；设置 `-listenIP 127.0.0.1`；重启 `x-ui`。
+- **强制重置凭据**（`WITH_FORCE_CREDENTIAL_RESET=true`，只有凭据轮换 `vps-pilot rotate` 会用）：check 直接判定为“需要重跑”，apply 只重写用户名与密码（不动端口与路径），并**检查 x-ui 的输出**确认更新成功（`x-ui setting` 更新用户失败时仍然退出 0，只打印一行 `Failed to update…`；只看退出码会漏掉失败）→ `E_PANEL_CREDENTIALS`。3x-ui v3.12.0 的 `setting` 子命令只认命令行参数（没有从 stdin 读密码的入口），所以密码会**短暂出现在 VPS 本机的进程参数里**（同机其他用户 `ps` 能看到，命令执行完就消失）；输出只用来判断成败，不进日志。这是与 `AGENTS.md` 第 6 节“密钥不进命令行参数”的已知偏差，原因是上游面板不提供其他入口。
 - **verify**：上面几项都满足，并且面板端口**没有**在任何非本地地址上监听。
-- **错误码**：`E_PANEL_LISTEN`、`E_PANEL_SETTINGS`、`E_PANEL_NOT_LISTENING`、`E_PANEL_EXPOSED`
+- **错误码**：`E_PANEL_LISTEN`、`E_PANEL_SETTINGS`、`E_PANEL_NOT_LISTENING`、`E_PANEL_EXPOSED`、`E_PANEL_CREDENTIALS`（强制重置凭据时 x-ui 没有确认更新）
 
 ### reality-target：检测伪装目标
 
@@ -123,7 +124,7 @@ Reality 会把未认证的连接转发给伪装目标网站，所以目标必须
 
 - 获取面板 API Token：`x-ui setting -getApiToken -tokenName vps-pilot`。这是一个名为 vps-pilot 的专用 Token，每次获取都会轮换，不影响你自己在面板里创建的 Token。
 - 面板 API 地址：`http://127.0.0.1:<面板端口>/<路径>/panel/api/inbounds/...`，请求头带 `Authorization: Bearer <token>`（Token 写进 0600 临时文件，用 `curl -H @文件` 读取，用完删除，不出现在命令行参数里）。
-- **check**：已存在 tag 为 `vps-pilot-<端口>` 的入站，已启用，xray 正在该端口监听；并且 ufw 若已开启，节点端口已放行（“放行”指对任意来源放行且前面没有 DENY / REJECT；限定来源的规则如 `443/tcp ALLOW 10.0.0.0/8` 不算）。
+- **check**：已存在 tag 为 `vps-pilot-<端口>` 的入站，已启用，xray 正在该端口监听；并且 ufw 若已开启，节点端口已放行（“放行”指对任意来源放行且前面没有 DENY / REJECT；限定来源的规则如 `443/tcp ALLOW 10.0.0.0/8` 不算）。另外要比对**凭据**：客户端 UUID、Reality 私钥、short id 与本机生成的入站 JSON 一致（不一致 → 重建，凭据轮换后靠这一条触发重建）。
 - **apply**：
   1. 端口被面板里的其他入站或其他程序占用 → `E_PORT_IN_USE`；
   2. 之前创建过同 tag 的入站（断点续跑）→ 先删除再重建，保证和本地保存的密钥一致；

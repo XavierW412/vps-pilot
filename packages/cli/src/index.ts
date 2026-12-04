@@ -15,6 +15,7 @@ import {
 } from './commands/incidents.js';
 import { newInteractive, registerPlanCommands } from './commands/plan.js';
 import { addProviderInteractive, registerProviderCommands } from './commands/provider.js';
+import { registerRotateCommand, rotateInteractive } from './commands/rotate.js';
 import { registerSubCommands } from './commands/sub.js';
 import { openTunnel, registerTunnelCommand } from './commands/tunnel.js';
 import { registerUiCommand, runUi } from './commands/ui.js';
@@ -58,6 +59,7 @@ async function mainMenu(): Promise<void> {
     { value: 'new', label: '新建部署（向导）' },
     { value: 'deploy', label: '部署节点（快捷方式）' },
     { value: 'show', label: '查看节点配置' },
+    { value: 'rotate', label: '轮换节点凭据' },
     { value: 'tunnel', label: '打开 3x-ui 面板（SSH 隧道）' },
     { value: 'check', label: '入口巡检' },
     { value: 'host', label: '添加主机' },
@@ -77,6 +79,13 @@ async function mainMenu(): Promise<void> {
     case 'show': {
       const id = await pickHost(env, '哪台主机？');
       if (id) await printOutputs(env.deployments.outputsDir(id, 'single-3xui'));
+      break;
+    }
+    case 'rotate': {
+      const name = await askText('轮换哪个目标？（计划名或主机名）', {
+        validate: validators.required,
+      });
+      await rotateInteractive(env, name, {});
       break;
     }
     case 'tunnel': {
@@ -122,6 +131,7 @@ registerBackupCommands(program, getEnv);
 registerDaemonCommands(program);
 registerUiCommand(program, getEnv);
 registerSubCommands(program, getEnv);
+registerRotateCommand(program, getEnv);
 
 program.parseAsync(process.argv).catch((err: unknown) => {
   if (err instanceof CancelledError) {

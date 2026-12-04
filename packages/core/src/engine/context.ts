@@ -74,6 +74,11 @@ export interface RunContext {
   ensureConnected(maxWaitSec?: number): Promise<SshLike>;
   /** 用户按 Ctrl+C 时触发 */
   signal?: AbortSignal;
+  /**
+   * 额外的步骤参数（步骤 key → 参数），在解析方案里的 with 之后覆盖同名参数。
+   * 只有凭据轮换这类“一次性改变某一步行为”的场景才用（例如强制重置面板凭据）。
+   */
+  stepParams?: Record<string, Record<string, string>>;
 }
 
 /** 本地动作：在用户电脑上执行的步骤（例如从本机探测连通性、导出配置）。 */
