@@ -260,7 +260,9 @@ async function runUpdateCheck(getEnv: () => Promise<Env>): Promise<void> {
   const env = await getEnv();
   const r = await checkUpdates(env);
   if (!r.endpoint) {
-    p.log.info('上报服务尚未配置，无法检查更新');
+    p.log.info(
+      '上报服务地址尚未配置，无法检查更新（可用 vps-pilot telemetry endpoint <URL> 配置）',
+    );
     return;
   }
   if (r.staleSince) {
@@ -282,7 +284,9 @@ async function runUpdateCheck(getEnv: () => Promise<Env>): Promise<void> {
 export function registerVersionCommand(program: Command, getEnv: () => Promise<Env>): void {
   program
     .command('version')
-    .description('显示版本；加 --check 查看新版本、剧本更新和公告（需要已配置上报服务地址）')
+    .description(
+      '显示版本；加 --check 查看新版本、剧本更新和公告（结果缓存 24 小时；需先用 telemetry endpoint 配置服务地址）',
+    )
     .option('--check', '联网检查（结果缓存 24 小时）')
     .action(async (flags: { check?: boolean }) => {
       process.stdout.write(`${APP_NAME} ${APP_VERSION}\n`);
@@ -290,7 +294,9 @@ export function registerVersionCommand(program: Command, getEnv: () => Promise<E
     });
   program
     .command('update-check')
-    .description('检查新版本、剧本更新和公告（等同 version --check；需要已配置上报服务地址）')
+    .description(
+      '检查新版本、剧本更新和公告（等同 version --check，结果缓存 24 小时；需先用 telemetry endpoint 配置服务地址）',
+    )
     .action(async () => {
       process.stdout.write(`${APP_NAME} ${APP_VERSION}\n`);
       await runUpdateCheck(getEnv);

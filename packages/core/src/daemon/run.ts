@@ -4,7 +4,7 @@ import type { HostStore } from '../store/hosts.js';
 import { type InspectOptions, type InspectReport, inspectOnce } from './inspect.js';
 import { acquireLock } from './lock.js';
 import type { Notifier } from './notify.js';
-import { MIN_INTERVAL_MINUTES, readDaemonConfig } from './state.js';
+import { MIN_INTERVAL_MINUTES, readDaemonConfigWithWarning } from './state.js';
 
 export interface RunDaemonOptions {
   dataDir?: string;
@@ -59,13 +59,16 @@ export async function runDaemon(opts: RunDaemonOptions): Promise<boolean> {
   lock.startHeartbeat(undefined, lostLock);
   const inspect = opts.inspect ?? inspectOnce;
   const sleep = opts.sleep ?? abortableSleep;
+  let lastConfigWarning: string | undefined;
   try {
     while (!signal.aborted) {
       if (!lock.owns()) {
         lostLock();
         break;
       }
-      const config = readDaemonConfig(dir);
+      const { config, warning } = readDaemonConfigWithWarning(dir);
+      if (warning && warning !== lastConfigWarning) log(warning);
+      lastConfigWarning = warning;
       try {
         const report = await inspect({
           dataDir: dir,
