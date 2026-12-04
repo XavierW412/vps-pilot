@@ -37,9 +37,11 @@ done: # 当前里程碑里已完成的
   - 节点 N4 Cloudflare 订阅托管完成（PR #63）：Worker + KV 订阅托管、独立 subscriptionToken、按设备独立 Token 与吊销/轮换、24h 多地区拉取泄露检测、部署后自动同步，以及 Mihomo v3 + sing-box 1.12+ 完整配置 + Base64 链接自动分发（待真机试订阅）
 
 next: # 接下来按顺序做的（任务队列以 docs/handoffs/next-agent-brief.md 为准）
-  - N5 / N6（下一步）：需要统帅先写规格（Hysteria2 端口跳跃、轮换、IPv6 入口、窗口缩放、流量额度、运维与发布）
-  - 每个节点结束：维护者叫 Claude 总审（清单见 docs/review-backlog.md）
-  - 真机测试（计划第 5 批 / 3.3 订阅）：维护者找回 VPS 登录后统一跑
+  - N3/N4 总审已完成，N5/N6 规格已写入 docs/specs/n5-n6.md（待合并规格 PR）
+  - N4-3（最高优先）：修复 N3/N4 总审发现的 2 高 4 中缺陷（Cloudflare 自定义域名改 PUT、订阅迁移更新 KV tok:*、sub status --logs 输出、Web 部署同步订阅、服务器信息 SSH 端口标注、hostView.expiresAt）
+  - 节点 N5（N5-1 窗口缩放 → N5-2 Hy2 端口跳跃 → N5-3 IPv6 入口 → N5-4a/4b 凭据与 SSH 密钥轮换 → N5-5 流量额度）
+  - 节点 N6（N6-1 换 IP → N6-2 被墙引导与补开 CDN → N6-3 安全升级与回滚 → N6-4 npm 打包 → N6-5 开源治理与发布）
+  - 真机测试（计划第 5 批 / 3.3 订阅）：维护者找回 VPS 登录并合并 N4-3 后统一跑
 
 openPRs: []
 

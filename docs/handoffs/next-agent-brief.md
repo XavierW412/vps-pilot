@@ -1,7 +1,7 @@
 # 统帅指令：接手 agent 当前要做的事
 
-2026-12-03 由统帅（Claude Code）重写。规则见根目录 `AGENTS.md`；本文件只写**任务队列和做法**。
-每项的详细位置、验收标准在 `docs/specs/remaining-plan.md`（编号对得上，例如 N1-1 = 计划 4.3）。
+2026-12-03 由统帅（Claude Code）重写，同日补充 N3/N4 总审修复项 `N4-3` 与 N5/N6 队列。规则见根目录 `AGENTS.md`；本文件只写**任务队列和做法**。
+每项的详细位置、验收标准在 `docs/specs/remaining-plan.md`（N1–N4）与 `docs/specs/n5-n6.md`（`N4-3`、N5–N6）。
 
 ## 0. 维护者说「继续开发」时，你按这个做
 
@@ -22,16 +22,15 @@
 
 **卡住怎么办**：第 3 轮审查后仍有「高」问题 → 不合并；PR 改成草稿（`gh pr ready --undo`），队列里标 `🟥 卡住：<一句话原因> #PR号`（这个改动单独开一个 `docs/` 小 PR 合并），然后跳到下一项（如果下一项依赖它，就停下）。只剩「中 / 低」→ 记进 `docs/review-backlog.md` 后照常合并。
 
-**能不能多个 agent 同时干**：可以，但只能做**不同节点**的项（例如一个做 N1，一个做 N3）。**N2 的项全都改 `export/`，同一时间只能一个 agent 做。**
+**能不能多个 agent 同时干**：可以，但只能做**不同节点**的项（例如一个做 N1，一个做 N3）。**N2 的项全都改 `export/`，同一时间只能一个 agent 做。** `N4-3` 应先合并再开 N5；N5 中 `N5-2` 与 `N5-3` 都改 `export/` 与 `plan/`，需串行。
 
 **模型**：标〔强〕的项涉及防失联、密钥、安装链路，只交给最强的模型（Antigravity 里选最强的那个）；pi + MiniMax Flash 只领〔普通〕项，轮到〔强〕项就跳过找下一个〔普通〕项。
 
 ## 1. 现在的状态
 
-- 核心功能（M1–M3）、真机测试第 1、2 轮、第 1 批「密钥不再丢 + 交付包」（#35–#39）都已合并。
-- 第 4 批已合并：4.1 relay-forward 先校验后替换（#41）、4.2 还原不再误报（#43）。
+- 核心功能（M1–M3）、真机测试第 1、2 轮、第 1 批「密钥不再丢 + 交付包」（#35–#39）、第 4 批（#41、#43）以及节点 N1–N4（#46–#63）均已合并。
+- 统帅已完成 N3 / N4 总审并编写 N5 / N6 规格（见 `docs/specs/n5-n6.md`）：总审发现 2 个高危缺陷与 4 个中危缺陷，已排为 **`N4-3`**（真机试订阅与进入 N5 前必须先修）。
 - 维护者正在**重装电脑、找回 VPS 登录**，**开发期间不做真机部署**；真机测试等节点做完由维护者统一跑。
-- 订阅功能在 `feat/cf-subscription` 分支（worktree `~/workspace/wps_proxy-cf-sub`），没推送，基于旧 main，排在 N4。
 
 ## 2. 任务队列（按节点，从上往下做）
 
@@ -75,11 +74,27 @@
 
 - ✅ #63 **N4-1**〔强〕计划 3.1：从 `feat/cf-subscription` 切新分支 `feat/n4-1-subscription`（**不要动** `~/workspace/wps_proxy-cf-sub` 那个 worktree，自己另开 worktree），变基到最新 main，解决冲突；订阅内容改用最新模板（Mihomo v3 + N2-1 的完整 sing-box）。
 - ✅ #63 **N4-2**〔强〕计划 3.2：独立审查（最多 3 轮）→ 开 PR → 合并。不要真的部署 Cloudflare Worker。
-- ⏸ **节点 N4 结束**：停下，告诉维护者可以叫 Claude 总审 N4，并请他真机试订阅（计划 3.3）。
+- ⬜ **N4-3**〔强〕N3 / N4 总审高/中问题修复（详见 `docs/specs/n5-n6.md` 第 0 节）：Cloudflare `ensureWorkerCustomDomain` 改 `PUT`（同步改 `fake-cloudflare` 与测试）、订阅目标键迁移同步更新 KV `tok:*` 且先写新键再删旧键、`sub status --logs` 输出设备日志与泄露告警、Web 部署后自动同步订阅、服务器信息 SSH 端口标注修正与 `hostView.expiresAt` 透出，并顺手清理 `state.ts` 409 / `entries.json` 排除 / `PERMISSION.dns` / `existing.accountId` / `explicitFormat` 校验。
+- ⏸ **节点 N4 结束**：停下，请维护者真机试订阅（计划 3.3），并确认是否继续进入 N5。
 
-### 节点 N5 / N6：需要统帅先写规格
+### 节点 N5：完美清单剩余项（规格见 `docs/specs/n5-n6.md` 第 1 节）
 
-- ⏸ **N5**（计划第 6 批：Hysteria2 端口跳跃、密码 / UUID / 密钥轮换、IPv6 入口、出口 TCP 窗口缩放、流量额度提醒）和 **N6**（计划第 7 批：运维与开源发布）都是新功能，现在只有一句话的描述。**到这里停下**，告诉维护者请 Claude 先写规格，再继续。
+- ⬜ **N5-1**〔强〕出口 TCP 窗口缩放（`common/exit-fingerprint` v1.1.0：`wscale=8`，`/etc/sysctl.d/95-vps-pilot-exit.conf` + 清理旧 `90-` + `reset.sh` 还原 4 个 sysctl 键）。
+- ⬜ **N5-2**〔强〕Hysteria2 端口跳跃（`features.hy2PortHopping`、nft 表 `inet vps_pilot_hy2_hop`、中转直连转发段、ufw 端口段、三客户端导出）。
+- ⬜ **N5-3**〔强〕IPv6 入口（`features.ipv6`、probe `public_ipv6`、落地防拦截放行、双栈导出与 daemon 防误报；⚠️ 开工前确认维护者已同意微调 D50）。
+- ⬜ **N5-4a**〔强〕节点与面板凭据轮换（`vps-pilot rotate`、`add-inbound.sh` check 补字段比对、`panel-lockdown.sh` 强制重置开关、失败回滚 vault、交付包与订阅自动同步）。
+- ⬜ **N5-4b**〔强〕SSH 密钥轮换（`vps-pilot host rotate-key`、6 步防失联流程：追加新公钥 → 新连接验通 → 写库校验 → 精确删旧公钥 → 复核）。
+- ⬜ **N5-5**〔普通〕流量额度记录与提醒（`host set-traffic` / `host traffic`、纯本地 daemon 周期提醒、订阅 `Subscription-Userinfo`、Web 主机页展示与编辑）。
+- ⏸ **节点 N5 结束**：停下，告诉维护者可以叫统帅总审 N5。
+
+### 节点 N6：运维与开源发布（规格见 `docs/specs/n5-n6.md` 第 2 节）
+
+- ⬜ **N6-1**〔强〕换 IP 一键恢复（`vps-pilot host set-address`：先指纹确认 → 更新主机/`ssh_config`/facts → 联动 CDN DNS / `relay-forward` / `landing-allow-relay` → 重新导出与同步订阅）。
+- ⬜ **N6-2**〔普通〕被墙处置引导与一键补开 CDN（daemon 结构化处置建议、`vps-pilot plan enable-cdn`、Web 首页巡检告警展示）。
+- ⬜ **N6-3**〔强〕组件版本安全升级与自动回滚（`install-3xui.sh` 升级前备份二进制与 `/etc/x-ui/x-ui.db`、失败自动回滚、`vps-pilot upgrade`）。
+- ⬜ **N6-4**〔强〕npm 打包修复与发版冒烟（`playbooks/` 与 `knowledge/` 随包发布、`APP_VERSION` 读 `package.json`、`scripts/verify-pack.mjs` 接入 CI；⚠️ 需先确认 D11 / D12）。
+- ⬜ **N6-5**〔普通〕开源治理、双语文档与发布工作流（`LICENSE`/`SECURITY.md`/`CHANGELOG.md`/`README.en.md`、gitleaks 与双仓同步/发版 workflow；⚠️ 需先确认 D11 / D12 / D45 / D57）。
+- ⏸ **节点 N6 结束**：停下，告诉维护者总审 N6 并准备首个公开版本。
 
 ## 3. 维护者那边（agent 不用管，知道就行）
 
