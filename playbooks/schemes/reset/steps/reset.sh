@@ -21,7 +21,8 @@ OUR_FILES=(
   /etc/needrestart/conf.d/90-vps-pilot.conf
   /etc/systemd/journald.conf.d/90-vps-pilot.conf
   /etc/fail2ban/jail.d/90-vps-pilot-sshd.local
-  # common/exit-fingerprint：sysctl、nft 规则文件、systemd 服务
+  # common/exit-fingerprint：sysctl（含旧版 90- 与新版 95-）、nft 规则文件、systemd 服务
+  /etc/sysctl.d/95-vps-pilot-exit.conf
   /etc/sysctl.d/90-vps-pilot-exit.conf
   /etc/vps-pilot/exit-fingerprint.nft
   /etc/systemd/system/vps-pilot-exit-fingerprint.service
@@ -169,33 +170,45 @@ reset__uninstall_xui() {
   systemctl daemon-reload
 }
 
-# 基线 sysctl.txt（sysctl -a 的输出，形如 "net.ipv4.tcp_timestamps = 1"）里的 tcp_timestamps 原值；读不到时输出 1
-reset__tcp_timestamps_baseline() {
-  local line v=""
-  if [[ -f "${BASELINE_DIR}/sysctl.txt" ]]; then
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      if [[ "$line" =~ ^net\.ipv4\.tcp_timestamps[[:space:]]*=[[:space:]]*([0-9]+)[[:space:]]*$ ]]; then
-        v="${BASH_REMATCH[1]}"
-        break
-      fi
-    done <"${BASELINE_DIR}/sysctl.txt"
-  fi
-  printf '%s' "${v:-1}"
+# 读基线 sysctl.txt（sysctl -a 的输出）里某个键的归一化值（多空白/制表符压缩成单空格）；没有记录时输出空
+reset__baseline_sysctl_norm() {
+  local key="$1" line raw=""
+  [[ -f "${BASELINE_DIR}/sysctl.txt" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == "${key} ="* || "$line" == "${key}="* ]]; then
+      raw="${line#*=}"
+      awk '{$1=$1; print}' <<<"$raw"
+      return 0
+    fi
+  done <"${BASELINE_DIR}/sysctl.txt"
 }
 
-# 撤销 common/exit-fingerprint：停止并禁用服务、删除表，TCP 时间戳恢复为基线原值（读不到用 1）。文件由 OUR_FILES 统一删除。
+# 撤销 common/exit-fingerprint：停止并禁用服务、删除表，4 个 sysctl 键恢复为基线原值（缺失时用合理默认值）。文件由 OUR_FILES 统一删除。
 reset__exit_fingerprint() {
   local unit=vps-pilot-exit-fingerprint
-  if [[ -e "/etc/systemd/system/${unit}.service" ]]; then
-    vp_log "撤销出口指纹：停止服务、删除 nftables 表、恢复 TCP 时间戳"
+  if [[ -e "${RESET_UNIT_DIR}/${unit}.service" ]]; then
+    vp_log "撤销出口指纹：停止服务、删除 nftables 表、恢复 TCP 指纹相关 sysctl"
   fi
   # 无论 unit 文件在不在都停：文件可能已被删，但服务还在跑（表还在，开机还会加载）
   systemctl disable --now "$unit" >/dev/null 2>&1 || true
   reset__nft_delete inet vps_pilot_exit || vp_fail E_RESET_NFT "$RESET_NFT_ERR"
-  # 出口指纹：TCP 时间戳恢复为基线原值（读不到用 1）；不依赖本工具的 sysctl 文件还在不在
   if [[ -f "${BASELINE_DIR}/sysctl.txt" ]]; then
-    sysctl -w "net.ipv4.tcp_timestamps=$(reset__tcp_timestamps_baseline)" >/dev/null 2>&1 ||
-      vp_warn "tcp_timestamps 恢复为基线值失败，请手动检查"
+    local key def val
+    local -a keys=(
+      "net.ipv4.tcp_timestamps|1"
+      "net.ipv4.tcp_window_scaling|1"
+      "net.core.rmem_max|212992"
+      "net.ipv4.tcp_rmem|4096 131072 6291456"
+    )
+    local item
+    for item in "${keys[@]}"; do
+      key="${item%%|*}"
+      def="${item#*|}"
+      val="$(reset__baseline_sysctl_norm "$key")"
+      val="${val:-$def}"
+      sysctl -w "${key}=${val}" >/dev/null 2>&1 ||
+        vp_warn "${key} 恢复为基线值（${val}）失败，请手动检查"
+    done
   fi
 }
 
@@ -680,20 +693,22 @@ step_verify() {
         ;;
     esac
   done <<<"$(reset__fw_rules_entries)"
-  # 内核参数：恢复成基线值（基线里是 0 而当前是 1 = 转发没关掉；基线 1 而当前 0 = 时间戳没恢复）
-  local fw_now fw_base ts_now ts_want
+  # 内核参数：恢复成基线值（基线里确实记了该键才校验，避免缺失行误报）
+  local fw_now fw_base efp_key efp_want efp_now
   fw_now="$(sysctl -n net.ipv4.ip_forward 2>/dev/null </dev/null || true)"
   fw_base="$(reset__baseline_sysctl net.ipv4.ip_forward)"
   if [[ "$fw_now" == "1" && "$fw_base" == "0" ]]; then
     vp_fail E_RESET_FILES "net.ipv4.ip_forward 没有恢复：当前 1，基线 0"
   fi
-  ts_now="$(sysctl -n net.ipv4.tcp_timestamps 2>/dev/null </dev/null || true)"
-  ts_want="$(reset__tcp_timestamps_baseline)"
-  # 只有基线里确实记了 tcp_timestamps 才判断（没记录就别乱报）
-  if grep -qE '^net\.ipv4\.tcp_timestamps[[:space:]]*=' "${BASELINE_DIR}/sysctl.txt" 2>/dev/null &&
-    [[ "$ts_now" == "0" && "$ts_want" == "1" ]]; then
-    vp_fail E_RESET_FILES "net.ipv4.tcp_timestamps 没有恢复：当前 0，基线 1"
-  fi
+  for efp_key in net.ipv4.tcp_timestamps net.ipv4.tcp_window_scaling net.core.rmem_max net.ipv4.tcp_rmem; do
+    efp_want="$(reset__baseline_sysctl_norm "$efp_key")"
+    if [[ -n "$efp_want" ]]; then
+      efp_now="$(sysctl -n "$efp_key" 2>/dev/null </dev/null | awk '{$1=$1; print}' || true)"
+      if [[ "$efp_now" != "$efp_want" ]]; then
+        vp_fail E_RESET_FILES "${efp_key} 没有恢复：当前 ${efp_now}，基线 ${efp_want}"
+      fi
+    fi
+  done
   # 记录用完了：删掉记录文件（否则下次会按旧条目误报残留）
   reset__fw_rules_forget
   vp_fact reset_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
