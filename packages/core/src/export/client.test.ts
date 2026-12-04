@@ -293,6 +293,8 @@ describe('mihomoConfigV2', () => {
     });
     // 节点域名用国内 DoH 直连解析（CDN 备用入口是域名）
     expect(dns['proxy-server-nameserver']).toEqual(['https://dns.alidns.com/dns-query']);
+    // DNS 请求也遵守分流规则（防本地 DNS 抢答 / 泄露）
+    expect(dns['respect-rules']).toBe(true);
     expect(dns['default-nameserver']).toEqual(['223.5.5.5', '119.29.29.29']);
     // 直连出站用国内 DoH 解析：节点全断切直连模式时海外域名也能解析
     expect(dns['direct-nameserver']).toEqual([

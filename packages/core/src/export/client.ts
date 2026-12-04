@@ -359,6 +359,8 @@ export function mihomoConfigV2(exits: ClientExit[], opts: MihomoOptions): string
         'localhost.sec.qq.com',
         '+.xboxlive.com',
       ],
+      // DNS 查询本身也遵守分流规则（节点域名 / 规则集下载等在国内解析，其余走代理），避免本地 DNS 抢答
+      'respect-rules': true,
       // 只用来解析下面这些 DoH 服务器自身的域名
       'default-nameserver': ['223.5.5.5', '119.29.29.29'],
       // 解析代理节点自身的域名（CDN 备用入口用域名）

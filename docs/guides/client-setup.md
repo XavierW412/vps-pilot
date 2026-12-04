@@ -118,9 +118,12 @@ PROXY            → 选哪个出口（哪台 VPS / 哪个落地）
 | -------------------------- | ---------------------------- | ----------------------- | ------------ | ---------------------------------------------------------------------------- |
 | **Shadowrocket（小火箭）** | 支持                         | 支持                    | 支持（新版） | 先导入 `share-links.txt` / 扫码添加节点，再导入 `shadowrocket.conf` 分流配置 |
 | **Stash**                  | 支持                         | 支持                    | 视内核版本   | 可直接导入 `mihomo.yaml`（Mihomo 兼容）                                      |
-| **Loon**                   | 部分版本/受限                | 支持                    | 不支持       | 仅作基础参考，建议优先用 Shadowrocket 或 Stash                               |
+| **Loon**                   | 部分版本/受限（见下）        | 支持                    | 不支持       | 仅作基础参考，建议优先用 Shadowrocket 或 Stash                               |
 | **Quantumult X**           | 不支持（长期仅支持传统协议） | 不支持                  | 不支持       | **不适用本工具默认节点**                                                     |
 | **Surge**                  | **不支持 VLESS**             | 支持（5.x+）            | 不支持       | **Surge 不支持 VLESS**，只能用 Hysteria2 或改用 Shadowrocket / Stash         |
+
+**Loon 的 Reality 兼容性**：Loon 默认的 `tls-profile=chrome` 与 Xray 26.x 的 REALITY 不兼容（握手 `failed`，
+电脑端却正常）。把节点参数里的 `tls-profile` 改成 `chrome147` 再试；仍然不通就用 Shadowrocket / Stash。
 
 ### 10.2 sing-box（SFI / SFA / SFM / 桌面端）
 
@@ -141,6 +144,15 @@ PROXY            → 选哪个出口（哪台 VPS / 哪个落地）
   - 路由模式选择 **绕过大陆（Bypass Mainland）**；
   - 关闭系统/应用内 IPv6，避免本地 IPv6 绕过代理；
   - 在 v2rayN / v2rayNG 的 DNS 设置中保留远程 DNS（如 `1.1.1.1` / `8.8.8.8`）走代理、国内域名走阿里/腾讯 DoH，或开启 TUN 模式接管全局 DNS 与 UDP（WebRTC）。
+
+### 10.4.1 CDN 备用入口提速：只改地址，不改 Host / SNI
+
+CDN 备用入口走 Cloudflare 的 Anycast，晚高峰可能绕远。要提速就在客户端里把节点的**地址**换成 Cloudflare
+优选 IP / 优选域名，**其余一律不动**：
+
+- `Host` 与 `SNI` 必须仍然是你自己的域名（例如 `cf-1a2b.example.com`），改成 IP 会导致 403 / 连不上；
+- 端口保持导出时的 `cdnPort`（2053 / 2083 / 2087 / 2096 / 8443 之一）；
+- **不要**打开 `allowInsecure` / `skip-cert-verify`。
 
 ### 10.5 客户端最低版本要求总表
 
