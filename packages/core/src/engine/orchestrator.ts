@@ -67,6 +67,10 @@ export interface DeployOptions {
   signal?: AbortSignal;
   /** 指定运行 id（见 RunOptions.runId） */
   runId?: string;
+  /** 额外的步骤参数（见 RunOptions.stepParams） */
+  stepParams?: Record<string, Record<string, string>>;
+  /** 额外的脱敏值（见 RunOptions.extraSecrets） */
+  extraSecrets?: Record<string, string>;
 }
 
 export interface RunOptions {
@@ -78,6 +82,16 @@ export interface RunOptions {
   signal?: AbortSignal;
   /** 指定运行 id（界面用它把事件缓冲与日志文件对应起来）；默认自动生成 */
   runId?: string;
+  /**
+   * 额外的步骤参数（步骤 key 或步骤短名 → 参数），覆盖方案里 with 的同名参数。
+   * 凭据轮换用它给某一步传一次性开关（例如强制重置面板凭据）。
+   */
+  stepParams?: Record<string, Record<string, string>>;
+  /**
+   * 额外的脱敏值（名称 → 值）：只登记到脱敏器，不进任何脚本、日志或模型上下文。
+   * 凭据轮换用它把旧凭据也登记进去，避免旧值出现在日志里。
+   */
+  extraSecrets?: Record<string, string>;
 }
 
 export interface RunResult {
@@ -503,6 +517,8 @@ export class Orchestrator {
       noAgent: opts.noAgent,
       signal: opts.signal,
       runId: opts.runId,
+      stepParams: opts.stepParams,
+      extraSecrets: opts.extraSecrets,
     });
   }
 
@@ -657,6 +673,10 @@ export class Orchestrator {
     const roleSecrets = await ensureSchemeSecrets(vault, scheme, layout);
     state.secretNames = [...new Set(Object.values(roleSecrets).flatMap((m) => Object.keys(m)))];
     const redactor = new Redactor();
+    // 运行时的额外脱敏值（例如凭据轮换时的旧凭据）：只脱敏，不进脚本、不进模型
+    for (const [name, value] of Object.entries(opts.extraSecrets ?? {})) {
+      addSecretValue(redactor, name, value);
+    }
     // 不同角色可以有同名密钥（on: [relay, landing]）：同名时脱敏器里带角色前缀（relay.panelPassword），避免互相覆盖
     const nameCount = new Map<string, number>();
     for (const m of Object.values(roleSecrets)) {
@@ -778,6 +798,7 @@ export class Orchestrator {
           roleLog,
           signal: opts.signal,
           connect,
+          stepParams: opts.stepParams,
         });
         ctxs[role] = ctx;
       }
@@ -1041,6 +1062,8 @@ export class Orchestrator {
     roleLog: (role: string, line: string) => void;
     signal?: AbortSignal;
     connect: (target: SshTarget, readyTimeoutMs?: number) => Promise<SshLike>;
+    /** 额外的步骤参数（凭据轮换等） */
+    stepParams?: Record<string, Record<string, string>>;
   }): Promise<RunContext> {
     const { role, plan, recorder, connect, layout } = p;
     const hostId = layout.hosts[role] as string;
@@ -1083,6 +1106,7 @@ export class Orchestrator {
       recorder,
       outputsDir: p.outputsDir,
       signal: p.signal,
+      stepParams: p.stepParams,
       // targetFor 每次都重新读主机记录：运行中主机信息可能被修改
       reconnect: async () => connect(await this.targetFor(hostId)),
       connectWith: (target) => connect(target, 15_000),

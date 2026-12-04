@@ -71,9 +71,15 @@ export function evalWhen(
 
 export function resolveWith(ctx: RunContext, step: ResolvedStep): Record<string, string> {
   const tctx = templateCtx(ctx, step);
-  return Object.fromEntries(
+  const out = Object.fromEntries(
     Object.entries(step.withRaw).map(([k, v]) => [k, resolveTemplate(v, tctx)]),
   );
+  // 运行时的额外参数（凭据轮换等）：按步骤 key 精确匹配，或按 “/步骤名” 后缀匹配
+  for (const [key, params] of Object.entries(ctx.stepParams ?? {})) {
+    if (key !== step.key && !step.key.endsWith(`/${key}`)) continue;
+    Object.assign(out, params);
+  }
+  return out;
 }
 
 export function shouldRun(ctx: RunContext, step: ResolvedStep): boolean {

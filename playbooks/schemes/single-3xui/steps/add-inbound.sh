@@ -57,6 +57,27 @@ inb__xray_listening() {
   ss -Hltnp "sport = :${INB_PORT}" | grep xray >/dev/null
 }
 
+# 入站里决定凭据的字段（客户端 UUID / Reality 私钥 / short id）。
+# 面板可能补充其他字段，所以只比这几个；settings / streamSettings 在不同 3x-ui 版本里
+# 形态不同（提交时是字符串，取回的列表接口给的是对象），统一用 asobj 归一化。
+inb__key_fields() {
+  jq -c "$VP_JQ_ASOBJ"'
+    [.port, .protocol, .enable,
+    (.settings | asobj | .clients[0].id),
+    (.streamSettings | asobj | .realitySettings.privateKey),
+    (.streamSettings | asobj | .realitySettings.shortIds[0])]'
+}
+
+# 面板里的入站与本地生成的期望一致（凭据一致才认为“已经是这个节点”）。
+# jq 解析失败（输出为空）一律当作“不一致”，不能因为两边都读不出来就判成一致。
+inb__inbound_matches() {
+  local want ours_fields want_fields
+  want="$(base64 -d <<<"${SECRET_INBOUND_JSON_B64:-}")" || return 1
+  want_fields="$(inb__key_fields <<<"$want")" || return 1
+  ours_fields="$(inb__key_fields <<<"$1")" || return 1
+  [[ -n "$want_fields" && -n "$ours_fields" && "$ours_fields" == "$want_fields" ]]
+}
+
 # ufw 已开启时放行节点端口（幂等）
 inb__fw_open() {
   local ufw_conf="${UFW_DEFAULT_CONF:-/etc/default/ufw}"
@@ -83,7 +104,8 @@ step_check() {
   if fw_is_active && ! fw_allows_tcp_anywhere "$INB_PORT"; then
     return 1
   fi
-  [[ -n "$ours" ]] && [[ "$(jq -r '.enable' <<<"$ours")" == "true" ]] && inb__xray_listening
+  [[ -n "$ours" ]] && [[ "$(jq -r '.enable' <<<"$ours")" == "true" ]] &&
+    inb__inbound_matches "$ours" && inb__xray_listening
 }
 
 step_apply() {

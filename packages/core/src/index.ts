@@ -162,6 +162,26 @@ export type {
   ResolvedStep,
   SchemeDef,
 } from './playbook/types.js';
+export {
+  type ApplyRotationInput,
+  type ApplyRotationResult,
+  applyRotation,
+  type RotationRunner,
+} from './rotate/apply.js';
+export {
+  enabledKindsFor,
+  generateSecretValues,
+  type PlanRotationInput,
+  parseRotateKinds,
+  planRotation,
+  ROTATE_KINDS,
+  ROTATE_SECRETS,
+  ROTATE_STEPS,
+  type RotateKind,
+  type RotationAction,
+  roleOfStepKey,
+  roleStepStatus,
+} from './rotate/rotate.js';
 export { panelAccess } from './schemes/single-3xui.js';
 export {
   type BackupFile,
@@ -189,6 +209,7 @@ export {
   KeyringMasterKey,
   keyringAccount,
   MASTER_KEY_FILE,
+  MemoryMasterKey,
   PersistentMasterKey,
   Vault,
 } from './secrets/vault.js';
