@@ -81,7 +81,7 @@
 
 - ⬜ **N5-1**〔强〕出口 TCP 窗口缩放（`common/exit-fingerprint` v1.1.0：`wscale=8`，`/etc/sysctl.d/95-vps-pilot-exit.conf` + 清理旧 `90-` + `reset.sh` 还原 4 个 sysctl 键）。
 - ⬜ **N5-2**〔强〕Hysteria2 端口跳跃（`features.hy2PortHopping`、nft 表 `inet vps_pilot_hy2_hop`、中转直连转发段、ufw 端口段、三客户端导出）。
-- ⬜ **N5-3**〔强〕IPv6 入口（`features.ipv6`、probe `public_ipv6`、落地防拦截放行、双栈导出与 daemon 防误报；⚠️ 开工前确认维护者已同意微调 D50）。
+- ⬜ **N5-3**〔强〕IPv6 入口（`features.ipv6`、probe `public_ipv6`、落地防拦截放行、双栈导出与 daemon 防误报；已由 D61 拍板）。
 - ⬜ **N5-4a**〔强〕节点与面板凭据轮换（`vps-pilot rotate`、`add-inbound.sh` check 补字段比对、`panel-lockdown.sh` 强制重置开关、失败回滚 vault、交付包与订阅自动同步）。
 - ⬜ **N5-4b**〔强〕SSH 密钥轮换（`vps-pilot host rotate-key`、6 步防失联流程：追加新公钥 → 新连接验通 → 写库校验 → 精确删旧公钥 → 复核）。
 - ⬜ **N5-5**〔普通〕流量额度记录与提醒（`host set-traffic` / `host traffic`、纯本地 daemon 周期提醒、订阅 `Subscription-Userinfo`、Web 主机页展示与编辑）。
@@ -92,8 +92,8 @@
 - ⬜ **N6-1**〔强〕换 IP 一键恢复（`vps-pilot host set-address`：先指纹确认 → 更新主机/`ssh_config`/facts → 联动 CDN DNS / `relay-forward` / `landing-allow-relay` → 重新导出与同步订阅）。
 - ⬜ **N6-2**〔普通〕被墙处置引导与一键补开 CDN（daemon 结构化处置建议、`vps-pilot plan enable-cdn`、Web 首页巡检告警展示）。
 - ⬜ **N6-3**〔强〕组件版本安全升级与自动回滚（`install-3xui.sh` 升级前备份二进制与 `/etc/x-ui/x-ui.db`、失败自动回滚、`vps-pilot upgrade`）。
-- ⬜ **N6-4**〔强〕npm 打包修复与发版冒烟（`playbooks/` 与 `knowledge/` 随包发布、`APP_VERSION` 读 `package.json`、`scripts/verify-pack.mjs` 接入 CI；⚠️ 需先确认 D11 / D12）。
-- ⬜ **N6-5**〔普通〕开源治理、双语文档与发布工作流（`LICENSE`/`SECURITY.md`/`CHANGELOG.md`/`README.en.md`、gitleaks 与双仓同步/发版 workflow；⚠️ 需先确认 D11 / D12 / D45 / D57）。
+- ⬜ **N6-4**〔强〕npm 打包修复与发版冒烟（`playbooks/` 与 `knowledge/` 随包发布、`APP_VERSION` 读 `package.json`、`scripts/verify-pack.mjs` 接入 CI；已由 D61 拍板）。
+- ⬜ **N6-5**〔普通〕开源治理、双语 README 与发布工作流（`LICENSE`/`SECURITY.md`/`CHANGELOG.md`/`README.en.md`、gitleaks 与双仓同步/发版 workflow；已由 D61 拍板）。
 - ⏸ **节点 N6 结束**：停下，告诉维护者总审 N6 并准备首个公开版本。
 
 ## 3. 维护者那边（agent 不用管，知道就行）
