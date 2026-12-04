@@ -170,12 +170,33 @@ export function normalizeConfig(raw: Partial<DaemonConfig> | null | undefined): 
   };
 }
 
-export function readDaemonConfig(dataDir: string): DaemonConfig {
+export interface ReadConfigResult {
+  config: DaemonConfig;
+  warning?: string;
+}
+
+export function readDaemonConfigWithWarning(dataDir: string): ReadConfigResult {
+  const path = configPath(dataDir);
+  if (!existsSync(path)) return { config: { ...DEFAULT_CONFIG } };
   try {
-    return normalizeConfig(readJson<Partial<DaemonConfig> | null>(configPath(dataDir), null));
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        config: { ...DEFAULT_CONFIG },
+        warning: `常驻巡检配置文件格式不正确（${path}），已回退默认配置`,
+      };
+    }
+    return { config: normalizeConfig(parsed as Partial<DaemonConfig>) };
   } catch {
-    return { ...DEFAULT_CONFIG };
+    return {
+      config: { ...DEFAULT_CONFIG },
+      warning: `常驻巡检配置文件已损坏，无法读取（${path}），已回退默认配置`,
+    };
   }
+}
+
+export function readDaemonConfig(dataDir: string): DaemonConfig {
+  return readDaemonConfigWithWarning(dataDir).config;
 }
 
 export function writeDaemonConfig(dataDir: string, config: DaemonConfig): void {

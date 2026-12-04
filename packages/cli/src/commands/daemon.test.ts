@@ -1,10 +1,11 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { acquireLock } from '@vps-pilot/core';
+import { acquireLock, readDaemonConfig } from '@vps-pilot/core';
 import { Command } from 'commander';
-import { describe, expect, it } from 'vitest';
-import { formatReport, registerDaemonCommands } from './daemon.js';
+import { describe, expect, it, vi } from 'vitest';
+import { formatReport, isTempCliPath, registerDaemonCommands } from './daemon.js';
+import { registerVersionCommand } from './incidents.js';
 
 describe('formatReport', () => {
   it('列出出口状态和每个目标', () => {
@@ -87,4 +88,101 @@ describe('registerDaemonCommands', () => {
       }
     },
   );
+
+  it('isTempCliPath 识别临时目录与 dlx/npx 缓存路径', () => {
+    expect(isTempCliPath('/tmp/dlx-123/vps-pilot/dist/index.js')).toBe(true);
+    expect(isTempCliPath('/Users/u/.npm/_npx/abc/node_modules/.bin/vps-pilot')).toBe(true);
+    expect(isTempCliPath('/home/u/.local/share/pnpm/dlx/abc/index.js')).toBe(true);
+    expect(isTempCliPath('C:\\Users\\u\\AppData\\Local\\Temp\\dlx\\index.js')).toBe(true);
+    expect(isTempCliPath('/usr/local/lib/node_modules/vps-pilot/dist/index.js')).toBe(false);
+    expect(isTempCliPath('C:\\Users\\u\\AppData\\Roaming\\npm\\vps-pilot.js')).toBe(false);
+  });
+
+  it('daemon config 支持设置/清空 referenceHosts 等参数，非法值报错，损坏 config.json 给出提示', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vp-cli-cfg-'));
+    const prevHome = process.env.VPS_PILOT_HOME;
+    const logs: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((...args) => {
+      logs.push(args.map(String).join(' '));
+    });
+    const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      logs.push(String(chunk));
+      return true;
+    });
+    try {
+      const program = new Command();
+      registerDaemonCommands(program);
+
+      await program.parseAsync([
+        'node',
+        'vps-pilot',
+        'daemon',
+        'config',
+        '--home',
+        dir,
+        '--interval',
+        '15',
+        '--fail-threshold',
+        '3',
+        '--no-notify',
+        '--reference-hosts',
+        '1.1.1.1:443,[2400:3200::1]:443',
+      ]);
+      expect(readDaemonConfig(dir)).toEqual({
+        intervalMinutes: 15,
+        failThreshold: 3,
+        notify: false,
+        referenceHosts: ['1.1.1.1:443', '[2400:3200::1]:443'],
+      });
+
+      await expect(
+        program.parseAsync([
+          'node',
+          'vps-pilot',
+          'daemon',
+          'config',
+          '--home',
+          dir,
+          '--reference-hosts',
+          'not-a-host-port',
+        ]),
+      ).rejects.toThrow('参照点格式无效');
+
+      // 非法输入不得改写已有配置
+      expect(readDaemonConfig(dir).referenceHosts).toEqual(['1.1.1.1:443', '[2400:3200::1]:443']);
+
+      await program.parseAsync([
+        'node',
+        'vps-pilot',
+        'daemon',
+        'config',
+        '--home',
+        dir,
+        '--clear-reference-hosts',
+      ]);
+      expect(readDaemonConfig(dir).referenceHosts).toBeUndefined();
+
+      logs.length = 0;
+      mkdirSync(join(dir, 'daemon'), { recursive: true });
+      writeFileSync(join(dir, 'daemon', 'config.json'), '{bad json');
+      await program.parseAsync(['node', 'vps-pilot', 'daemon', 'config', '--home', dir]);
+      expect(logs.join('\n')).toContain('已损坏');
+    } finally {
+      logSpy.mockRestore();
+      stdoutSpy.mockRestore();
+      if (prevHome === undefined) delete process.env.VPS_PILOT_HOME;
+      else process.env.VPS_PILOT_HOME = prevHome;
+    }
+  });
+
+  it('update-check 与 version 描述准确说明缓存与 telemetry endpoint 前置条件', () => {
+    const program = new Command();
+    registerVersionCommand(program, async () => ({}) as never);
+    const ver = program.commands.find((c) => c.name() === 'version');
+    const upd = program.commands.find((c) => c.name() === 'update-check');
+    expect(ver?.description()).toContain('缓存 24 小时');
+    expect(ver?.description()).toContain('telemetry endpoint');
+    expect(upd?.description()).toContain('缓存 24 小时');
+    expect(upd?.description()).toContain('telemetry endpoint');
+  });
 });

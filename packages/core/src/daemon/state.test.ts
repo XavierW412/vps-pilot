@@ -11,6 +11,7 @@ import {
   normalizeConfig,
   pushResult,
   readDaemonConfig,
+  readDaemonConfigWithWarning,
   readNotifications,
   readState,
   writeDaemonConfig,
@@ -103,6 +104,28 @@ describe('config', () => {
     });
     writeDaemonConfig(dir, { intervalMinutes: 10, notify: false, failThreshold: 4 });
     expect(readDaemonConfig(dir).intervalMinutes).toBe(10);
+  });
+
+  it('readDaemonConfigWithWarning：不存在无警告；损坏或非对象 JSON 返回默认配置并带警告', () => {
+    const dir = tmp();
+    expect(readDaemonConfigWithWarning(dir)).toEqual({ config: DEFAULT_CONFIG });
+
+    mkdirSync(join(dir, 'daemon'), { recursive: true });
+    writeFileSync(join(dir, 'daemon', 'config.json'), '{"intervalMinutes": 15}');
+    const ok = readDaemonConfigWithWarning(dir);
+    expect(ok.warning).toBeUndefined();
+    expect(ok.config.intervalMinutes).toBe(15);
+
+    writeFileSync(join(dir, 'daemon', 'config.json'), '{ broken json');
+    const broken = readDaemonConfigWithWarning(dir);
+    expect(broken.config).toEqual(DEFAULT_CONFIG);
+    expect(broken.warning).toContain('config.json');
+    expect(broken.warning).toContain('已损坏');
+
+    writeFileSync(join(dir, 'daemon', 'config.json'), '["not","object"]');
+    const arr = readDaemonConfigWithWarning(dir);
+    expect(arr.config).toEqual(DEFAULT_CONFIG);
+    expect(arr.warning).toContain('格式不正确');
   });
 });
 

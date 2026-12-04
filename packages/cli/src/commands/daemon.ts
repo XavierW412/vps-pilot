@@ -1,24 +1,30 @@
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import * as p from '@clack/prompts';
 import {
   currentServiceSpec,
   type DaemonConfig,
+  DEFAULT_REFERENCE_HOSTS,
   dataDir,
   describePlan,
   type GroupStatus,
   HostStore,
   type InspectReport,
   inspectOnce,
+  MAX_FAIL_THRESHOLD,
   MIN_INTERVAL_MINUTES,
+  normalizeConfig,
+  parseHostPort,
   planInstall,
   planUninstall,
-  readDaemonConfig,
+  readDaemonConfigWithWarning,
   readNotifications,
   runDaemon,
   runPlan,
   SystemNotifier,
   serviceStatus,
   statusTitle,
+  writeDaemonConfig,
 } from '@vps-pilot/core';
 import type { Command } from 'commander';
 import pc from 'picocolors';
@@ -69,10 +75,32 @@ export function formatReport(report: InspectReport): string[] {
   return lines;
 }
 
+/** 判断 CLI 入口路径是否位于临时目录或 npx/dlx 缓存目录中。 */
+export function isTempCliPath(cliPath: string): boolean {
+  const norm = (s: string) => s.replaceAll('\\', '/').toLowerCase();
+  const target = norm(cliPath);
+  const sysTmp = norm(tmpdir()).replace(/\/+$/, '');
+  if (sysTmp && (target === sysTmp || target.startsWith(`${sysTmp}/`))) return true;
+  const markers = [
+    '/_npx/',
+    '/dlx/',
+    '/.pnpm-store/',
+    '/pnpm/dlx/',
+    '/.npm/_npx/',
+    '/appdata/local/temp/',
+    '/private/var/folders/',
+    '/private/tmp/',
+    '/var/tmp/',
+  ];
+  if (target.startsWith('/tmp/')) return true;
+  return markers.some((m) => target.includes(m));
+}
+
 /** 立即巡检一次并打印（主菜单“入口巡检”和 `daemon check` 共用）。 */
 export async function runCheck(o: { json?: boolean; notify?: boolean } = {}): Promise<void> {
   const dir = dataDir();
-  const config: DaemonConfig = readDaemonConfig(dir);
+  const { config, warning } = readDaemonConfigWithWarning(dir);
+  if (warning && !o.json) p.log.warn(warning);
   const report = await inspectOnce({
     dataDir: dir,
     hosts: new HostStore(dir),
@@ -163,7 +191,14 @@ export function registerDaemonCommands(program: Command): void {
     .description('安装为用户级服务（登录后自动运行，以当前用户运行）')
     .option('-y, --yes', '不再确认')
     .action(async (o: { yes?: boolean }) => {
-      const spec = currentServiceSpec(cliEntry());
+      const entry = cliEntry();
+      if (isTempCliPath(entry)) {
+        p.log.warn(
+          `当前程序位于临时目录或 dlx 缓存（${entry}）：系统清理临时目录或缓存后，常驻服务会启动失败。` +
+            '建议先全局安装或放到固定目录再执行 `vps-pilot daemon install`。',
+        );
+      }
+      const spec = currentServiceSpec(entry);
       const plan = planInstall(spec);
       p.log.message(['将进行以下操作：', ...describePlan(plan).map((l) => `  ${l}`)].join('\n'));
       if (!o.yes && !(await askConfirm('确认安装吗？', true))) {
@@ -183,7 +218,14 @@ export function registerDaemonCommands(program: Command): void {
     .description('卸载用户级服务')
     .option('-y, --yes', '不再确认')
     .action(async (o: { yes?: boolean }) => {
-      const spec = currentServiceSpec(cliEntry());
+      const entry = cliEntry();
+      if (isTempCliPath(entry)) {
+        p.log.warn(
+          `当前程序位于临时目录或 dlx 缓存（${entry}）：系统清理临时目录或缓存后，常驻服务会启动失败。` +
+            '建议先全局安装或放到固定目录再执行 `vps-pilot daemon install`。',
+        );
+      }
+      const spec = currentServiceSpec(entry);
       const plan = planUninstall(spec);
       p.log.message(['将进行以下操作：', ...describePlan(plan).map((l) => `  ${l}`)].join('\n'));
       if (!o.yes && !(await askConfirm('确认卸载吗？', true))) {
@@ -211,7 +253,107 @@ export function registerDaemonCommands(program: Command): void {
           ),
         );
       }
+      const { warning } = readDaemonConfigWithWarning(dataDir());
+      if (warning) console.log(pc.yellow(warning));
     });
+
+  daemon
+    .command('config')
+    .description('查看或修改巡检配置（间隔、失败阈值、桌面通知、参照点 referenceHosts）')
+    .option('--interval <分钟>', `巡检间隔（整数，不小于 ${MIN_INTERVAL_MINUTES}）`)
+    .option('--fail-threshold <次数>', `连续失败次数阈值（1–${MAX_FAIL_THRESHOLD}）`)
+    .option('--notify', '开启桌面通知')
+    .option('--no-notify', '关闭桌面通知')
+    .option(
+      '--reference-hosts <列表>',
+      '逗号分隔的参照点（主机:端口 或 [IPv6]:端口；空字符串恢复默认）',
+    )
+    .option('--clear-reference-hosts', '清除自定义参照点，恢复内置默认值')
+    .option('--home <目录>', '数据目录（等同于设置 VPS_PILOT_HOME）')
+    .action(
+      (o: {
+        interval?: string;
+        failThreshold?: string;
+        notify?: boolean;
+        referenceHosts?: string;
+        clearReferenceHosts?: boolean;
+        home?: string;
+      }) => {
+        if (o.home) process.env.VPS_PILOT_HOME = o.home;
+        const dir = dataDir();
+        const { config, warning } = readDaemonConfigWithWarning(dir);
+        if (warning) p.log.warn(warning);
+
+        const hasUpdate =
+          o.interval !== undefined ||
+          o.failThreshold !== undefined ||
+          o.notify !== undefined ||
+          o.referenceHosts !== undefined ||
+          Boolean(o.clearReferenceHosts);
+
+        const printConfig = (cfg: DaemonConfig) => {
+          console.log(`巡检间隔：${cfg.intervalMinutes} 分钟`);
+          console.log(`失败阈值：连续 ${cfg.failThreshold} 次`);
+          console.log(`桌面通知：${cfg.notify ? '开启' : '关闭'}`);
+          console.log(
+            `参照点（referenceHosts）：${
+              cfg.referenceHosts?.length
+                ? cfg.referenceHosts.join(', ')
+                : `默认（${DEFAULT_REFERENCE_HOSTS.join(', ')}）`
+            }`,
+          );
+        };
+
+        if (!hasUpdate) {
+          printConfig(config);
+          return;
+        }
+
+        const next: Partial<DaemonConfig> = { ...config };
+        if (o.interval !== undefined) {
+          const val = Number(o.interval);
+          if (!Number.isInteger(val) || val < MIN_INTERVAL_MINUTES) {
+            throw new Error(`--interval 须为不小于 ${MIN_INTERVAL_MINUTES} 的整数`);
+          }
+          next.intervalMinutes = val;
+        }
+        if (o.failThreshold !== undefined) {
+          const val = Number(o.failThreshold);
+          if (!Number.isInteger(val) || val < 1 || val > MAX_FAIL_THRESHOLD) {
+            throw new Error(`--fail-threshold 须为 1–${MAX_FAIL_THRESHOLD} 的整数`);
+          }
+          next.failThreshold = val;
+        }
+        if (o.notify !== undefined) {
+          next.notify = o.notify;
+        }
+        if (o.clearReferenceHosts) {
+          delete next.referenceHosts;
+        } else if (o.referenceHosts !== undefined) {
+          const items = o.referenceHosts
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (items.length === 0) {
+            delete next.referenceHosts;
+          } else {
+            for (const item of items) {
+              if (!parseHostPort(item)) {
+                throw new Error(
+                  `参照点格式无效：${item}（应为 主机:端口 或 [IPv6]:端口，例如 1.1.1.1:443）`,
+                );
+              }
+            }
+            next.referenceHosts = items;
+          }
+        }
+
+        const normalized = normalizeConfig(next);
+        writeDaemonConfig(dir, normalized);
+        p.log.success('巡检配置已保存');
+        printConfig(normalized);
+      },
+    );
 
   daemon
     .command('log')
