@@ -57,6 +57,8 @@ export interface OverviewOpenPorts {
   udp: number[];
   /** tcp 里只需要对 Cloudflare 开放的端口 */
   cloudflareOnly: number[];
+  /** 需放行的 UDP 端口跳跃段 */
+  udpRanges?: string[];
 }
 
 export interface Overview {

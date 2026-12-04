@@ -94,3 +94,6 @@
 ### N5 完美清单剩余项
 
 - [ ] 〔低〕`playbooks/schemes/reset/README.md:28`、`playbooks/schemes/single-3xui/README.md:289` —— 仍沿用旧版描述（仅写恢复 `tcp_timestamps` 及 `90-vps-pilot-exit.conf` 路径） —— 文档措辞滞后（不影响脚本执行） —— #66 第 1 轮审查
+- [ ] 〔低〕`playbooks/schemes/single-3xui/steps/hy2-port-hopping.sh:91-105` —— `hy2_hop__cleanup` 删除并移除整个 `fw-inbound-udp-range` 文件，与 `relay-forward.sh` 共用时单独停用可能误删出口 ufw 记录 —— 多出口中转机同时开 `relayOwnNode` 且单独重跑停用本步骤时丢失出口范围记录（重跑完整流程会补回） —— #67 第 1 轮审查
+- [ ] 〔低〕`playbooks/schemes/relay-landing/steps/relay-forward.sh:697-755` —— `step_verify` 未显式断言跳跃段 DNAT 规则与 ufw 放行（`step_check` 已检查） —— 仅 verify 断言不够细 —— #67 第 1 轮审查
+- [ ] 〔低〕`playbooks/schemes/single-3xui/steps/hy2-port-hopping.sh:144-166`、`packages/core/src/wizard/tree.ts` —— 新增错误码尚未补进 `single-3xui` README，且多出口 `relayOwnNode=false` 时向导仍保留计划级 `hy2HopRange` 提问 —— 仅文档/向导小体验 —— #67 第 1 轮审查

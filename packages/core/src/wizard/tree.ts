@@ -1,6 +1,12 @@
 import { randomInt } from 'node:crypto';
 import { ROLE_GROUP_LANDING } from '../engine/roles.js';
-import { allocatePorts, CLOUDFLARE_HTTPS_PORTS, nodePortUses, portSlots } from '../plan/ports.js';
+import {
+  allocatePorts,
+  CLOUDFLARE_HTTPS_PORTS,
+  nodePortUses,
+  parseHopRange,
+  portSlots,
+} from '../plan/ports.js';
 import { defaultSshPort, portInputValues } from '../plan/ssh-port.js';
 import {
   type Features,
@@ -62,6 +68,8 @@ export interface Draft {
   features: Features;
   /** 开启 CDN 时的域名 */
   cdnDomain?: string;
+  /** 可选：Hysteria2 端口跳跃区间 */
+  hy2HopRange?: string;
   /** “自定义”安全模式下用户选择逐个修改端口 */
   customPorts?: boolean;
   inputs: Record<string, string>;
@@ -739,6 +747,37 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
   });
   tree.push({
     kind: 'confirm',
+    id: 'features:hy2PortHopping',
+    question: '开启 Hysteria2 端口跳跃？（应对运营商对单端口 UDP 限速/阻断，默认关闭）',
+    when: (draft, c) =>
+      isCustom(draft) &&
+      Boolean(
+        c.schemes
+          .find((x) => x.def.id === draft.scheme)
+          ?.def.capabilities.features.includes('hy2PortHopping'),
+      ),
+    initial: () => false,
+    apply: (draft, v) => {
+      draft.features.hy2PortHopping = v;
+      if (!v) draft.hy2HopRange = undefined;
+    },
+  });
+  tree.push({
+    kind: 'text',
+    id: 'features:hy2HopRange',
+    question: 'Hysteria2 端口跳跃区间（留空自动在 30000–39999 分配 1000 个端口，如 30000-30999）',
+    when: (draft) => isCustom(draft) && Boolean(draft.features.hy2PortHopping),
+    initial: (draft) => draft.hy2HopRange ?? '',
+    validate: (v) =>
+      v.trim() === '' || parseHopRange(v)
+        ? undefined
+        : '格式须为 start-end，范围 20000–59999，宽度 10–10000（如 30000-30999）',
+    apply: (draft, v) => {
+      draft.hy2HopRange = v.trim() || undefined;
+    },
+  });
+  tree.push({
+    kind: 'confirm',
     id: 'security:sshKeyLogin',
     question: '改用 SSH 密钥登录？（本工具生成并保管密钥）',
     when: isCustom,
@@ -942,6 +981,9 @@ export function draftToPlan(
     security: { ...draft.security },
     features: { ...draft.features, ...(isMultiRelay ? { cdn: cdnOn } : {}) },
     cdn: cdnOn && draft.cdnDomain ? { domain: draft.cdnDomain } : undefined,
+    ...(draft.features.hy2PortHopping && draft.hy2HopRange?.trim()
+      ? { hy2HopRange: draft.hy2HopRange.trim() }
+      : {}),
     inputs: { ...draft.inputs },
     options: { ...draft.options },
     ...(isMultiRelay

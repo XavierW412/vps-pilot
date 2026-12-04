@@ -1061,11 +1061,13 @@ export class Orchestrator {
       relayRole: layout.relayRole,
       // 全部出口的清单（转发步骤按它裁剪历史残留规则）
       explicitExits: (plan.exits?.length ?? 0) > 0,
+      planHy2HopRange: plan.hy2HopRange,
       exitList: layout.exits
         .map((e) => {
           const host = p.roleHosts[e.role];
           const landingPort = p.state.inputs.landingPort ?? '';
-          return `${e.spec.relayPort} ${host?.address ?? ''} ${landingPort}`;
+          const hop = plan.features.hy2PortHopping ? e.spec.hy2HopRange?.trim() || '-' : '-';
+          return `${e.spec.relayPort} ${host?.address ?? ''} ${landingPort} ${hop}`;
         })
         .join(';'),
       ssh: p.session,

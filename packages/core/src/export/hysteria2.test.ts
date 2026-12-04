@@ -154,4 +154,22 @@ describe('singBoxHysteria2Outbound', () => {
     });
     expect(JSON.stringify(singBoxHysteria2Outbound(node))).not.toContain('insecure');
   });
+
+  it('开启端口跳跃时在分享链接、Mihomo、sing-box 分别输出 mport / ports / server_ports', () => {
+    const hopNode: Hysteria2Node = { ...node, hopPorts: '30000-30999' };
+    const link = hysteria2ShareLink(hopNode);
+    expect(link).toContain('&mport=30000-30999#');
+
+    expect(mihomoHysteria2Proxy(hopNode)).toMatchObject({
+      port: 24001,
+      ports: '30000-30999',
+      'hop-interval': 30,
+    });
+
+    expect(singBoxHysteria2Outbound(hopNode)).toMatchObject({
+      server_port: 24001,
+      server_ports: ['30000:30999'],
+      hop_interval: '30s',
+    });
+  });
 });

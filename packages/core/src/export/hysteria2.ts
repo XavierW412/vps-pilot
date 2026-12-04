@@ -17,6 +17,10 @@ export interface Hysteria2Node {
   pinSHA256: string;
   /** 服务端证书 PEM（公开内容；sing-box 内嵌用） */
   certPem: string;
+  /** 可选：Hysteria2 UDP 端口跳跃区间（例如 "30000-30999"） */
+  hopPorts?: string;
+  /** 可选：端口跳跃间隔（秒，默认 30） */
+  hopInterval?: number;
 }
 
 /** 指纹规范化：去冒号、小写、校验 64 位十六进制。 */
@@ -106,7 +110,8 @@ function hostForUrl(server: string): string {
 
 /** hysteria2:// 分享链接。指纹保留冒号（官方文档写法）；insecure=0，靠 pinSHA256 校验自签证书。 */
 export function hysteria2ShareLink(n: Hysteria2Node): string {
-  const q = `sni=${encodeURIComponent(n.sni)}&insecure=0&pinSHA256=${pinColonUpper(n.pinSHA256)}`;
+  const mport = n.hopPorts ? `&mport=${encodeURIComponent(n.hopPorts)}` : '';
+  const q = `sni=${encodeURIComponent(n.sni)}&insecure=0&pinSHA256=${pinColonUpper(n.pinSHA256)}${mport}`;
   return `hysteria2://${encodeURIComponent(n.password)}@${hostForUrl(n.server)}:${n.port}/?${q}#${encodeURIComponent(n.name)}`;
 }
 
@@ -121,6 +126,7 @@ export function mihomoHysteria2Proxy(n: Hysteria2Node): Record<string, unknown> 
     type: 'hysteria2',
     server: n.server,
     port: n.port,
+    ...(n.hopPorts ? { ports: n.hopPorts, 'hop-interval': n.hopInterval ?? 30 } : {}),
     password: n.password,
     sni: n.sni,
     'skip-cert-verify': false,
@@ -136,6 +142,12 @@ export function singBoxHysteria2Outbound(n: Hysteria2Node): Record<string, unkno
     tag: n.name,
     server: n.server,
     server_port: n.port,
+    ...(n.hopPorts
+      ? {
+          server_ports: [n.hopPorts.replace('-', ':')],
+          hop_interval: `${n.hopInterval ?? 30}s`,
+        }
+      : {}),
     password: n.password,
     tls: {
       enabled: true,

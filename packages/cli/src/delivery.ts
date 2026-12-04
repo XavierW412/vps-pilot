@@ -167,6 +167,11 @@ export async function collectPlanDeliveryInfo(
         port,
         purpose: 'Hysteria2 入站',
       })),
+      ...(rp.udpRanges ?? []).map((range) => ({
+        proto: 'UDP' as const,
+        port: range,
+        purpose: 'Hysteria2 端口跳跃（UDP 段）',
+      })),
     ];
     const panel = await panelOf(env, hostId, [plan.scheme, 'single-3xui']);
     const hostKey =

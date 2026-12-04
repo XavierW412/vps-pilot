@@ -36,6 +36,9 @@ export function openPortsLines(o: OverviewOpenPorts): string[] {
       : tcp,
   );
   if (o.udp.length) lines.push(`    UDP ${fmt(o.udp)}`);
+  if (o.udpRanges?.length) {
+    lines.push(`    UDP 端口跳跃段 ${o.udpRanges.join(', ')}`);
+  }
   return lines;
 }
 

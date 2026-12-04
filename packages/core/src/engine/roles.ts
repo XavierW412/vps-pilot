@@ -59,6 +59,7 @@ export function exitsOf(plan: Plan): ExitSpec[] {
       relayPort: plan.inputs.relayPort ?? '',
       direct: 'false',
       cdn: plan.features.cdn ? 'true' : 'false',
+      ...(plan.hy2HopRange ? { hy2HopRange: plan.hy2HopRange } : {}),
     },
   ];
 }

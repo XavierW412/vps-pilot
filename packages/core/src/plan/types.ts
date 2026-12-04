@@ -53,6 +53,8 @@ export const FeaturesSchema = z
     cdn: z.boolean().default(false),
     /** relay：中转机自己也提供一个节点 */
     relayOwnNode: z.boolean().default(false),
+    /** Hysteria2 端口跳跃（默认关闭，遵守 D52） */
+    hy2PortHopping: z.boolean().optional(),
   })
   .strict();
 export type Features = z.infer<typeof FeaturesSchema>;
@@ -88,6 +90,8 @@ export const ExitSpecSchema = z
     direct: z.enum(['true', 'false']).default('false'),
     /** 是否给这个出口开 Cloudflare CDN 备用入口（不经中转） */
     cdn: z.enum(['true', 'false']).default('false'),
+    /** 可选：Hysteria2 端口跳跃区间（例如 "30000-30999"） */
+    hy2HopRange: z.string().optional(),
   })
   .strict();
 export type ExitSpec = z.infer<typeof ExitSpecSchema>;
@@ -112,6 +116,8 @@ export const PlanSchema = z
     security: SecuritySchema.prefault({}),
     features: FeaturesSchema.prefault({}),
     cdn: CdnSchema.optional(),
+    /** 可选：单机 / 兼容中转 / 中转自有节点的 Hysteria2 端口跳跃区间（例如 "30000-30999"） */
+    hy2HopRange: z.string().optional(),
     inputs: z.record(z.string(), z.string()).default({}),
     options: PlanOptionsSchema.prefault({}),
   })
@@ -178,7 +184,11 @@ export function securityTemplateValues(s: Security, hostId: string): Record<stri
 
 /** 模板 ${features.*} 用的扁平字符串表。 */
 export function featuresTemplateValues(f: Features): Record<string, string> {
-  return { cdn: String(f.cdn), relayOwnNode: String(f.relayOwnNode) };
+  return {
+    cdn: String(f.cdn),
+    relayOwnNode: String(f.relayOwnNode),
+    hy2PortHopping: String(Boolean(f.hy2PortHopping)),
+  };
 }
 
 /**

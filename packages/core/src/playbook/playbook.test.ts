@@ -196,6 +196,7 @@ describe('真实剧本', () => {
       'single-3xui/reality-target',
       'single-3xui/add-inbound',
       'single-3xui/add-hysteria2',
+      'single-3xui/hy2-port-hopping',
       'single-3xui/cdn-prepare',
       'common/cdn-allow/apply',
       'single-3xui/add-cdn-inbound',

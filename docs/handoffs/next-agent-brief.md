@@ -80,7 +80,7 @@
 ### 节点 N5：完美清单剩余项（规格见 `docs/specs/n5-n6.md` 第 1 节）
 
 - ✅ #66 **N5-1**〔强〕出口 TCP 窗口缩放（`common/exit-fingerprint` v1.1.0：`wscale=8`，`/etc/sysctl.d/95-vps-pilot-exit.conf` + 清理旧 `90-` + `reset.sh` 还原 4 个 sysctl 键）。
-- ⬜ **N5-2**〔强〕Hysteria2 端口跳跃（`features.hy2PortHopping`、nft 表 `inet vps_pilot_hy2_hop`、中转直连转发段、ufw 端口段、三客户端导出）。
+- ✅ #67 **N5-2**〔强〕Hysteria2 端口跳跃（`features.hy2PortHopping`、nft 表 `inet vps_pilot_hy2_hop`、中转直连转发段、ufw 端口段、三客户端导出）。
 - ⬜ **N5-3**〔强〕IPv6 入口（`features.ipv6`、probe `public_ipv6`、落地防拦截放行、双栈导出与 daemon 防误报；已由 D61 拍板）。
 - ⬜ **N5-4a**〔强〕节点与面板凭据轮换（`vps-pilot rotate`、`add-inbound.sh` check 补字段比对、`panel-lockdown.sh` 强制重置开关、失败回滚 vault、交付包与订阅自动同步）。
 - ⬜ **N5-4b**〔强〕SSH 密钥轮换（`vps-pilot host rotate-key`、6 步防失联流程：追加新公钥 → 新连接验通 → 写库校验 → 精确删旧公钥 → 复核）。

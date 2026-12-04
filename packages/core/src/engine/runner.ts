@@ -40,6 +40,7 @@ function exitFields(ctx: RunContext, exitRole?: string): Record<string, string> 
     relayPort: found.spec.relayPort,
     direct: found.spec.direct,
     cdn: found.spec.cdn,
+    hy2HopRange: found.spec.hy2HopRange ?? '',
   };
 }
 
@@ -55,7 +56,7 @@ function templateCtx(ctx: RunContext, step?: ResolvedStep): TemplateContext {
     security: ctx.security,
     features: ctx.features,
     exit: exitFields(ctx, step?.exitRole),
-    plan: { exits: ctx.exitList ?? '' },
+    plan: { exits: ctx.exitList ?? '', hy2HopRange: ctx.planHy2HopRange ?? '' },
   };
 }
 
