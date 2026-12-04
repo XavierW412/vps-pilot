@@ -17,7 +17,8 @@ probe__is_global_ipv6() {
   local addr="${1:-}" lower
   [[ "$addr" == *:* ]] || return 1
   [[ "$addr" =~ ^[0-9a-fA-F:]+$ ]] || return 1
-  lower="${addr,,}"
+  # macOS 自带 bash 3.2，不支持 ${var,,}，统一用 tr 转小写
+  lower="$(printf '%s' "$addr" | tr '[:upper:]' '[:lower:]')"
   case "$lower" in
     ::|::1|fe8*|fe9*|fea*|feb*|fc*|fd*|ff*) return 1 ;;
   esac
