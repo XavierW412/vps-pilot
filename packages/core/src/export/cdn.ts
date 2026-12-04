@@ -86,7 +86,8 @@ export function buildXuiCdnInbound(p: {
       enabled: true,
       destOverride: ['http', 'tls', 'quic', 'fakedns'],
       metadataOnly: false,
-      routeOnly: false,
+      // routeOnly：嗅探出的域名只用于路由，不用它改写目标地址
+      routeOnly: true,
     }),
   };
 }

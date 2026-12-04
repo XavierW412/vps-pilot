@@ -1,5 +1,5 @@
 id: single-3xui
-version: 0.10.0
+version: 0.11.0
 title: 单机 3x-ui（VLESS + Reality + Vision）
 description: |
   一台全新的 Ubuntu / Debian VPS：基线备份、系统更新与初始化、优化、fail2ban、安装 3x-ui，创建 VLESS + Reality + Vision 入站
@@ -28,8 +28,9 @@ inputs:
     title: Reality 伪装目标网站
     description: 必须支持 TLS 1.3 和 HTTP/2。部署时会从 VPS 上实际检测。
     default: www.microsoft.com
+    # 候选都是非 CDN 的原站（部署时会再检查：TLS1.3 + H2、非 Cloudflare、不走国内 CDN）
     suggestions:
-      [www.microsoft.com, www.apple.com, addons.mozilla.org, dl.google.com, www.lovelive-anime.jp]
+      [www.microsoft.com, addons.mozilla.org, www.samsung.com, www.nvidia.com, www.apple.com]
   fingerprint:
     type: enum
     title: 客户端 TLS 指纹
@@ -107,6 +108,13 @@ pipeline:
       tarballAmd64Sha256: ${lock.components.3x-ui.tarballAmd64Sha256}
       tarballArm64Url: ${lock.components.3x-ui.tarballArm64Url}
       tarballArm64Sha256: ${lock.components.3x-ui.tarballArm64Sha256}
+  # 面板和 xray 是同一个服务：加上自动重启 / OOM 保护 / 句柄上限（drop-in，不改官方 unit）
+  - step: harden-3xui-service
+    title: 加固 3x-ui 服务（自动重启 / OOM 保护 / 句柄上限）
+    script: steps/harden-3xui-service.sh
+    risk: normal
+    timeoutSec: 120
+    estimateSec: 5
   - step: panel-lockdown
     title: 面板与订阅只监听 127.0.0.1
     script: steps/panel-lockdown.sh

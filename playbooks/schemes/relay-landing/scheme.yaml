@@ -1,5 +1,5 @@
 id: relay-landing
-version: 0.6.5
+version: 0.6.6
 title: 中转 + 落地（nftables 转发 + VLESS Reality）
 description: |
   落地机部署 3x-ui + VLESS Reality + Hysteria2（UDP）；中转机用 nftables 把端口（TCP + UDP）四层转发到落地机。
@@ -121,6 +121,7 @@ pipeline:
           cidrs: ${lock.components.cloudflare.ipv4}
     steps:
       - use: single-3xui/install-3xui
+      - use: single-3xui/harden-3xui-service
       - use: single-3xui/panel-lockdown
       - use: single-3xui/reality-target
       - use: single-3xui/add-inbound
@@ -159,6 +160,7 @@ pipeline:
       - module: common/exit-fingerprint
     steps:
       - use: single-3xui/install-3xui
+      - use: single-3xui/harden-3xui-service
       - use: single-3xui/panel-lockdown
       - use: single-3xui/reality-target
       - use: single-3xui/add-inbound

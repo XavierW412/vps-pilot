@@ -63,18 +63,19 @@ SSH 与防火墙相关的选项由部署计划的 `security` 提供（模板 `${
 | 19–21 | common/sshd-harden      | VPS + 本机 | 关闭密码登录（带自动回滚），`security.disablePassword` 为真时（[说明](../../common/sshd-harden/README.md)）                 |
 | 22–26 | common/ssh-port         | VPS + 本机 | 修改 SSH 端口（带自动回滚），`security.sshPortChanged` 为真时（[说明](../../common/ssh-port/README.md)）                    |
 | 27    | install-3xui            | VPS        | 安装 3x-ui                                                                                                                  |
-| 28    | panel-lockdown          | VPS        | 面板只监听 127.0.0.1                                                                                                        |
-| 29    | reality-target          | VPS        | 检测伪装目标                                                                                                                |
-| 30    | add-inbound             | VPS        | 创建入站                                                                                                                    |
-| 31    | add-hysteria2           | VPS        | 创建 Hysteria2 入站（UDP，自签证书）                                                                                        |
-| 32    | cdn-prepare             | 本机       | `features.cdn` 为真时：Cloudflare DNS 记录 + Origin CA 证书（见“CDN 备用入口”）                                             |
-| 33    | add-cdn-inbound         | VPS        | `features.cdn` 为真时：写证书、创建 VLESS + XHTTP + TLS 入站                                                                |
-| 34    | xray-hardening          | VPS        | 加固 xray 出站（屏蔽 BT / 邮件端口、仅 IPv4）                                                                               |
-| 35–37 | common/firewall         | VPS + 本机 | `security.firewall` 为真时（[说明](../../common/firewall/README.md)）                                                       |
-| 38    | common/cdn-allow        | VPS        | `features.cdn` 为真时：回源端口只放行 Cloudflare 网段（[说明](../../common/cdn-allow/README.md)）                           |
-| 39    | client-probe            | 本机       | 从你的电脑验证端口 + TLS 可达（不验证 Reality 密钥）                                                                        |
-| 40    | cdn-probe               | 本机       | `features.cdn` 为真时：经 Cloudflare 验证回源                                                                               |
-| 41    | export                  | 本机       | 生成客户端配置                                                                                                              |
+| 28    | harden-3xui-service     | VPS        | 3x-ui 服务加固：自动重启 / OOM 保护 / 句柄上限（systemd drop-in）                                                           |
+| 29    | panel-lockdown          | VPS        | 面板只监听 127.0.0.1                                                                                                        |
+| 30    | reality-target          | VPS        | 检测伪装目标（TLS1.3+H2、非 Cloudflare、非国内 CDN）                                                                        |
+| 31    | add-inbound             | VPS        | 创建入站                                                                                                                    |
+| 32    | add-hysteria2           | VPS        | 创建 Hysteria2 入站（UDP，自签证书）                                                                                        |
+| 33    | cdn-prepare             | 本机       | `features.cdn` 为真时：Cloudflare DNS 记录 + Origin CA 证书（见“CDN 备用入口”）                                             |
+| 34    | add-cdn-inbound         | VPS        | `features.cdn` 为真时：写证书、创建 VLESS + XHTTP + TLS 入站                                                                |
+| 35    | xray-hardening          | VPS        | 加固 xray 出站（屏蔽 BT / 邮件端口、仅 IPv4）                                                                               |
+| 36–38 | common/firewall         | VPS + 本机 | `security.firewall` 为真时（[说明](../../common/firewall/README.md)）                                                       |
+| 39    | common/cdn-allow        | VPS        | `features.cdn` 为真时：回源端口只放行 Cloudflare 网段（[说明](../../common/cdn-allow/README.md)）                           |
+| 40    | client-probe            | 本机       | 从你的电脑验证端口 + TLS 可达（不验证 Reality 密钥）                                                                        |
+| 41    | cdn-probe               | 本机       | `features.cdn` 为真时：经 Cloudflare 验证回源                                                                               |
+| 42    | export                  | 本机       | 生成客户端配置                                                                                                              |
 
 序号按全部模块都启用时计算；未启用的模块整段跳过。
 
@@ -99,6 +100,29 @@ SSH 与防火墙相关的选项由部署计划的 `security` 提供（模板 `${
 
 > 面板先按默认监听所有网卡（HTTP，无证书）启动，端口、路径、账号都是随机的，下一步会马上改成只监听本地，暴露时间只有几秒。
 
+### harden-3xui-service：3x-ui 服务加固
+
+面板和 xray 是同一个 systemd 服务（xray 由面板拉起），面板被 OOM 杀掉等于节点掉线。这一步写一个 drop-in，
+**不改官方 unit 文件**（3x-ui 升级 / 重装 unit 时不会被覆盖）：
+
+```
+/etc/systemd/system/x-ui.service.d/90-vps-pilot.conf
+[Unit]
+StartLimitIntervalSec=0
+[Service]
+Restart=always
+RestartSec=3s
+LimitNOFILE=1048576
+OOMScoreAdjust=-500
+```
+
+- **check**：drop-in 内容与生成内容一致，并且 `systemctl show` 里 `Restart=always`、`OOMScoreAdjust=-500`、
+  `LimitNOFILE >= 65536`（systemd 可能按 `fs.nr_open` 下调，提上去了就算满足）。
+- **apply**：原子写入 drop-in → `daemon-reload` → 重启 `x-ui`（内存参数只在进程启动时生效；此时还没建入站，重启代价最小）。
+- **verify**：服务在运行（最多等 30 秒），上面三个参数确实生效。
+- **输出的事实**：`xui_oom_score_adjust`
+- **错误码**：`E_XUI_SERVICE_HARDEN`
+
 ### panel-lockdown：面板只监听 127.0.0.1
 
 - **check**：`x-ui setting -getListen` 是 127.0.0.1；`x-ui setting -show` 里的端口、路径和本地保存的一致，且不是默认账号；面板正在 127.0.0.1 上监听。
@@ -109,13 +133,18 @@ SSH 与防火墙相关的选项由部署计划的 `security` 提供（模板 `${
 
 ### reality-target：检测伪装目标
 
-Reality 会把未认证的连接转发给伪装目标网站，所以目标必须稳定、支持 TLS 1.3 和 HTTP/2。
+Reality 会把未认证的连接转发给伪装目标网站，所以目标必须稳定、支持 TLS 1.3 和 HTTP/2，
+**不能是 Cloudflare 前置的站点**（否则主动探测看到的是 CF 的证书链，也容易被当成“偷 CF”的肉鸡），
+**不能走国内 CDN**（境外 VPS 回源绕路，证书也可能不一致）。
 
 - 在 VPS 上执行 `openssl s_client -connect <目标>:443 -tls1_3 -alpn h2`：
   - 协商不出 TLS 1.3 → `E_REALITY_TARGET_TLS13`
   - ALPN 不是 h2 → `E_REALITY_TARGET_H2`
-- 记录从 VPS 到目标的 TLS 握手耗时和 HTTP 状态码（仅供参考）。
-- **输出的事实**：`reality_target_handshake_sec`、`reality_target_http_code`
+- 读 HTTP 响应头：有 `cf-ray` 或 `server: cloudflare` → `E_REALITY_TARGET_CDN`
+- 解析 CNAME 链（`dig` / `host`，都没有时只告警跳过）：命中常见国内 CDN 后缀 → `E_REALITY_TARGET_CN_CDN`
+- 记录从 VPS 到目标的 TLS 握手耗时、HTTP 状态码、CNAME（仅供参考）；目标跳去的不是同一个站点时只告警。
+- 第四项“中国大陆可直连”没法从境外 VPS 验证，靠候选域名（默认 `www.microsoft.com` 等）本身保证，最终以客户端实测为准。
+- **输出的事实**：`reality_target_handshake_sec`、`reality_target_http_code`、`reality_target_cname?`
 - 失败时 agent 不会自己换目标，只会问你。
 
 ### add-inbound：创建入站
