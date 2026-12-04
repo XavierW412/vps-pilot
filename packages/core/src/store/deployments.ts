@@ -122,6 +122,11 @@ function toRef(a: DeploymentRef | string, schemeId?: string): DeploymentRef {
 export class DeploymentStore {
   constructor(private readonly dir: string) {}
 
+  /** 数据目录（其他模块需要定位 subscription.json 等文件时用）。 */
+  get dataDir(): string {
+    return this.dir;
+  }
+
   deploymentDir(ref: DeploymentRef): string;
   deploymentDir(hostId: string, schemeId: string): string;
   deploymentDir(a: DeploymentRef | string, schemeId?: string): string {

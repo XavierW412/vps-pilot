@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ensureSchemeSecrets } from '../engine/orchestrator.js';
 import { loadScheme } from '../playbook/loader.js';
+import { CLOUDFLARE_SUBSCRIPTION_PERMISSIONS, subscriptionDeviceTokenKey } from './keys.js';
 import { addSecretValue, isRevealable, Redactor, scrubForIncident } from './redact.js';
 import { MemoryMasterKey, Vault } from './vault.js';
 
@@ -177,5 +178,30 @@ describe('多行密钥与 cdnKey 的脱敏 / 还原', () => {
         'curl -u admin:{{secret:landing:rack.panelPassword}} --key {{secret:landing:landing1.cdnKey}}',
       ),
     ).toBe('curl -u admin:Rack-Pass-9876 --key {{secret:landing:landing1.cdnKey}}');
+  });
+
+  it('订阅 Token 脱敏与不可还原：遮蔽 64 位订阅 URL，不误伤 40 位 git sha1', () => {
+    expect(subscriptionDeviceTokenKey('iphone')).toBe('subscription/device/iphone/token');
+    expect(CLOUDFLARE_SUBSCRIPTION_PERMISSIONS).toContain('Account → Workers Scripts:Edit');
+    expect(isRevealable('subToken')).toBe(false);
+    expect(isRevealable('iphone.subToken')).toBe(false);
+    // 真实密钥库键名也必须不可还原（否则 agent 能还原出订阅 Token）
+    expect(isRevealable(subscriptionDeviceTokenKey('iphone'))).toBe(false);
+    // 脱敏器里实际用的注册名同样不可还原
+    expect(isRevealable('subscription.iphone')).toBe(false);
+
+    const r = new Redactor();
+    const tok64 = '0123456789abcdef'.repeat(4);
+    expect(r.redact(`拉取失败：https://sub-a1b2c3d4.example.com/${tok64}?format=mihomo`)).toBe(
+      '拉取失败：https://sub-a1b2c3d4.example.com/{{secret:subToken}}?format=mihomo',
+    );
+    expect(r.redact(`url="http://sub.example.com/${tok64}"`)).toBe(
+      'url="http://sub.example.com/{{secret:subToken}}"',
+    );
+
+    // 40 位 git commit sha1（裸串或 URL 中）不应被误伤
+    const sha40 = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+    const commitUrl = `https://github.com/MetaCubeX/meta-rules-dat/raw/${sha40}/geo/geosite/cn.mrs`;
+    expect(r.redact(`commit ${sha40} from ${commitUrl}`)).toBe(`commit ${sha40} from ${commitUrl}`);
   });
 });

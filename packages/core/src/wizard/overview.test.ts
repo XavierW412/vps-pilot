@@ -355,6 +355,30 @@ describe('buildOverview：多出口 relay-landing', () => {
     });
     const o = buildOverview(p, relayScheme, relayHosts);
     const relaySteps = o.hosts.find((h) => h.role === 'relay')?.steps ?? [];
+    // 多出口 forEach 展开后每个步骤 key 带 exitRole 前缀，全局无重复键（避免前端 key={s.key} 冲突）
+    const relayStepKeys = relaySteps.map((s) => s.key);
+    expect(new Set(relayStepKeys).size).toBe(relayStepKeys.length);
+
+    const byKey = (k: string) => relaySteps.find((s) => s.key === k);
+    expect(byKey('landing:rack:relay-landing/relay-forward')?.title).toBe(
+      '配置 nftables 转发到落地机（TCP + UDP） · rack',
+    );
+    expect(byKey('landing:lisa:relay-landing/relay-forward')?.title).toBe(
+      '配置 nftables 转发到落地机（TCP + UDP） · lisa',
+    );
+    expect(byKey('landing:rack:relay-landing/client-probe')?.title).toBe(
+      '从本机经中转机验证连通性（rack）',
+    );
+    expect(byKey('landing:lisa:relay-landing/client-probe')?.title).toBe(
+      '从本机经中转机验证连通性（lisa）',
+    );
+    expect(byKey('landing:rack:relay-landing/client-probe-direct')?.title).toBe(
+      '从本机直连验证落地机的节点端口（失败只警告） · rack',
+    );
+    expect(byKey('landing:rack:relay-landing/cdn-probe')?.title).toBe(
+      '从本机经 Cloudflare 验证落地机的 CDN 入口（rack）',
+    );
+
     const count = (suffix: string) => relaySteps.filter((s) => s.key.endsWith(suffix));
     expect(count('/relay-forward')).toHaveLength(2);
     expect(count('/client-probe')).toHaveLength(2);
@@ -362,6 +386,10 @@ describe('buildOverview：多出口 relay-landing', () => {
     expect(count('/client-probe-direct')[0]?.maybe).toBe(false);
     expect(count('/cdn-probe')).toHaveLength(1);
     expect(count('/cdn-probe')[0]?.maybe).toBe(false);
+
+    // 非 forEach 阶段（例如 finish 阶段的 export 与 prepare 阶段步骤）保持原样不加前缀
+    expect(relayStepKeys).toContain('relay-landing/export');
+    expect(byKey('relay-landing/export')?.title).toBe('导出客户端配置（地址为中转机）');
 
     // 两个出口都不开 direct / cdn：不应包含 client-probe-direct 与 cdn-probe（无 maybe 误报）
     const pOff = PlanSchema.parse({

@@ -9,6 +9,7 @@ export {
   knowledgeDir,
   playbooksDir,
 } from './app.js';
+export { CloudflareClient, CloudflareError, type FetchLike } from './cloudflare/client.js';
 export * from './daemon/index.js';
 export {
   buildDeliveryBundle,
@@ -164,8 +165,13 @@ export {
   restoreFiles,
   writeBackupFile,
 } from './secrets/backup.js';
-export { CLOUDFLARE_TOKEN_PERMISSIONS, cloudflareSecretKeys } from './secrets/keys.js';
-export { addSecretValue, Redactor } from './secrets/redact.js';
+export {
+  CLOUDFLARE_SUBSCRIPTION_PERMISSIONS,
+  CLOUDFLARE_TOKEN_PERMISSIONS,
+  cloudflareSecretKeys,
+  subscriptionDeviceTokenKey,
+} from './secrets/keys.js';
+export { addSecretValue, isRevealable, Redactor } from './secrets/redact.js';
 export type { KeyringEntryFactory, VaultOpenOptions } from './secrets/vault.js';
 export {
   FileMasterKey,
@@ -210,6 +216,7 @@ export {
   ProviderStore,
   providerKeyName,
 } from './store/providers.js';
+export * from './subscription/index.js';
 export {
   cachedNoticeLine,
   clearManifestCache,

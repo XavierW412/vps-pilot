@@ -73,8 +73,8 @@
 
 ### 节点 N4：订阅（依赖 N2 完成）
 
-- ⬜ **N4-1**〔强〕计划 3.1：从 `feat/cf-subscription` 切新分支 `feat/n4-1-subscription`（**不要动** `~/workspace/wps_proxy-cf-sub` 那个 worktree，自己另开 worktree），变基到最新 main，解决冲突；订阅内容改用最新模板（Mihomo v3 + N2-1 的完整 sing-box）。
-- ⬜ **N4-2**〔强〕计划 3.2：独立审查（最多 3 轮）→ 开 PR → 合并。不要真的部署 Cloudflare Worker。
+- ✅ #63 **N4-1**〔强〕计划 3.1：从 `feat/cf-subscription` 切新分支 `feat/n4-1-subscription`（**不要动** `~/workspace/wps_proxy-cf-sub` 那个 worktree，自己另开 worktree），变基到最新 main，解决冲突；订阅内容改用最新模板（Mihomo v3 + N2-1 的完整 sing-box）。
+- ✅ #63 **N4-2**〔强〕计划 3.2：独立审查（最多 3 轮）→ 开 PR → 合并。不要真的部署 Cloudflare Worker。
 - ⏸ **节点 N4 结束**：停下，告诉维护者可以叫 Claude 总审 N4，并请他真机试订阅（计划 3.3）。
 
 ### 节点 N5 / N6：需要统帅先写规格

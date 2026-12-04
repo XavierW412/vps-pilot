@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CloudflareClient, CloudflareError, type FetchLike } from './client.js';
+import { fakeCloudflare } from './fake-cloudflare.js';
 
 interface Call {
   method: string;
@@ -222,5 +223,198 @@ describe('CloudflareClient', () => {
     expect(r.privateKey).toContain('BEGIN PRIVATE KEY');
     // 私钥不会发给 Cloudflare
     expect(JSON.stringify(body)).not.toContain('PRIVATE KEY');
+  });
+
+  it('zoneInfo：返回 zoneId 与 accountId；缺失 accountId 报 E_CF_API', async () => {
+    const cf = fakeCloudflare({ accountId: 'acc-99' });
+    const c = new CloudflareClient('tok', cf.f);
+    expect(await c.zoneInfo('example.com')).toEqual({ zoneId: 'zone1', accountId: 'acc-99' });
+
+    const missingAcc = fakeCloudflare({ accountId: '' });
+    const err = await new CloudflareClient('tok', missingAcc.f)
+      .zoneInfo('example.com')
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(CloudflareError);
+    expect(err.code).toBe('E_CF_API');
+    expect(err.message).toContain('accountId');
+  });
+
+  it('ensureKvNamespace：新建、幂等复用与分页查找', async () => {
+    const cf = fakeCloudflare();
+    const c = new CloudflareClient('tok', cf.f);
+    const first = await c.ensureKvNamespace('acc1', 'vps-pilot-sub');
+    expect(first).toEqual({ id: 'kv-acc1-1', created: true });
+    const second = await c.ensureKvNamespace('acc1', 'vps-pilot-sub');
+    expect(second).toEqual({ id: 'kv-acc1-1', created: false });
+
+    // 分页：第 1 页没取满（不足 100 条）时认为没有下一页；这里用满页模拟翻页
+    const many = Array.from({ length: 100 }, (_, i) => ({ id: `ns${i}`, title: `other-${i}` }));
+    const paged = fake({
+      'GET /accounts/acc1/storage/kv/namespaces?per_page=100&page=1': {
+        body: { success: true, result: many, result_info: { page: 1, total_pages: 2 } },
+      },
+      'GET /accounts/acc1/storage/kv/namespaces?per_page=100&page=2': {
+        body: {
+          success: true,
+          result: [{ id: 'kv-page2', title: 'vps-pilot-sub' }],
+          result_info: { page: 2, total_pages: 2 },
+        },
+      },
+    });
+    expect(
+      await new CloudflareClient('tok', paged.f).ensureKvNamespace('acc1', 'vps-pilot-sub'),
+    ).toEqual({
+      id: 'kv-page2',
+      created: false,
+    });
+  });
+
+  it('KV 读写删：纯文本不二次 stringify、404 返回 undefined、DELETE 404 幂等', async () => {
+    const cf = fakeCloudflare({ seedKvNamespaces: [{ id: 'ns1', title: 'vps-pilot-sub' }] });
+    const c = new CloudflareClient('tok', cf.f);
+
+    // 不存在的键返回 undefined，DELETE 不抛错
+    expect(await c.getKvValue('acc1', 'ns1', 'tok:missing')).toBeUndefined();
+    await expect(c.deleteKvValue('acc1', 'ns1', 'tok:missing')).resolves.toBeUndefined();
+
+    // 纯文本与特殊 JSON 字符串都能原样往返（不会被二次 JSON.stringify，也不会被当成错误信封）
+    await c.putKvValue('acc1', 'ns1', 'tok:abc', 'plain-text-value');
+    const putCall = cf.calls.find((x) => x.method === 'PUT' && x.path.includes('/values/'));
+    expect(putCall?.headers?.['Content-Type']).toBe('text/plain; charset=utf-8');
+    expect(putCall?.rawBody).toBe('plain-text-value');
+    expect(await c.getKvValue('acc1', 'ns1', 'tok:abc')).toBe('plain-text-value');
+
+    const tricky = JSON.stringify({ success: false, note: 'raw payload' });
+    await c.putKvValue('acc1', 'ns1', 'target:p1', tricky);
+    expect(await c.getKvValue('acc1', 'ns1', 'target:p1')).toBe(tricky);
+
+    await c.deleteKvValue('acc1', 'ns1', 'tok:abc');
+    expect(await c.getKvValue('acc1', 'ns1', 'tok:abc')).toBeUndefined();
+  });
+
+  it('putWorkerScript：FormData 上传 ES Module 与 KV 绑定，不手动设置 application/json', async () => {
+    const cf = fakeCloudflare();
+    const c = new CloudflareClient('tok', cf.f);
+    const src = 'export default { async fetch() { return new Response("ok"); } };';
+    await c.putWorkerScript('acc1', 'vps-pilot-sub', src, {
+      name: 'SUB_KV',
+      namespaceId: 'ns-123',
+    });
+
+    const putCall = cf.calls.find((x) => x.path === '/accounts/acc1/workers/scripts/vps-pilot-sub');
+    expect(putCall?.headers?.['Content-Type']).toBeUndefined();
+    expect(cf.workers.get('vps-pilot-sub')).toEqual({
+      script: src,
+      metadata: {
+        main_module: 'worker.mjs',
+        compatibility_date: '2024-09-23',
+        bindings: [{ type: 'kv_namespace', name: 'SUB_KV', namespace_id: 'ns-123' }],
+      },
+    });
+  });
+
+  it('ensureWorkerCustomDomain：新建、幂等、其他 Worker 占用与 DNS 冲突保护', async () => {
+    const cf = fakeCloudflare();
+    const c = new CloudflareClient('tok', cf.f);
+
+    const created = await c.ensureWorkerCustomDomain(
+      'acc1',
+      'zone1',
+      'sub-1234.example.com',
+      'vps-pilot-sub',
+    );
+    expect(created).toEqual({ id: 'wd1', created: true });
+
+    // 再次绑定同一 Worker：幂等返回 created: false（即使已有 Workers 自动生成的 AAAA 100::）
+    const reused = await c.ensureWorkerCustomDomain(
+      'acc1',
+      'zone1',
+      'sub-1234.example.com',
+      'vps-pilot-sub',
+    );
+    expect(reused).toEqual({ id: 'wd1', created: false });
+
+    // 已被另一个 Worker 占用 -> E_CF_DOMAIN_CONFLICT，绝不覆盖
+    const occupied = fakeCloudflare({
+      seedWorkerDomains: [
+        { id: 'wd-other', hostname: 'sub.example.com', service: 'user-other-worker' },
+      ],
+    });
+    const eOccupied = await new CloudflareClient('tok', occupied.f)
+      .ensureWorkerCustomDomain('acc1', 'zone1', 'sub.example.com', 'vps-pilot-sub')
+      .catch((e) => e);
+    expect(eOccupied.code).toBe('E_CF_DOMAIN_CONFLICT');
+    expect(eOccupied.needsUser).toBe(true);
+    expect(eOccupied.message).toContain('user-other-worker');
+    expect(occupied.workerDomains.get('sub.example.com')?.service).toBe('user-other-worker');
+
+    // DNS 已有非 Workers 托管记录 -> E_CF_DNS_CONFLICT
+    const dnsConflict = fakeCloudflare({
+      seedDns: [{ name: 'sub.example.com', type: 'A', content: '9.9.9.9' }],
+    });
+    const eDns = await new CloudflareClient('tok', dnsConflict.f)
+      .ensureWorkerCustomDomain('acc1', 'zone1', 'sub.example.com', 'vps-pilot-sub')
+      .catch((e) => e);
+    expect(eDns.code).toBe('E_CF_DNS_CONFLICT');
+    expect(eDns.needsUser).toBe(true);
+
+    // 只有 Workers 托管的 AAAA 100:: 时允许创建
+    const workersDns = fakeCloudflare({
+      seedDns: [{ name: 'sub.example.com', type: 'AAAA', content: '100::' }],
+    });
+    const okWorkersDns = await new CloudflareClient('tok', workersDns.f).ensureWorkerCustomDomain(
+      'acc1',
+      'zone1',
+      'sub.example.com',
+      'vps-pilot-sub',
+    );
+    expect(okWorkersDns.created).toBe(true);
+  });
+
+  it('ensureWorkerCustomDomain：集合端点用 POST 创建（PUT 是按 id 更新，写错方法会报错）', async () => {
+    const cf = fakeCloudflare();
+    await new CloudflareClient('tok', cf.f).ensureWorkerCustomDomain(
+      'acc1',
+      'zone1',
+      'sub-1234.example.com',
+      'vps-pilot-sub',
+    );
+    const createCall = cf.calls.find(
+      (x) => x.path === '/accounts/acc1/workers/domains' && x.method !== 'GET',
+    );
+    expect(createCall?.method).toBe('POST');
+  });
+
+  it('Workers / KV / Custom Domain 403 给出精确中文权限提示且不含 Token', async () => {
+    const secret = 'cf-super-secret-token';
+    const eKv = await new CloudflareClient(secret, fakeCloudflare({ kvStatus: 403 }).f)
+      .ensureKvNamespace('acc1', 'vps-pilot-sub')
+      .catch((e) => e);
+    expect(eKv.code).toBe('E_CF_PERMISSION');
+    expect(eKv.message).toContain('Account → Workers KV Storage:Edit');
+    expect(eKv.message).not.toContain(secret);
+
+    const eKvGet = await new CloudflareClient(secret, fakeCloudflare({ kvStatus: 403 }).f)
+      .getKvValue('acc1', 'ns1', 'k')
+      .catch((e) => e);
+    expect(eKvGet.code).toBe('E_CF_PERMISSION');
+    expect(eKvGet.message).toContain('Account → Workers KV Storage:Edit');
+
+    const eWorker = await new CloudflareClient(secret, fakeCloudflare({ workerStatus: 403 }).f)
+      .putWorkerScript('acc1', 'vps-pilot-sub', 'export default {}', {
+        name: 'SUB_KV',
+        namespaceId: 'ns1',
+      })
+      .catch((e) => e);
+    expect(eWorker.code).toBe('E_CF_PERMISSION');
+    expect(eWorker.message).toContain('Account → Workers Scripts:Edit');
+    expect(eWorker.message).not.toContain(secret);
+
+    const eDomain = await new CloudflareClient(secret, fakeCloudflare({ domainStatus: 403 }).f)
+      .ensureWorkerCustomDomain('acc1', 'zone1', 'sub.example.com', 'vps-pilot-sub')
+      .catch((e) => e);
+    expect(eDomain.code).toBe('E_CF_PERMISSION');
+    expect(eDomain.message).toContain('Zone → Workers Routes:Edit（及 DNS:Edit）');
+    expect(eDomain.message).not.toContain(secret);
   });
 });

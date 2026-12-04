@@ -19,10 +19,15 @@ export class CloudflareError extends Error {
 
 const API = 'https://api.cloudflare.com/client/v4';
 
+/** Cloudflare API 请求超时（毫秒）：避免网络异常时长时间挂起。 */
+const CF_TIMEOUT_MS = 20_000;
+
 interface CfEnvelope<T> {
   success?: boolean;
   result?: T;
   errors?: Array<{ code?: number; message?: string }>;
+  /** 分页信息：cursor 是下一页的游标（没有下一页时没有这个字段） */
+  result_info?: { cursor?: string };
 }
 
 export interface OriginCert {
@@ -38,6 +43,10 @@ const PERMISSION = {
   dns: 'DNS:Edit',
   ssl: 'SSL and Certificates:Edit',
   settings: 'Zone Settings（读取要 Read；修改 SSL 模式要 Edit）',
+  workersScripts: 'Account → Workers Scripts:Edit',
+  workersKv: 'Account → Workers KV Storage:Edit',
+  workersRoutes:
+    'Account → Workers Scripts:Edit（创建 Worker 与自定义域名）、Zone → Workers Routes:Edit（及 DNS:Edit）',
 } as const;
 
 export class CloudflareClient {
@@ -46,34 +55,36 @@ export class CloudflareClient {
     private readonly fetchImpl: FetchLike = (u, i) => fetch(u, i),
   ) {}
 
-  private async call<T>(
+  private async sendRaw(
     method: string,
     path: string,
-    perm: string,
-    body?: unknown,
-  ): Promise<{ result: T; raw: CfEnvelope<T> }> {
-    let res: Response;
+    extraHeaders?: Record<string, string>,
+    body?: RequestInit['body'],
+  ): Promise<Response> {
     try {
-      res = await this.fetchImpl(`${API}${path}`, {
+      return await this.fetchImpl(`${API}${path}`, {
         method,
         headers: {
           Authorization: `Bearer ${this.token}`,
-          'Content-Type': 'application/json',
+          ...extraHeaders,
         },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        // 超时：不加的话网络异常时会挂到 Node 默认的 300 秒头超时
+        signal: AbortSignal.timeout(CF_TIMEOUT_MS),
+        ...(body === undefined ? {} : { body }),
       });
     } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      const isTimeout = err instanceof Error && err.name === 'TimeoutError';
       throw new CloudflareError(
-        `连接 Cloudflare API 失败：${err instanceof Error ? err.message : String(err)}`,
+        isTimeout
+          ? `连接 Cloudflare API 超时（${Math.round(CF_TIMEOUT_MS / 1000)} 秒）：${raw}`
+          : `连接 Cloudflare API 失败：${raw}`,
         'E_CF_NETWORK',
       );
     }
-    let json: CfEnvelope<T> = {};
-    try {
-      json = (await res.json()) as CfEnvelope<T>;
-    } catch {
-      // 非 JSON 响应：按状态码处理
-    }
+  }
+
+  private checkEnvelope<T>(res: Response, json: CfEnvelope<T>, perm: string): void {
     if (res.status === 429) {
       throw new CloudflareError(
         'Cloudflare API 请求太频繁（速率限制），请稍后重试',
@@ -112,6 +123,27 @@ export class CloudflareClient {
         'E_CF_API',
       );
     }
+  }
+
+  private async call<T>(
+    method: string,
+    path: string,
+    perm: string,
+    body?: unknown,
+  ): Promise<{ result: T; raw: CfEnvelope<T> }> {
+    const res = await this.sendRaw(
+      method,
+      path,
+      { 'Content-Type': 'application/json' },
+      body === undefined ? undefined : JSON.stringify(body),
+    );
+    let json: CfEnvelope<T> = {};
+    try {
+      json = (await res.json()) as CfEnvelope<T>;
+    } catch {
+      // 非 JSON 响应：按状态码处理
+    }
+    this.checkEnvelope(res, json, perm);
     return { result: json.result as T, raw: json };
   }
 
@@ -131,6 +163,282 @@ export class CloudflareClient {
       );
     }
     return id;
+  }
+
+  /** 当前 Token 能看到的域名列表（验证 Token 是否有效 / 有 Zone:Read 权限）。 */
+  async listZones(): Promise<Array<{ id: string; name?: string }>> {
+    const { result } = await this.call<Array<{ id: string; name?: string }>>(
+      'GET',
+      '/zones?per_page=50',
+      PERMISSION.zone,
+    );
+    return result ?? [];
+  }
+
+  /** 域名对应的 zoneId 与 accountId；缺失 accountId 时报 E_CF_API。 */
+  async zoneInfo(domain: string): Promise<{ zoneId: string; accountId: string }> {
+    const { result } = await this.call<Array<{ id?: string; account?: { id?: string } }>>(
+      'GET',
+      `/zones?name=${encodeURIComponent(domain)}`,
+      PERMISSION.zone,
+    );
+    const zone = result?.[0];
+    if (!zone?.id) {
+      throw new CloudflareError(
+        `域名 ${domain} 不在这个 Cloudflare 账号下（或 Token 没有该域名的权限）`,
+        'E_CF_ZONE_NOT_FOUND',
+        true,
+      );
+    }
+    const accountId = zone.account?.id;
+    if (!accountId) {
+      throw new CloudflareError(`Cloudflare 未返回域名 ${domain} 所属的 accountId`, 'E_CF_API');
+    }
+    return { zoneId: zone.id, accountId };
+  }
+
+  /**
+   * 查找同名 KV 命名空间，不存在则创建。
+   * 分页：只要当前页没取满就继续翻（不依赖响应里的 total_pages，翻页更稳）。
+   */
+  async ensureKvNamespace(
+    accountId: string,
+    title: string,
+  ): Promise<{ id: string; created: boolean }> {
+    const acc = encodeURIComponent(accountId);
+    const perPage = 100;
+    let page = 1;
+    while (true) {
+      const { result } = await this.call<Array<{ id: string; title: string }>>(
+        'GET',
+        `/accounts/${acc}/storage/kv/namespaces?per_page=${perPage}&page=${page}`,
+        PERMISSION.workersKv,
+      );
+      const list = result ?? [];
+      const found = list.find((ns) => ns.title === title);
+      if (found?.id) {
+        return { id: found.id, created: false };
+      }
+      if (list.length < perPage) break;
+      page++;
+    }
+    const created = await this.call<{ id: string }>(
+      'POST',
+      `/accounts/${acc}/storage/kv/namespaces`,
+      PERMISSION.workersKv,
+      { title },
+    );
+    return { id: created.result.id, created: true };
+  }
+
+  /**
+   * 列出 KV 里的键（最多 limit 个）。
+   * 用途：确认当前 Token 能不能访问这个命名空间（跨账号时真实 API 会 403，
+   * 而“键不存在”与“命名空间看不见”都是 404，分不清就会把旧凭据当成已清理）。
+   */
+  async listKvKeys(
+    accountId: string,
+    namespaceId: string,
+    limit = 100,
+    cursor?: string,
+  ): Promise<{ keys: string[]; nextCursor?: string }> {
+    const path =
+      `/accounts/${encodeURIComponent(accountId)}/storage/kv/namespaces/` +
+      `${encodeURIComponent(namespaceId)}/keys?limit=${limit}` +
+      (cursor ? `&cursor=${encodeURIComponent(cursor)}` : '');
+    const res = await this.sendRaw('GET', path);
+    let json: CfEnvelope<unknown> = {};
+    try {
+      json = (await res.json()) as CfEnvelope<unknown>;
+    } catch {
+      // 非 JSON 响应：按状态码处理
+    }
+    this.checkEnvelope(res, json, PERMISSION.workersKv);
+    const result = json.result as Array<{ name?: string }> | undefined;
+    const next = json.result_info?.cursor;
+    return {
+      keys: (result ?? []).map((k) => k.name ?? '').filter(Boolean),
+      ...(next ? { nextCursor: next } : {}),
+    };
+  }
+
+  /** 写入 KV 纯文本值（不做二次 JSON.stringify）。 */
+  async putKvValue(
+    accountId: string,
+    namespaceId: string,
+    key: string,
+    value: string,
+  ): Promise<void> {
+    const path = `/accounts/${encodeURIComponent(accountId)}/storage/kv/namespaces/${encodeURIComponent(namespaceId)}/values/${encodeURIComponent(key)}`;
+    const res = await this.sendRaw(
+      'PUT',
+      path,
+      { 'Content-Type': 'text/plain; charset=utf-8' },
+      value,
+    );
+    let json: CfEnvelope<unknown> = {};
+    try {
+      json = (await res.json()) as CfEnvelope<unknown>;
+    } catch {
+      // 非 JSON 响应：按状态码处理
+    }
+    this.checkEnvelope(res, json, PERMISSION.workersKv);
+  }
+
+  /** 读取 KV 原始文本值；404 返回 undefined。 */
+  async getKvValue(
+    accountId: string,
+    namespaceId: string,
+    key: string,
+  ): Promise<string | undefined> {
+    const path = `/accounts/${encodeURIComponent(accountId)}/storage/kv/namespaces/${encodeURIComponent(namespaceId)}/values/${encodeURIComponent(key)}`;
+    const res = await this.sendRaw('GET', path);
+    if (res.status === 404) return undefined;
+    if (res.ok) return await res.text();
+    let json: CfEnvelope<unknown> = {};
+    try {
+      json = (await res.json()) as CfEnvelope<unknown>;
+    } catch {
+      // 非 JSON 响应：按状态码处理
+    }
+    this.checkEnvelope(res, json, PERMISSION.workersKv);
+    return undefined;
+  }
+
+  /** 删除 KV 值；404 视为幂等成功。 */
+  async deleteKvValue(accountId: string, namespaceId: string, key: string): Promise<void> {
+    const path = `/accounts/${encodeURIComponent(accountId)}/storage/kv/namespaces/${encodeURIComponent(namespaceId)}/values/${encodeURIComponent(key)}`;
+    const res = await this.sendRaw('DELETE', path);
+    if (res.status === 404) return;
+    let json: CfEnvelope<unknown> = {};
+    try {
+      json = (await res.json()) as CfEnvelope<unknown>;
+    } catch {
+      // 非 JSON 响应：按状态码处理
+    }
+    this.checkEnvelope(res, json, PERMISSION.workersKv);
+  }
+
+  /** 上传 ES Module 格式的 Worker 脚本并绑定 KV 命名空间。 */
+  async putWorkerScript(
+    accountId: string,
+    scriptName: string,
+    moduleSource: string,
+    kvBinding: { name: string; namespaceId: string },
+  ): Promise<void> {
+    const path = `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(scriptName)}`;
+    const metadata = {
+      main_module: 'worker.mjs',
+      compatibility_date: '2024-09-23',
+      bindings: [
+        {
+          type: 'kv_namespace',
+          name: kvBinding.name,
+          namespace_id: kvBinding.namespaceId,
+        },
+      ],
+    };
+    const form = new FormData();
+    form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
+    form.append(
+      'worker.mjs',
+      new Blob([moduleSource], { type: 'application/javascript+module' }),
+      'worker.mjs',
+    );
+    // FormData 不能手动指定 Content-Type，交由 fetch 自动附带 boundary
+    const res = await this.sendRaw('PUT', path, undefined, form);
+    let json: CfEnvelope<unknown> = {};
+    try {
+      json = (await res.json()) as CfEnvelope<unknown>;
+    } catch {
+      // 非 JSON 响应：按状态码处理
+    }
+    this.checkEnvelope(res, json, PERMISSION.workersScripts);
+  }
+
+  /** 绑定 Worker 自定义域名：已绑定本脚本则幂等复用，占用或 DNS 冲突则报错。 */
+  async ensureWorkerCustomDomain(
+    accountId: string,
+    zoneId: string,
+    hostname: string,
+    scriptName: string,
+  ): Promise<{ id: string; created: boolean }> {
+    const acc = encodeURIComponent(accountId);
+    const reused = await this.checkWorkerCustomDomain(accountId, zoneId, hostname, scriptName);
+    if (reused) return reused;
+
+    // Cloudflare Workers 自定义域名：集合端点用 POST 创建（PUT 是按 id 更新）
+    const created = await this.call<{ id: string }>(
+      'POST',
+      `/accounts/${acc}/workers/domains`,
+      PERMISSION.workersRoutes,
+      {
+        zone_id: zoneId,
+        hostname,
+        service: scriptName,
+        environment: 'production',
+      },
+    );
+    return { id: created.result.id, created: true };
+  }
+
+  /**
+   * 检查自定义域名能不能绑（只读）：已绑给别的 Worker、或 zone 里已有同名 DNS 记录时报错。
+   * 在创建 KV / Worker 之前先做这个检查，避免失败时在账号里留下半成品。
+   */
+  async checkWorkerCustomDomain(
+    accountId: string,
+    zoneId: string,
+    hostname: string,
+    scriptName: string,
+  ): Promise<{ id: string; created: false } | undefined> {
+    const acc = encodeURIComponent(accountId);
+    const { result: domains } = await this.call<
+      Array<{ id: string; hostname?: string; service?: string; zone_id?: string }>
+    >('GET', `/accounts/${acc}/workers/domains`, PERMISSION.workersRoutes);
+    const existing = (domains ?? []).find(
+      (d) => d.hostname?.toLowerCase() === hostname.toLowerCase(),
+    );
+    if (existing) {
+      if (existing.service === scriptName && (!existing.zone_id || existing.zone_id === zoneId)) {
+        return { id: existing.id, created: false };
+      }
+      if (existing.service !== scriptName) {
+        throw new CloudflareError(
+          `域名 ${hostname} 已被另一个 Worker（${existing.service ?? '未知'}）占用，请换一个子域名`,
+          'E_CF_DOMAIN_CONFLICT',
+          true,
+        );
+      }
+      throw new CloudflareError(
+        `域名 ${hostname} 已绑定到同一个 Worker，但属于另一个 zone（${existing.zone_id ?? '未知'}），请换一个子域名`,
+        'E_CF_DOMAIN_CONFLICT',
+        true,
+      );
+    }
+    const { result: dnsRecords } = await this.call<
+      Array<{ id: string; type?: string; content?: string }>
+    >(
+      'GET',
+      `/zones/${encodeURIComponent(zoneId)}/dns_records?name=${encodeURIComponent(hostname)}`,
+      PERMISSION.workersRoutes,
+    );
+    const conflict = (dnsRecords ?? []).find(
+      (r) =>
+        !(
+          (r.type === 'AAAA' && r.content === '100::') ||
+          // 已经指向 Workers 的 CNAME（Workers 自定义域名本身就是 CNAME）不算冲突
+          (r.type === 'CNAME' && /\.workers\.dev\.?$/i.test(r.content ?? ''))
+        ),
+    );
+    if (conflict) {
+      throw new CloudflareError(
+        `${hostname} 在 Cloudflare 上已有记录（类型 ${conflict.type ?? 'A'}，内容 ${conflict.content ?? '?'}），无法绑定订阅 Worker，请换一个子域名或先删除该记录`,
+        'E_CF_DNS_CONFLICT',
+        true,
+      );
+    }
+    return undefined;
   }
 
   async getSslMode(zoneId: string): Promise<string> {
