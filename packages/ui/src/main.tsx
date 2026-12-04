@@ -7,6 +7,7 @@ import { Incidents } from './pages/Incidents.js';
 import { Outputs } from './pages/Outputs.js';
 import { Plan } from './pages/Plan.js';
 import { Run } from './pages/Run.js';
+import { ServerInfo } from './pages/ServerInfo.js';
 import { Wizard } from './pages/Wizard.js';
 import './styles.css';
 
@@ -37,11 +38,9 @@ function Page(props: { route: string }) {
   if (a === 'wizard') return <Wizard />;
   if (a === 'run' && parts[1]) return <Run key={seg(1)} runId={seg(1) ?? ''} />;
   if (a === 'plans' && parts[1]) {
-    return c === 'outputs' ? (
-      <Outputs key={seg(1)} name={seg(1) ?? ''} />
-    ) : (
-      <Plan key={seg(1)} name={seg(1) ?? ''} />
-    );
+    if (c === 'outputs') return <Outputs key={seg(1)} name={seg(1) ?? ''} />;
+    if (c === 'server-info') return <ServerInfo key={seg(1)} name={seg(1) ?? ''} />;
+    return <Plan key={seg(1)} name={seg(1) ?? ''} />;
   }
   if (a === 'hosts') return <Hosts />;
   if (a === 'incidents') return <Incidents />;

@@ -7,6 +7,7 @@ import type {
   OutputsResponse,
   PlanDetail,
   RunEvent,
+  ServerInfoResponse,
   WizardAnswer,
   WizardStep,
 } from './types.js';
@@ -78,11 +79,44 @@ export async function request<T>(method: string, path: string, body?: unknown): 
 
 const enc = encodeURIComponent;
 
+async function downloadPost(path: string, body: unknown, fallbackName: string): Promise<void> {
+  const res = await (fetchImpl ?? fetch)(path, {
+    method: 'POST',
+    headers: { 'X-VP-Request': '1', 'Content-Type': 'application/json; charset=utf-8' },
+    credentials: 'same-origin',
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw await toApiError(res);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fallbackName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 export const api = {
   state: () => request<AppState>('GET', '/api/state'),
   plan: (name: string) => request<PlanDetail>('GET', `/api/plans/${enc(name)}`),
   outputs: (name: string) => request<OutputsResponse>('GET', `/api/plans/${enc(name)}/outputs`),
   outputFileUrl: (name: string, file: string) => `/api/plans/${enc(name)}/outputs/${enc(file)}`,
+  serverInfo: (name: string) =>
+    request<ServerInfoResponse>('GET', `/api/plans/${enc(name)}/server-info`),
+  downloadServerZip: (name: string, includePrivateKeys: boolean, confirm = false) =>
+    downloadPost(
+      `/api/plans/${enc(name)}/server-info/zip`,
+      { includePrivateKeys, confirm },
+      `${name}-server-info.zip`,
+    ),
+  downloadPrivateKey: (name: string, hostId: string, confirm: boolean) =>
+    downloadPost(
+      `/api/plans/${enc(name)}/server-info/key/${enc(hostId)}`,
+      { confirm },
+      `${hostId}_ed25519`,
+    ),
   incidents: () => request<{ incidents: IncidentRow[] }>('GET', '/api/incidents'),
   incidentPreview: (unresolvedOnly: boolean) =>
     request<IncidentPreview>(

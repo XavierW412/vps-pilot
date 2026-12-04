@@ -94,10 +94,34 @@
       ]
     }
   ],
-  "files": [{ "name": "mihomo.yaml", "size": 1234 }]
+  "files": [{ "name": "mihomo.yaml", "size": 1234 }],
+  "compat": [
+    {
+      "feature": "Reality (X25519MLKEM768)",
+      "mihomo": "v1.19.9+…",
+      "singBox": "1.12.0+…",
+      "shadowrocket": "2.2.58+…",
+      "v2ray": "v2rayN 7.x+ / v2rayNG 1.9.x+…"
+    }
+  ]
 }
 ```
 来源：P6 的 `entries.json`（`readEntriesFile`）；二维码用 `qrcode.toString(link, { type: 'svg' })` 在后端生成。没有输出 → 404 `E_NO_OUTPUTS`。
+
+### `GET /api/plans/:name/server-info`
+
+返回计划下每台主机的 IP、SSH 端口、用户名、认证方式、主机指纹、需要放行的端口及用途、3x-ui 面板隧道访问方式（**不含私钥与面板密码**）、入口摘要与客户端最低版本矩阵（`compat`）。
+
+### `POST /api/plans/:name/server-info/zip`
+
+请求体 `{ includePrivateKeys?: boolean, confirm?: boolean }`：
+
+- `includePrivateKeys` 为 `false`（默认）：打包 `服务器信息.md`、`ssh_config`、`known_hosts` 与 `客户端配置/*` 为 `application/zip`。
+- `includePrivateKeys` 为 `true`：必须同时传 `confirm: true`（否则 409 `E_CONFIRM_REQUIRED`），额外打包 `私钥/<id>_ed25519`（`.pub`）与 `面板凭据.txt`。
+
+### `POST /api/plans/:name/server-info/key/:hostId`
+
+请求体 `{ confirm?: boolean }`：必须传 `confirm: true`（否则 409 `E_CONFIRM_REQUIRED`）；校验主机属于该计划且为 `vault-key` 认证，返回私钥文件下载（`Content-Disposition: attachment`）。
 
 ### `GET /api/plans/:name/outputs/:file`
 

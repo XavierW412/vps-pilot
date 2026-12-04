@@ -32,6 +32,7 @@ export {
   safeFileName,
   sanitizeName,
 } from './delivery/bundle.js';
+export { buildZip, type ZipEntry } from './delivery/zip.js';
 export type { RunContext } from './engine/context.js';
 export {
   type DeployOptions,

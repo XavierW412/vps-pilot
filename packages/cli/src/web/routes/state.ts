@@ -4,8 +4,10 @@ import {
   APP_NAME,
   APP_VERSION,
   buildOverview,
+  CLIENT_COMPAT_MATRIX,
   type DeploymentState,
   type HostRecord,
+  hostSecretKeys,
   layoutFor,
   type Plan,
   previewBundle,
@@ -15,6 +17,7 @@ import {
 } from '@vps-pilot/core';
 import QRCode from 'qrcode';
 import { bundleFor } from '../../commands/incidents.js';
+import { buildServerInfoZip, collectPlanDeliveryInfo } from '../../delivery.js';
 import { hostsById, loadPlanScheme } from '../../plan-flow.js';
 import { HttpError, type Router, type UiDeps } from '../types.js';
 
@@ -163,7 +166,80 @@ export function registerStateRoutes(router: Router, deps: UiDeps): void {
         ),
       })),
     );
-    json(200, { exits, files: listOutputFiles(dir) });
+    json(200, { exits, files: listOutputFiles(dir), compat: CLIENT_COMPAT_MATRIX });
+  });
+
+  router.add('GET', '/api/plans/:name/server-info', async ({ params, json }) => {
+    const plan = requirePlan(deps, params.name as string);
+    let scheme: ReturnType<typeof loadPlanScheme>;
+    try {
+      scheme = loadPlanScheme({ hosts: deps.env.hosts }, plan, deps.playbooksRoot);
+    } catch (err) {
+      throw new HttpError(409, 'E_PLAN_INVALID', err instanceof Error ? err.message : String(err));
+    }
+    const dir = deps.env.deployments.outputsDir(refFor(plan, scheme));
+    const info = await collectPlanDeliveryInfo(deps.env, plan, scheme, dir);
+    json(200, {
+      planName: plan.name,
+      hosts: info.hostViews,
+      entries: info.entries,
+      compat: CLIENT_COMPAT_MATRIX,
+    });
+  });
+
+  router.add('POST', '/api/plans/:name/server-info/zip', async ({ params, body, res }) => {
+    const plan = requirePlan(deps, params.name as string);
+    const b = await body();
+    const includePrivateKeys = b.includePrivateKeys === true;
+    const confirm = b.confirm === true;
+    if (includePrivateKeys && !confirm) {
+      throw new HttpError(409, 'E_CONFIRM_REQUIRED', '打包私钥与面板凭据需要二次确认');
+    }
+    let scheme: ReturnType<typeof loadPlanScheme>;
+    try {
+      scheme = loadPlanScheme({ hosts: deps.env.hosts }, plan, deps.playbooksRoot);
+    } catch (err) {
+      throw new HttpError(409, 'E_PLAN_INVALID', err instanceof Error ? err.message : String(err));
+    }
+    const dir = deps.env.deployments.outputsDir(refFor(plan, scheme));
+    const zip = await buildServerInfoZip(deps.env, plan, scheme, dir, includePrivateKeys);
+    const filename = `${plan.name}-server-info.zip`;
+    res.writeHead(200, {
+      'Content-Type': 'application/zip',
+      'Content-Length': zip.length,
+      'Content-Disposition': `attachment; filename="${encodeURIComponent(filename)}"`,
+      'Cache-Control': 'no-store',
+    });
+    res.end(zip);
+  });
+
+  router.add('POST', '/api/plans/:name/server-info/key/:hostId', async ({ params, body, res }) => {
+    const plan = requirePlan(deps, params.name as string);
+    const hostId = params.hostId as string;
+    const b = await body();
+    if (b.confirm !== true) {
+      throw new HttpError(409, 'E_CONFIRM_REQUIRED', '下载私钥需要二次确认');
+    }
+    const planHosts = new Set(Object.values(layoutFor(plan).hosts));
+    if (!planHosts.has(hostId)) {
+      throw new HttpError(404, 'E_NO_KEY', '这台主机不在该计划里');
+    }
+    const host = deps.env.hosts.get(hostId);
+    if (host?.auth !== 'vault-key') {
+      throw new HttpError(404, 'E_NO_KEY', '这台主机没有由本工具管理的私钥');
+    }
+    const privateKey = await deps.env.vault.get(hostSecretKeys.sshPrivateKey(hostId));
+    if (!privateKey) {
+      throw new HttpError(404, 'E_NO_KEY', '密钥库里找不到这台主机的私钥');
+    }
+    const data = Buffer.from(privateKey.endsWith('\n') ? privateKey : `${privateKey}\n`, 'utf8');
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': data.length,
+      'Content-Disposition': `attachment; filename="${encodeURIComponent(`${hostId}_ed25519`)}"`,
+      'Cache-Control': 'no-store',
+    });
+    res.end(data);
   });
 
   router.add('GET', '/api/plans/:name/outputs/:file', ({ params, res }) => {

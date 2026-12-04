@@ -86,9 +86,17 @@ export function Outputs(props: { name: string }) {
     <div class="stack">
       <div class="row spread">
         <h2>客户端配置：{props.name}</h2>
-        <Button small onClick={() => navigate(`/plans/${encodeURIComponent(props.name)}`)}>
-          查看计划
-        </Button>
+        <div class="row">
+          <Button
+            small
+            onClick={() => navigate(`/plans/${encodeURIComponent(props.name)}/server-info`)}
+          >
+            服务器信息
+          </Button>
+          <Button small onClick={() => navigate(`/plans/${encodeURIComponent(props.name)}`)}>
+            查看计划
+          </Button>
+        </div>
       </div>
       <Notice tone="warn">分享链接包含节点的连接信息，请只发给自己的设备，不要公开。</Notice>
       {data.exits.map((x) => (
@@ -112,6 +120,32 @@ export function Outputs(props: { name: string }) {
               </li>
             ))}
           </ul>
+        </Card>
+      )}
+      {data.compat && data.compat.length > 0 && (
+        <Card title="客户端最低版本要求">
+          <table class="tbl">
+            <thead>
+              <tr>
+                <th>协议 / 特性</th>
+                <th>Mihomo（Verge 等）</th>
+                <th>sing-box</th>
+                <th>Shadowrocket</th>
+                <th>v2rayN / v2rayNG</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.compat.map((row) => (
+                <tr key={row.feature}>
+                  <td>{row.feature}</td>
+                  <td>{row.mihomo}</td>
+                  <td>{row.singBox}</td>
+                  <td>{row.shadowrocket}</td>
+                  <td>{row.v2ray}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </Card>
       )}
     </div>

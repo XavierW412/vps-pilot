@@ -75,6 +75,12 @@ export function Home() {
                 <Button small onClick={() => navigate(`/plans/${encodeURIComponent(p.name)}`)}>
                   详情
                 </Button>
+                <Button
+                  small
+                  onClick={() => navigate(`/plans/${encodeURIComponent(p.name)}/server-info`)}
+                >
+                  服务器信息
+                </Button>
                 {p.status === 'deployed' && (
                   <Button
                     small

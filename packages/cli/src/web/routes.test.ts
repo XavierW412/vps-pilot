@@ -171,6 +171,11 @@ describe('outputs', () => {
     expect(cdn).toMatchObject({ kind: 'cdn', backup: true });
     expect(body.files.map((f) => f.name)).toEqual(['mihomo.yaml', 'share-links.txt']);
     expect(body.files[0]?.size).toBe('proxies: []'.length);
+    expect(
+      (body as { compat?: Array<{ feature: string }> }).compat?.some((c) =>
+        c.feature.includes('Reality'),
+      ),
+    ).toBe(true);
   });
 
   it('没有输出 → 404 E_NO_OUTPUTS（旧版只有 share-link.txt 也算没有）', async () => {
@@ -205,6 +210,90 @@ describe('outputs', () => {
       expect([404, 400]).toContain(r.status);
       expect(await r.text()).not.toContain('secret');
     }
+  });
+
+  it('server-info：不含私钥与面板密码；zip 与私钥下载需要 confirm 且校验主机归属', async () => {
+    const h = await runHarness();
+    clients.push(h.client);
+    h.env.hosts.upsert({
+      id: 'solo',
+      address: '198.51.100.1',
+      sshPort: 2222,
+      username: 'root',
+      auth: 'vault-key',
+      hostKeyType: 'ssh-ed25519',
+      hostKeyBase64: 'AAAAC3NzaC1lZDI1NTE5AAAAIHRlc3Q=',
+    });
+    await h.env.vault.set('host/solo/ssh-private-key', 'PRIVATE-KEY-DEMO');
+    await h.env.vault.set('host/solo/ssh-public-key', 'ssh-ed25519 DEMO');
+    await h.env.vault.set('deploy/solo/uno2/panelPort', '45678');
+    await h.env.vault.set('deploy/solo/uno2/panelBasePath', 'panel');
+    await h.env.vault.set('deploy/solo/uno2/panelUsername', 'admin');
+    await h.env.vault.set('deploy/solo/uno2/panelPassword', 'PANEL-SECRET-PW');
+
+    const plan = unoPlan('home');
+    h.env.plans.save(plan);
+    const scheme = loadScheme('uno2', h.root);
+    const dir = h.env.deployments.outputsDir(refFor(plan, scheme));
+    writeOutputs(dir, { 'entries.json': JSON.stringify(ENTRIES), 'mihomo.yaml': 'proxies: []' });
+
+    // 1. GET /server-info 不含私钥与密码
+    const infoRes = await h.client.api('/api/plans/home/server-info');
+    expect(infoRes.status).toBe(200);
+    const infoText = await infoRes.text();
+    expect(infoText).not.toContain('PRIVATE-KEY-DEMO');
+    expect(infoText).not.toContain('PANEL-SECRET-PW');
+    const info = JSON.parse(infoText) as {
+      hosts: Array<{ id: string; hasVaultPrivateKey: boolean; hostKeyFingerprint?: string }>;
+      compat: Array<{ feature: string }>;
+    };
+    expect(info.hosts[0]).toMatchObject({
+      id: 'solo',
+      hasVaultPrivateKey: true,
+    });
+    expect(info.hosts[0]?.hostKeyFingerprint).toMatch(/^SHA256:/);
+    expect(info.compat.length).toBeGreaterThan(0);
+
+    // 2. ZIP：不带私钥直接下载（PK 头），不含私钥内容
+    const zipPublic = await h.client.api('/api/plans/home/server-info/zip', {
+      method: 'POST',
+      json: { includePrivateKeys: false },
+    });
+    expect(zipPublic.status).toBe(200);
+    expect(zipPublic.headers.get('content-type')).toBe('application/zip');
+    const pubBuf = Buffer.from(await zipPublic.arrayBuffer());
+    expect(pubBuf.subarray(0, 2).toString('ascii')).toBe('PK');
+    expect(pubBuf.toString('utf8')).not.toContain('PRIVATE-KEY-DEMO');
+
+    // 3. ZIP 含私钥：缺 confirm -> 409；带 confirm -> 200
+    const zipNoConf = await h.client.api('/api/plans/home/server-info/zip', {
+      method: 'POST',
+      json: { includePrivateKeys: true },
+    });
+    expect(zipNoConf.status).toBe(409);
+    const zipFull = await h.client.api('/api/plans/home/server-info/zip', {
+      method: 'POST',
+      json: { includePrivateKeys: true, confirm: true },
+    });
+    expect(zipFull.status).toBe(200);
+
+    // 4. 私钥下载：缺 confirm -> 409；非计划主机 -> 404；带 confirm -> 200
+    const keyNoConf = await h.client.api('/api/plans/home/server-info/key/solo', {
+      method: 'POST',
+      json: {},
+    });
+    expect(keyNoConf.status).toBe(409);
+    const keyWrongHost = await h.client.api('/api/plans/home/server-info/key/other', {
+      method: 'POST',
+      json: { confirm: true },
+    });
+    expect(keyWrongHost.status).toBe(404);
+    const keyOk = await h.client.api('/api/plans/home/server-info/key/solo', {
+      method: 'POST',
+      json: { confirm: true },
+    });
+    expect(keyOk.status).toBe(200);
+    expect(await keyOk.text()).toBe('PRIVATE-KEY-DEMO\n');
   });
 });
 

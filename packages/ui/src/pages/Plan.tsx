@@ -35,9 +35,20 @@ export function Plan(props: { name: string }) {
     <div class="stack">
       <div class="row spread">
         <h2>计划：{props.name}</h2>
-        <Button small onClick={() => navigate(`/plans/${encodeURIComponent(props.name)}/outputs`)}>
-          客户端配置
-        </Button>
+        <div class="row">
+          <Button
+            small
+            onClick={() => navigate(`/plans/${encodeURIComponent(props.name)}/server-info`)}
+          >
+            服务器信息
+          </Button>
+          <Button
+            small
+            onClick={() => navigate(`/plans/${encodeURIComponent(props.name)}/outputs`)}
+          >
+            客户端配置
+          </Button>
+        </div>
       </div>
       {err && <Notice tone="bad">{err}</Notice>}
       <OverviewView overview={d.data.overview} />
