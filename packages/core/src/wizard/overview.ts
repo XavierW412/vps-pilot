@@ -170,7 +170,7 @@ export function buildOverview(
           const v = both(stageVerdict, evalStatic(step.whenRaw, ctx));
           if (v === 'no') continue;
           const entry = perRole[role] as { steps: OverviewStep[]; estimateSec: number };
-          entry.steps.push(toOverviewStep(step, v === 'maybe'));
+          entry.steps.push(toOverviewStep(step, v === 'maybe', exitRole));
           const sec = step.estimateSec ?? DEFAULT_STEP_SEC;
           entry.estimateSec += sec;
           roleSec += sec;
@@ -280,10 +280,25 @@ function exitFieldsOf(
   };
 }
 
-function toOverviewStep(step: ResolvedStep, maybe: boolean): OverviewStep {
+function toOverviewStep(step: ResolvedStep, maybe: boolean, exitRole?: string): OverviewStep {
+  if (!exitRole) {
+    return {
+      key: step.key,
+      title: step.title,
+      risk: step.risk,
+      protected: step.risk === 'dangerous',
+      maybe,
+    };
+  }
+  const exitId = exitRole.startsWith('landing:') ? exitRole.slice('landing:'.length) : exitRole;
+  const title = exitId
+    ? step.title.endsWith('）') || step.title.endsWith(')')
+      ? `${step.title} · ${exitId}`
+      : `${step.title}（${exitId}）`
+    : step.title;
   return {
-    key: step.key,
-    title: step.title,
+    key: `${exitRole}:${step.key}`,
+    title,
     risk: step.risk,
     protected: step.risk === 'dangerous',
     maybe,

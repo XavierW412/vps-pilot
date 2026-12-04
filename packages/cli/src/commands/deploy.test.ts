@@ -141,6 +141,30 @@ describe('failureSummary', () => {
     );
     expect(f.hint).toContain('--only relay:a/b');
   });
+
+  it('多出口：提示 --only <角色>:<出口>:<步骤>', () => {
+    const f = failureSummary(
+      {
+        failedStep: { key: 'relay-landing/relay-forward', exitRole: 'landing:lisa' } as never,
+        failedRole: 'relay',
+        multiRole: true,
+      },
+      'vps-pilot plan run p',
+    );
+    expect(f.hint).toContain('--only relay:landing:lisa:relay-landing/relay-forward');
+  });
+
+  it('出口角色与失败角色相同时也按三段写（选择器语法固定）', () => {
+    const f = failureSummary(
+      {
+        failedStep: { key: 'relay-landing/landing-allow-relay', exitRole: 'landing:lisa' } as never,
+        failedRole: 'landing:lisa',
+        multiRole: true,
+      },
+      'vps-pilot plan run p',
+    );
+    expect(f.hint).toContain('--only landing:lisa:landing:lisa:relay-landing/landing-allow-relay');
+  });
 });
 
 describe('resolveSecurity / securityArgs', () => {

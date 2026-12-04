@@ -46,7 +46,15 @@ vps-pilot daemon check     # 立即巡检一次所有入口（TCP / TLS / CDN；
 vps-pilot daemon install   # 安装为用户级服务：入口疑似被墙 / VPS 到期时发桌面通知（uninstall / status / log / run）
 vps-pilot host set-expiry <主机> <YYYY-MM-DD|none>   # 记录 VPS 到期日，提前 7 / 3 / 1 天提醒
 vps-pilot ui               # 打开本地图形界面（只监听 127.0.0.1，用一次性链接登录；--port 指定端口，--no-open 不自动开浏览器）
+vps-pilot sub init --domain <域名>   # 初始化 Cloudflare 订阅托管（部署 Worker + KV + 随机子域名；需给 API Token 补 Workers 相关权限）
+vps-pilot sub add <设备名>          # 给一台设备生成独立订阅链接（二维码 + 链接；push / list / revoke / rotate / status）
+vps-pilot sub token                 # 重新录入 Cloudflare API Token（旧 Token 没有 Workers 权限时用）
 ```
+
+> 订阅说明：订阅托管在 Cloudflare Worker + KV（不在 VPS 上，VPS 被墙也能更新），每台设备一个随机 Token，
+> 单独吊销不影响其他设备。客户端按 User-Agent 自动拿 Mihomo YAML 或 Base64 分享链接（也可用 `?format=mihomo` / `?format=base64` 指定）。
+> 初始化过订阅后，每次部署成功会自动把最新配置推上去（失败只告警，不影响部署）。订阅链接等于钥匙，别发到聊天里。
+> 订阅的到期时间按 UTC 当天 23:59:59 计算，客户端里显示的到期日可能比你填的日期晚一天；KV 是最终一致，新链接最长约 1 分钟生效。
 
 > 巡检说明：本机开着全局代理 / TUN 模式时，探测走的可能是代理出口，结果不一定准确；
 > “疑似被墙”需要有 CDN 备用入口才能和“宕机”区分。常驻服务运行期间日常手动查看用 `daemon check` 即可；加 `--notify` 会与常驻进程共用历史和通知状态（可能多记一次历史或重复通知）。

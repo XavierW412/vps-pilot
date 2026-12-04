@@ -14,6 +14,7 @@ import {
   refFor,
   runWizard,
   selectableSchemes,
+  targetKeyForOutputs,
 } from '@vps-pilot/core';
 import type { Command } from 'commander';
 import pc from 'picocolors';
@@ -36,6 +37,7 @@ import { askConfirm } from '../prompts.js';
 import { CliUi } from '../ui.js';
 import { createWizardIO } from '../wizard.js';
 import { abortOnSigint, hasOutputs, printOutputs, printRunResult } from './deploy.js';
+import { autoSyncSubscription } from './sub.js';
 
 export { assertPlanNameFree, isBlocked, needsPreflight, resolveNoAgent };
 
@@ -147,6 +149,15 @@ export async function executePlan(
       signal: abort.signal,
     });
     await printRunResult(env, result, rerunCommand);
+    // 部署成功后自动把最新配置推送到 Cloudflare 订阅（没初始化过订阅时静默跳过；失败只告警）
+    if (result.ok) {
+      const targetKey = targetKeyForOutputs(env.dir, result.outputsDir) ?? `plan:${plan.name}`;
+      await autoSyncSubscription(env, targetKey, {
+        outputsDir: result.outputsDir,
+        hostIds: planHostIds(plan),
+        kind: 'plan',
+      });
+    }
   } finally {
     abort.dispose();
   }

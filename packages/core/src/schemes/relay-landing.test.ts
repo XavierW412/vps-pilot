@@ -103,8 +103,8 @@ describe('relay-landing 方案：计划与总览', () => {
     const ov = buildOverview(relayPlan(true), scheme, hostRecords);
     const relay = ov.hosts.find((x) => x.role === 'relay');
     const landing = ov.hosts.find((x) => x.role === 'landing');
-    // 中转机（relayOwnNode 开）：prepare + relay-own + relay-forward + 本地步骤
-    expect(relay?.steps.map((s) => s.key)).toContain('relay-landing/relay-forward');
+    // 中转机（relayOwnNode 开）：prepare + relay-own + relay-forward（forEach 展开带出口角色前缀）+ 本地步骤
+    expect(relay?.steps.map((s) => s.key)).toContain('landing:relay-landing/relay-forward');
     expect(relay?.steps.map((s) => s.key)).toContain('single-3xui/add-inbound');
     expect(relay?.steps.map((s) => s.key)).toContain('common/exit-fingerprint/apply');
     expect(landing?.steps.map((s) => s.key)).toContain('relay-landing/landing-allow-relay');

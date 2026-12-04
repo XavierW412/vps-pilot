@@ -36,6 +36,7 @@ import {
   refFor,
 } from '../store/deployments.js';
 import { type HostRecord, type HostStore, hostSecretKeys, sshTargetFor } from '../store/hosts.js';
+import { registerSubscriptionTokens } from '../subscription/tokens.js';
 import { randomHex, randomPort, randomToken, uuid, x25519KeyPair } from '../util/random.js';
 import { type RunContext, roleTag, sleep } from './context.js';
 import { layoutFor, type RoleLayout } from './roles.js';
@@ -669,6 +670,12 @@ export class Orchestrator {
     }
     // Cloudflare Token（开启 CDN 时用户在本机保存）：只登记脱敏，agent 不能使用
     redactor.add('cloudflareApiToken', await vault.get(cloudflareSecretKeys.apiToken));
+    redactor.add(
+      'cloudflareSubscriptionToken',
+      await vault.get(cloudflareSecretKeys.subscriptionToken),
+    );
+    // 订阅设备 Token（订阅托管）：只登记脱敏，绝不进入给 agent 的 revealer
+    await registerSubscriptionTokens(redactor, vault, this.deps.deployments.dataDir);
     for (const role of roles) {
       const hostId = layout.hosts[role] as string;
       redactor.add(
@@ -1172,6 +1179,12 @@ export class Orchestrator {
       // 密钥库读取失败不能让预检失败
     }
     redactor.add('cloudflareApiToken', await vault.get(cloudflareSecretKeys.apiToken));
+    redactor.add(
+      'cloudflareSubscriptionToken',
+      await vault.get(cloudflareSecretKeys.subscriptionToken),
+    );
+    // 订阅设备 Token（订阅托管）：只登记脱敏，绝不进入给 agent 的 revealer
+    await registerSubscriptionTokens(redactor, vault, this.deps.deployments.dataDir);
     for (const role of roles) {
       const hostId = layout.hosts[role] as string;
       redactor.add(

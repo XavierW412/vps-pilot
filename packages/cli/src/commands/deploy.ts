@@ -25,6 +25,7 @@ import {
   type Security,
   SecuritySchema,
   sshPortFor,
+  targetKeyForOutputs,
 } from '@vps-pilot/core';
 import { type Command, InvalidArgumentError } from 'commander';
 import pc from 'picocolors';
@@ -36,6 +37,7 @@ import { askConfirm, askSelect, askText, validators } from '../prompts.js';
 import { CliUi } from '../ui.js';
 import { uploadInBackground } from '../upload.js';
 import { addHostInteractive } from './host.js';
+import { autoSyncSubscription } from './sub.js';
 
 async function askInput(def: InputDef): Promise<string> {
   const message = def.description ? `${def.title}\n${pc.dim(def.description)}` : def.title;
@@ -575,6 +577,16 @@ export async function deployInteractive(env: Env, opts: DeployCliOptions): Promi
     result,
     isReset ? `vps-pilot reset ${host.id}` : `vps-pilot deploy ${host.id}${securityArgs(security)}`,
   );
+  // 部署成功后自动把最新配置推送到 Cloudflare 订阅（没初始化过订阅时静默跳过；失败只告警）
+  if (result.ok && !isReset) {
+    // 目标键与可发布目标列表保持一致（计划名与主机 id 同名时也不会推错地方）
+    const targetKey = targetKeyForOutputs(env.dir, result.outputsDir) ?? `host:${host.id}`;
+    await autoSyncSubscription(env, targetKey, {
+      outputsDir: result.outputsDir,
+      hostIds: [host.id],
+      kind: 'host',
+    });
+  }
 }
 
 /** 失败时的提示文本（纯函数，便于测试）。 */
@@ -592,8 +604,12 @@ export function failureSummary(
   }
   if (result.userAction) warnings.push(`需要你处理：${result.userAction}`);
   const key = result.failedStep?.key;
-  // 多角色时 --only 要写 角色:步骤
-  const step = key && result.multiRole && result.failedRole ? `${result.failedRole}:${key}` : key;
+  const exitRole = result.failedStep?.exitRole;
+  // 多角色时 --only 要写 角色:步骤；多出口的 forEach 步骤还要带出口：角色:出口:步骤
+  // （选择器语法固定三段，出口与角色同名时也不省略，否则同名的步骤会歧义）
+  const exitPart = exitRole ? `:${exitRole}` : '';
+  const step =
+    key && result.multiRole && result.failedRole ? `${result.failedRole}${exitPart}:${key}` : key;
   if (/^vps-pilot reset /.test(rerunCommand)) {
     // reset 每次都是重新执行，没有 --resume / --only
     return {

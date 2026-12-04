@@ -1,7 +1,11 @@
 /** 永远不放进 revealer 的密钥名（agent 的占位符不能还原它们，同 SSH 私钥）。 */
-const NEVER_REVEAL = new Set(['cdnKey']);
+const NEVER_REVEAL = new Set(['cdnKey', 'subToken']);
+
+/** 整段前缀不可还原的密钥（订阅设备 Token：键名形如 subscription/device/<id>/token）。 */
+const NEVER_REVEAL_PREFIXES = ['subscription/', 'subscription.'];
 
 export function isRevealable(name: string): boolean {
+  if (NEVER_REVEAL_PREFIXES.some((prefix) => name.startsWith(prefix))) return false;
   return !NEVER_REVEAL.has(name.split('.').pop() as string);
 }
 
@@ -23,6 +27,7 @@ export function addSecretValue(redactor: Redactor, name: string, value: string |
 const PATTERNS: Array<[RegExp, string]> = [
   [/((?:API Token|apiToken|api_token)\s*[:=]\s*)[A-Za-z0-9._~+/=-]{12,}/gi, 'apiToken'],
   [/((?:Authorization:\s*)?Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/g, 'bearerToken'],
+  [/(https?:\/\/[^\s"'<>?#]+\/)[0-9a-f]{64}\b/g, 'subToken'],
 ];
 
 /**

@@ -15,6 +15,7 @@ import {
 } from './commands/incidents.js';
 import { newInteractive, registerPlanCommands } from './commands/plan.js';
 import { addProviderInteractive, registerProviderCommands } from './commands/provider.js';
+import { registerSubCommands } from './commands/sub.js';
 import { openTunnel, registerTunnelCommand } from './commands/tunnel.js';
 import { registerUiCommand, runUi } from './commands/ui.js';
 import { type Env, openEnv } from './env.js';
@@ -120,6 +121,7 @@ registerExecCommand(program, getEnv);
 registerBackupCommands(program, getEnv);
 registerDaemonCommands(program);
 registerUiCommand(program, getEnv);
+registerSubCommands(program, getEnv);
 
 program.parseAsync(process.argv).catch((err: unknown) => {
   if (err instanceof CancelledError) {
