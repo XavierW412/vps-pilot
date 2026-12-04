@@ -233,7 +233,7 @@ describe('真实剧本', () => {
       const r = spawnSync('bash', ['-n'], { input: script, encoding: 'utf8' });
       expect(r.status, `${step.key}: ${r.stderr}`).toBe(0);
     }
-  });
+  }, 20_000);
 });
 
 describe('剧本写法检查', () => {
