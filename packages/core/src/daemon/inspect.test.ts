@@ -21,6 +21,7 @@ import {
   type ProbeFn,
   probeAll,
   probeReferences,
+  probeTarget,
   readDaemonStatus,
 } from './inspect.js';
 import type { ResultKind, TargetResult } from './judge.js';
@@ -667,5 +668,34 @@ describe('AbortSignal 优雅中断巡检', () => {
     expect(rep.notifications).toEqual([]);
     expect(sent).toEqual([]);
     expect(readState(dir).lastCheckAt).toBeUndefined();
+  });
+});
+
+describe('probeTarget', () => {
+  it('Reality 探测成功时注明仅验证端口 + TLS 可达（未验证 Reality 密钥）', async () => {
+    const srv = createTlsServer({ key: TEST_KEY_1, cert: TEST_CERT_1 }, (socket) => socket.end());
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const port = (srv.address() as AddressInfo).port;
+    try {
+      const r = await probeTarget(
+        {
+          id: 'r',
+          group: 'p/main',
+          groupName: '东京',
+          kind: 'reality',
+          label: 'Reality',
+          host: '127.0.0.1',
+          port,
+          sni: 'example.com',
+        },
+        3_000,
+      );
+      expect(r.kind).toBe('ok');
+      expect(r.detail).toContain('端口 + TLS 可达');
+      expect(r.detail).toContain('未验证 Reality 密钥');
+      expect(r.detail).not.toContain('节点可用');
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
   });
 });

@@ -10,9 +10,16 @@ const t = (id: string, kind: JudgeTarget['kind'], ...kinds: ResultKind[]): Judge
 });
 
 describe('judgeGroup', () => {
-  it('全部正常 → ok', () => {
+  it('全部正常 → ok（含 reality 时注明仅验证端口 + TLS；不含 reality 时全部正常）', () => {
     const j = judgeGroup([t('r', 'reality', 'ok', 'ok'), t('s', 'ssh', 'ok')]);
     expect(j.status).toBe('ok');
+    expect(j.reason).toContain('端口 + TLS 可达');
+    expect(j.reason).toContain('未验证 Reality 密钥');
+    expect(j.reason).not.toContain('节点可用');
+
+    const noReality = judgeGroup([t('c', 'cdn', 'ok', 'ok'), t('s', 'ssh', 'ok')]);
+    expect(noReality.status).toBe('ok');
+    expect(noReality.reason).toBe('全部正常');
   });
 
   it('单次失败不报（阈值 2）', () => {

@@ -25,7 +25,8 @@ import pc from 'picocolors';
 import { askConfirm } from '../prompts.js';
 
 const PROXY_NOTE =
-  '提示：本机开着全局代理 / TUN 模式时，探测走的可能是代理出口，结果不一定准确；Hysteria2（UDP）入口无法从本机检测。';
+  '提示：本机开着全局代理 / TUN 模式时，探测走的可能是代理出口，结果不一定准确；' +
+  'Reality 仅验证端口 + TLS 可达（不验证 Reality 密钥）；Hysteria2（UDP）入口无法从本机检测。';
 
 const STATUS_COLOR: Record<GroupStatus, (s: string) => string> = {
   ok: pc.green,

@@ -84,7 +84,14 @@ export function judgeGroup(
   const direct = probed.filter((t) => t.kind === 'reality' || t.kind === 'ssh');
   const cdn = probed.filter((t) => t.kind === 'cdn');
   const failed = probed.filter((t) => statuses[t.id] === 'failed');
-  if (failed.length === 0) return { status: 'ok', reason: '全部正常', targets: statuses };
+  if (failed.length === 0) {
+    const hasReality = probed.some((t) => t.kind === 'reality');
+    return {
+      status: 'ok',
+      reason: hasReality ? '端口 + TLS 可达（未验证 Reality 密钥）' : '全部正常',
+      targets: statuses,
+    };
+  }
 
   const failedDirect = direct.filter((t) => statuses[t.id] === 'failed');
   const allDirectFailed = direct.length > 0 && failedDirect.length === direct.length;

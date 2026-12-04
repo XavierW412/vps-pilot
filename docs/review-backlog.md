@@ -72,5 +72,6 @@
 - [ ] 〔低〕`packages/cli/src/delivery.ts:261-269` —— `buildServerInfoZip` 遍历 `outputsDir` 未排除内部文件 `entries.json` —— 下载的 ZIP 中 `客户端配置/` 会多出内部索引文件 —— #59 第 1 轮审查
 - [ ] 〔低〕`packages/cli/src/web/routes/state.ts:223` —— `POST /api/plans/:name/server-info/key/:hostId` 直接调用 `layoutFor(plan)` 未包 `try/catch` 转 `409 E_PLAN_INVALID` —— 遇到损坏计划文件可能返回 500 —— #59 第 1 轮审查
 - [ ] 〔低〕`packages/core/src/delivery/bundle.ts:295-305` —— CLI 版 `buildDeliveryBundle` 同样未过滤 `outputsDir` 下的 `entries.json`（范围外发现） —— #59 第 1 轮审查
+- [ ] 〔低〕`packages/core/src/schemes/single-3xui.ts:195,223` —— `single-3xui.test.ts` 尚未直接断言 `clientProbeDirect` 与 `client-probe` 的成功日志文案 —— 测试覆盖可再补强 —— #60 第 1 轮审查
 
 ### N4 订阅
