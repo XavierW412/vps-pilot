@@ -138,6 +138,7 @@ pipeline:
           enabled: ${features.hy2PortHopping}
           allowDirect: ${exit.direct}
           hopRange: ${exit.hy2HopRange?}
+          ipv6: ${features.ipv6}
       # CDN 备用入口：local 步骤在 landing 阶段里照常执行（ctx 是落地机角色），证书 / 私钥只进落地机的脚本
       - use: single-3xui/cdn-prepare
         when: ${exit.cdn}
@@ -174,6 +175,7 @@ pipeline:
           inboundPort: ${inputs.relayOwnPort}
           enabled: ${features.hy2PortHopping}
           hopRange: ${plan.hy2HopRange?}
+          ipv6: ${features.ipv6}
       - use: single-3xui/xray-hardening
         with:
           inboundPort: ${inputs.relayOwnPort}

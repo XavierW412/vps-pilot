@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { playbooksDir } from '../app.js';
-import { probeTarget } from '../daemon/inspect.js';
+import { createProbeTarget } from '../daemon/inspect.js';
 import { judgeGroup } from '../daemon/judge.js';
 import { buildClientExits, renderOutputsReadme } from '../export/client.js';
 import { compatNotesFor } from '../export/compat.js';
@@ -183,26 +183,36 @@ describe('N5-3 IPv6 客户端导出与 Daemon 防误报', () => {
     expect(compatNotesFor(exits, 'mihomo').join('\n')).toContain('IPv6');
   });
 
-  it('daemon 探测 IPv6 目标遇到 ENETUNREACH 时记为 skipped，不触发误报', async () => {
-    // 127.0.0.1 会连接失败但非 IPv6；用 ::1 在无 IPv6 路由环境或直接验证 judgeGroup 对 skipped 的处理
-    const r = await probeTarget(
-      {
-        id: 'g|reality|2001:db8::1:24000',
-        group: 'g',
-        groupName: 'jp',
-        kind: 'reality',
-        label: 'Reality (IPv6)',
-        host: '2001:db8::1',
-        port: 24000,
-        sni: 'www.microsoft.com',
-      },
-      1000,
-    );
-    // 在有 IPv6 路由或无 IPv6 路由的机器上：若为 ENETUNREACH/EHOSTUNREACH 必须为 skipped；
-    // 在无路由机器上若被 skipped，judgeGroup 结合正常 IPv4 应仍判为 ok
-    if (r.kind === 'skipped') {
+  const v6Target = {
+    id: 'g|reality|2001:db8::1:24000',
+    group: 'g',
+    groupName: 'jp',
+    kind: 'reality' as const,
+    label: 'Reality',
+    host: '2001:db8::1',
+    port: 24000,
+    sni: 'www.microsoft.com',
+  };
+  const v4Target = { ...v6Target, id: 'g|reality|203.0.113.1:24000', host: '203.0.113.1' };
+
+  it.each(['ENETUNREACH', 'EHOSTUNREACH', 'EADDRNOTAVAIL'])(
+    'daemon：IPv6 目标 TCP 报 %s（本机无 IPv6 路由）→ skipped，不计失败',
+    async (code) => {
+      const probe = createProbeTarget(async () => code);
+      const r = await probe(v6Target, 1000);
+      expect(r.kind).toBe('skipped');
       expect(r.detail).toContain('IPv6');
-    }
+    },
+  );
+
+  it('daemon：IPv4 目标报 ENETUNREACH 仍判失败；IPv6 目标 ECONNREFUSED 仍判 refused', async () => {
+    const v4 = await createProbeTarget(async () => 'ENETUNREACH')(v4Target, 1000);
+    expect(v4.kind).toBe('error');
+    const v6 = await createProbeTarget(async () => 'ECONNREFUSED')(v6Target, 1000);
+    expect(v6.kind).toBe('refused');
+  });
+
+  it('daemon：IPv4 正常 + IPv6 skipped 时组状态仍为 ok', () => {
     const j = judgeGroup([
       {
         id: 'v4',

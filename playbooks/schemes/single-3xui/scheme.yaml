@@ -147,6 +147,7 @@ pipeline:
     with:
       inboundPort: ${inputs.inboundPort}
       hopRange: ${plan.hy2HopRange?}
+      ipv6: ${features.ipv6}
   # CDN 备用入口（features.cdn）：本地申请证书 / 创建 DNS → 出口机写证书并建入站；放在 xray 加固之前，让嗅探 / 规则覆盖新入站
   - step: cdn-prepare
     title: Cloudflare：DNS 记录 + Origin CA 证书（本地）
