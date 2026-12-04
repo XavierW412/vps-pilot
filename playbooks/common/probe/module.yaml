@@ -1,5 +1,5 @@
 id: common/probe
-version: 1.2.1
+version: 1.3.0
 title: 环境探测
 description: 只读探测系统、资源、网络信息，不修改任何东西。结果以事实（fact）的形式供后续步骤使用。
 # 探测时还不知道系统族，所以不加载系统适配层

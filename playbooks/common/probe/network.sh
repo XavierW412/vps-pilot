@@ -13,6 +13,27 @@ probe__public_ipv4() {
   return 1
 }
 
+probe__is_global_ipv6() {
+  local addr="${1:-}" lower
+  [[ "$addr" == *:* ]] || return 1
+  [[ "$addr" =~ ^[0-9a-fA-F:]+$ ]] || return 1
+  lower="${addr,,}"
+  case "$lower" in
+    ::|::1|fe8*|fe9*|fea*|feb*|fc*|fd*|ff*) return 1 ;;
+  esac
+  return 0
+}
+
+probe__public_ipv6() {
+  local ip
+  ip="$(curl -6 -fsS --max-time 5 https://api6.ipify.org 2>/dev/null | tr -d '[:space:]' || true)"
+  if probe__is_global_ipv6 "$ip"; then
+    printf '%s' "$ip"
+    return 0
+  fi
+  return 1
+}
+
 step_apply() {
   if ! vp_have curl; then
     # 极简镜像可能没有 curl；探测阶段不装包，留给 init 模块
@@ -44,11 +65,16 @@ step_apply() {
     fi
   fi
 
-  if ip -6 route show default 2>/dev/null | grep . >/dev/null &&
-    curl -6 -fsS --max-time 5 https://api6.ipify.org >/dev/null 2>&1; then
+  local ipv6=""
+  if ip -6 route show default 2>/dev/null | grep . >/dev/null; then
+    ipv6="$(probe__public_ipv6 || true)"
+  fi
+  if [[ -n "$ipv6" ]]; then
     vp_fact has_ipv6 1
+    vp_fact public_ipv6 "$ipv6"
   else
     vp_fact has_ipv6 0
+    vp_fact public_ipv6 ""
   fi
 
   if curl -fsS --max-time 8 -o /dev/null https://github.com 2>/dev/null; then

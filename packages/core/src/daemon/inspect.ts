@@ -61,7 +61,12 @@ export const probeTarget: ProbeFn = async (t, timeoutMs, signal) => {
   if (t.kind === 'hysteria2') return res('skipped', 'UDP 入口无法从本机检测');
   const tcp = await tcpProbe(t.host, t.port, timeoutMs, undefined, signal);
   if (signal?.aborted) return res('skipped', '已中断');
-  if (tcp !== 'ok') return res(classifyError(tcp), `TCP 连接失败：${tcp}`);
+  if (tcp !== 'ok') {
+    if (isIP(t.host) === 6 && /^(ENETUNREACH|EHOSTUNREACH|EADDRNOTAVAIL)$/i.test(tcp)) {
+      return res('skipped', '本机无 IPv6 网络路由，跳过 IPv6 入口检测');
+    }
+    return res(classifyError(tcp), `TCP 连接失败：${tcp}`);
+  }
   if (t.kind === 'ssh') return res('ok', 'TCP 连接成功');
   const sni = t.sni ?? t.host;
   const tls = await tlsProbe(t.host, t.port, sni, timeoutMs, {

@@ -43,6 +43,8 @@ export interface ClientEntrySpec {
   kind: EntryKind;
   /** 入口标签后缀（默认用 kind 的中文名；例如“经中转 Reality”“直连 Hysteria2”） */
   label?: string;
+  /** 是否为备用入口（CDN 或 IPv6） */
+  backup?: boolean;
   reality?: RealityNode;
   hysteria2?: Hysteria2Node;
   cdn?: CdnNode;
@@ -64,6 +66,10 @@ export interface ExitSpec {
   name: string;
   reality: RealityNode;
   hysteria2?: Hysteria2Node;
+  ipv6?: {
+    reality: RealityNode;
+    hysteria2?: Hysteria2Node;
+  };
   cdn?: CdnNode;
 }
 
@@ -129,7 +135,7 @@ export function buildClientExitsFrom(input: ClientExitSpec[]): ClientExit[] {
         entries.push({
           kind: e.kind,
           name: n,
-          backup: false,
+          backup: Boolean(e.backup),
           shareLink: vlessShareLink(reality),
           mihomo: mihomoProxy(reality) as ClientEntry['mihomo'],
           singBox: singBoxOutbound(reality),
@@ -141,7 +147,7 @@ export function buildClientExitsFrom(input: ClientExitSpec[]): ClientExit[] {
         entries.push({
           kind: 'hysteria2',
           name: n,
-          backup: false,
+          backup: Boolean(e.backup),
           shareLink: hysteria2ShareLink(hy2),
           mihomo: mihomoHysteria2Proxy(hy2),
           singBox: singBoxHysteria2Outbound(hy2),
@@ -169,7 +175,19 @@ export function buildClientExits(input: ExitSpec[]): ClientExit[] {
       id: s.id,
       name: s.name,
       entries: [
-        { kind: 'reality' as const, reality: s.reality, hysteria2: s.hysteria2, cdn: s.cdn },
+        { kind: 'reality' as const, reality: s.reality, hysteria2: s.hysteria2 },
+        ...(s.ipv6
+          ? [
+              {
+                kind: 'reality' as const,
+                label: 'IPv6',
+                backup: true,
+                reality: s.ipv6.reality,
+                hysteria2: s.ipv6.hysteria2,
+              },
+            ]
+          : []),
+        ...(s.cdn ? [{ kind: 'cdn' as const, cdn: s.cdn }] : []),
       ],
     })),
   );
@@ -668,7 +686,11 @@ export function renderOutputsReadme(exits: ClientExit[], files: string[]): strin
     if (e.entries.length === 0) continue;
     lines.push(`### ${e.name}`);
     for (const x of e.entries) {
-      const tag = x.backup ? '（备用 / 慢速，sing-box 不支持）' : '';
+      const tag = x.backup
+        ? x.kind === 'cdn'
+          ? '（备用 / 慢速，sing-box 不支持）'
+          : '（IPv6 备用入口）'
+        : '';
       lines.push(`- ${x.name}${tag}`);
     }
     lines.push('');

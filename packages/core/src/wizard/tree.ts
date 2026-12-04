@@ -778,6 +778,22 @@ export function buildTree(ctx: WizardContext): WizardNode[] {
   });
   tree.push({
     kind: 'confirm',
+    id: 'features:ipv6',
+    question: '开启 IPv6 备用入口？（仅当 VPS 具备公网 IPv6 时生成，出口仍保持仅 IPv4，默认关闭）',
+    when: (draft, c) =>
+      isCustom(draft) &&
+      Boolean(
+        c.schemes
+          .find((x) => x.def.id === draft.scheme)
+          ?.def.capabilities.features.includes('ipv6'),
+      ),
+    initial: () => false,
+    apply: (draft, v) => {
+      draft.features.ipv6 = v;
+    },
+  });
+  tree.push({
+    kind: 'confirm',
     id: 'security:sshKeyLogin',
     question: '改用 SSH 密钥登录？（本工具生成并保管密钥）',
     when: isCustom,

@@ -59,7 +59,12 @@ inb__xray_listening() {
 
 # ufw 已开启时放行节点端口（幂等）
 inb__fw_open() {
+  local ufw_conf="${UFW_DEFAULT_CONF:-/etc/default/ufw}"
   if fw_is_active; then
+    if [[ "${WITH_IPV6:-false}" =~ ^(true|1|yes|on)$ ]] && [[ -f "$ufw_conf" ]] &&
+      grep -Eq '^[[:space:]]*IPV6[[:space:]]*=[[:space:]]*no\b' "$ufw_conf"; then
+      vp_warn "已开启 IPv6 入口，但 ${ufw_conf} 中 IPV6=no，ufw 可能不会放行 IPv6 流量"
+    fi
     # 规则原来就有（用户自己加的）时不记录，reset 不会删它
     if ! fw_allows_tcp_anywhere "$INB_PORT"; then
       # 先记录再放行：中途中断时 reset 也能撤销（删除不存在的规则无害）

@@ -127,7 +127,7 @@ export function validatePlan(
   if (plan.features.relayOwnNode && plan.topology !== 'relay') {
     errors.push('“中转机自己的节点”只能用于中转 + 落地');
   }
-  for (const f of ['cdn', 'relayOwnNode', 'hy2PortHopping'] as const) {
+  for (const f of ['cdn', 'relayOwnNode', 'hy2PortHopping', 'ipv6'] as const) {
     if (plan.features[f] && !scheme.def.capabilities.features.includes(f)) {
       errors.push(`方案 ${scheme.def.id} 暂不支持可选配置 ${f}（下一版提供）`);
     }
