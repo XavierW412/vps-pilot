@@ -100,9 +100,44 @@ export interface OutputEntry {
   qrSvg: string;
 }
 
+export interface CompatRow {
+  feature: string;
+  mihomo: string;
+  singBox: string;
+  shadowrocket: string;
+  v2ray: string;
+}
+
 export interface OutputsResponse {
   exits: { id: string; name: string; entries: OutputEntry[] }[];
   files: { name: string; size: number }[];
+  compat?: CompatRow[];
+}
+
+export interface ServerInfoHost {
+  id: string;
+  role: string;
+  address: string;
+  sshPort: number;
+  username: string;
+  auth: string;
+  hostKeyFingerprint?: string;
+  hasVaultPrivateKey: boolean;
+  ports: { proto: 'TCP' | 'UDP'; port: number; purpose: string }[];
+  panel?: {
+    port: number;
+    basePath: string;
+    username: string;
+    tunnelCommand: string;
+    localUrl: string;
+  };
+}
+
+export interface ServerInfoResponse {
+  planName: string;
+  hosts: ServerInfoHost[];
+  entries: { name: string; kind: string; server?: string; port?: number; backup?: boolean }[];
+  compat: CompatRow[];
 }
 
 export interface IncidentRow {
