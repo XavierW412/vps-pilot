@@ -14,6 +14,43 @@ export const CDN_PORT_CHOICES = [2053, 2083, 2087, 2096, 8443];
 /** Cloudflare 能代理的 HTTPS 端口全集（用户自己填写 cdnPort 时的合法范围）。 */
 export const CLOUDFLARE_HTTPS_PORTS = [443, 2053, 2083, 2087, 2096, 8443];
 
+/** Hysteria2 端口跳跃的合法范围、默认自动分配区间与宽度限制。 */
+export const HOP_RANGE_MIN = 20000;
+export const HOP_RANGE_MAX = 59999;
+export const HOP_ALLOC_MIN = 30000;
+export const HOP_ALLOC_MAX = 39999;
+export const HOP_ALLOC_STEP = 1000;
+export const HOP_WIDTH_MIN = 10;
+export const HOP_WIDTH_MAX = 10000;
+
+export interface ParsedHopRange {
+  start: number;
+  end: number;
+  text: string;
+}
+
+/** 解析并校验 Hysteria2 端口跳跃区间（如 "30000-30999"）；不合法返回 undefined。 */
+export function parseHopRange(raw: string | undefined): ParsedHopRange | undefined {
+  const trimmed = (raw ?? '').trim();
+  const m = /^(\d+)-(\d+)$/.exec(trimmed);
+  if (!m) return undefined;
+  const start = Number(m[1]);
+  const end = Number(m[2]);
+  if (!Number.isInteger(start) || !Number.isInteger(end)) return undefined;
+  if (start < HOP_RANGE_MIN || end > HOP_RANGE_MAX || start >= end) return undefined;
+  const width = end - start + 1;
+  if (width < HOP_WIDTH_MIN || width > HOP_WIDTH_MAX) return undefined;
+  return { start, end, text: `${start}-${end}` };
+}
+
+export function hopRangesOverlap(a: ParsedHopRange, b: ParsedHopRange): boolean {
+  return a.start <= b.end && b.start <= a.end;
+}
+
+export function portInHopRange(port: number, r: ParsedHopRange): boolean {
+  return port >= r.start && port <= r.end;
+}
+
 type PlanShape = Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'>;
 
 /** 方案里一个端口输入占用哪台机器的端口。 */
@@ -207,6 +244,34 @@ export function allocatePorts(
     const n = Number((inputs[s.input] ?? '').trim());
     if (Number.isInteger(n) && n > 0) takenFor(s).add(n);
   }
+  // 登记已指定的 Hysteria2 端口跳跃区间，避免后续随机端口落入跳跃区间
+  const takenRangesByHost = new Map<string, ParsedHopRange[]>();
+  const addTakenRange = (hostId: string | undefined, r: ParsedHopRange) => {
+    if (!hostId) return;
+    takenRangesByHost.set(hostId, [...(takenRangesByHost.get(hostId) ?? []), r]);
+  };
+  const parsedPlanHop = plan.features.hy2PortHopping ? parseHopRange(plan.hy2HopRange) : undefined;
+  if (parsedPlanHop) {
+    if (plan.topology === 'single') {
+      addTakenRange(plan.hosts[mainRole(plan)], parsedPlanHop);
+    } else if (plan.topology === 'relay') {
+      addTakenRange(plan.hosts.relay, parsedPlanHop);
+    }
+  }
+  if (plan.features.hy2PortHopping && plan.topology === 'relay' && plan.exits?.length) {
+    for (const ex of plan.exits) {
+      const r = parseHopRange(ex.hy2HopRange);
+      if (!r) continue;
+      addTakenRange(plan.hosts.relay, r);
+      if (ex.direct === 'true') addTakenRange(ex.host, r);
+    }
+  }
+  const isPortTakenOnSlots = (matched: PortSlot[], port: number): boolean =>
+    matched.some((s) => {
+      if (takenFor(s).has(port)) return true;
+      if (!s.hostId) return false;
+      return (takenRangesByHost.get(s.hostId) ?? []).some((r) => portInHopRange(port, r));
+    });
 
   const slotsFor = (name: string) => slots.filter((x) => x.input === name && x.applicable);
   const markTaken = (matched: PortSlot[], port: number) => {
@@ -222,7 +287,7 @@ export function allocatePorts(
     const prev = (ctx.previous?.[name] ?? '').trim();
     const n = Number(prev);
     if (!matched.length || !prev || !Number.isInteger(n) || n < 1 || n > 65535) continue;
-    if (matched.some((s) => takenFor(s).has(n))) continue;
+    if (isPortTakenOnSlots(matched, n)) continue;
     markTaken(matched, n);
     inputs[name] = prev;
     allocated[name] = prev;
@@ -234,15 +299,18 @@ export function allocatePorts(
     if (!matched.length) continue;
     // 共享输入（如多出口的 landingPort / cdnPort）：合并所有对应主机的已用端口后再选
     const taken = new Set<number>();
+    const ranges: ParsedHopRange[] = [];
     for (const s of matched) {
       for (const p of takenFor(s)) taken.add(p);
+      if (s.hostId) ranges.push(...(takenRangesByHost.get(s.hostId) ?? []));
     }
+    const portBusy = (p: number) => taken.has(p) || ranges.some((r) => portInHopRange(p, r));
     let port: number | undefined;
     if (def.random) {
       const { min, max } = def.random;
       let p = rng(min, max);
       for (let i = 0; i <= max - min; i++) {
-        if (!taken.has(p)) {
+        if (!portBusy(p)) {
           port = p;
           break;
         }
@@ -253,7 +321,7 @@ export function allocatePorts(
       const start = rng(0, list.length - 1);
       for (let i = 0; i < list.length; i++) {
         const p = list[(start + i) % list.length] as number;
-        if (!taken.has(p)) {
+        if (!portBusy(p)) {
           port = p;
           break;
         }
@@ -264,7 +332,64 @@ export function allocatePorts(
     inputs[name] = String(port);
     allocated[name] = String(port);
   }
-  return { plan: { ...plan, inputs }, allocated };
+
+  // 为开启 Hysteria2 端口跳跃且尚未指定区间的目标分配 30000–39999 内连续 1000 端口段
+  let nextPlan: Plan = { ...plan, inputs };
+  if (plan.features.hy2PortHopping) {
+    const pickHopRange = (hostIds: Array<string | undefined>): string => {
+      const hosts = [...new Set(hostIds.filter((h): h is string => Boolean(h)))];
+      const candidates: ParsedHopRange[] = [];
+      for (
+        let start = HOP_ALLOC_MIN;
+        start + HOP_ALLOC_STEP - 1 <= HOP_ALLOC_MAX;
+        start += HOP_ALLOC_STEP
+      ) {
+        candidates.push({
+          start,
+          end: start + HOP_ALLOC_STEP - 1,
+          text: `${start}-${start + HOP_ALLOC_STEP - 1}`,
+        });
+      }
+      const startIdx = rng(0, candidates.length - 1);
+      for (let i = 0; i < candidates.length; i++) {
+        const cand = candidates[(startIdx + i) % candidates.length] as ParsedHopRange;
+        const busy = hosts.some((hid) => {
+          const singlePorts = takenBy.get(hid);
+          if (singlePorts && [...singlePorts].some((p) => portInHopRange(p, cand))) return true;
+          const ranges = takenRangesByHost.get(hid) ?? [];
+          return ranges.some((r) => hopRangesOverlap(r, cand));
+        });
+        if (!busy) {
+          for (const hid of hosts) addTakenRange(hid, cand);
+          return cand.text;
+        }
+      }
+      throw new Error('没有可用的 Hysteria2 端口跳跃区间（30000–39999）');
+    };
+
+    if (plan.topology === 'relay' && plan.exits?.length) {
+      const relayHostId = plan.hosts.relay;
+      const exits = plan.exits.map((ex) => {
+        if ((ex.hy2HopRange ?? '').trim()) return ex;
+        const range = pickHopRange([relayHostId, ex.direct === 'true' ? ex.host : undefined]);
+        allocated[`exits.${ex.id}.hy2HopRange`] = range;
+        return { ...ex, hy2HopRange: range };
+      });
+      nextPlan = { ...nextPlan, exits };
+      if (plan.features.relayOwnNode && !(plan.hy2HopRange ?? '').trim()) {
+        const range = pickHopRange([relayHostId]);
+        nextPlan = { ...nextPlan, hy2HopRange: range };
+        allocated.hy2HopRange = range;
+      }
+    } else if (!(plan.hy2HopRange ?? '').trim()) {
+      const hostId = plan.topology === 'relay' ? plan.hosts.relay : plan.hosts[mainRole(plan)];
+      const range = pickHopRange([hostId]);
+      nextPlan = { ...nextPlan, hy2HopRange: range };
+      allocated.hy2HopRange = range;
+    }
+  }
+
+  return { plan: nextPlan, allocated };
 }
 
 /** 计划里还缺值、且当前会用到的 random / choices 端口输入名。 */

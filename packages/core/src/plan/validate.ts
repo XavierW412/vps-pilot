@@ -1,7 +1,16 @@
 import { layoutFor } from '../engine/roles.js';
 import type { LoadedScheme } from '../playbook/types.js';
 import type { HostStore } from '../store/hosts.js';
-import { CLOUDFLARE_HTTPS_PORTS, nodePortUses, resolvePlanInputs } from './ports.js';
+import {
+  CLOUDFLARE_HTTPS_PORTS,
+  hopRangesOverlap,
+  mainRole,
+  nodePortUses,
+  type ParsedHopRange,
+  parseHopRange,
+  portInHopRange,
+  resolvePlanInputs,
+} from './ports.js';
 import { type Plan, SCHEME_BY_TOPOLOGY, schemeForTopology, sshPortFor } from './types.js';
 
 /** 校验部署计划与方案、主机库是否一致；返回中文错误列表（空 = 合法）。 */
@@ -118,7 +127,7 @@ export function validatePlan(
   if (plan.features.relayOwnNode && plan.topology !== 'relay') {
     errors.push('“中转机自己的节点”只能用于中转 + 落地');
   }
-  for (const f of ['cdn', 'relayOwnNode'] as const) {
+  for (const f of ['cdn', 'relayOwnNode', 'hy2PortHopping'] as const) {
     if (plan.features[f] && !scheme.def.capabilities.features.includes(f)) {
       errors.push(`方案 ${scheme.def.id} 暂不支持可选配置 ${f}（下一版提供）`);
     }
@@ -167,6 +176,69 @@ export function validatePlan(
       errors.push(
         `CDN 回源端口 ${n} 不是 Cloudflare 支持的 HTTPS 端口（${CLOUDFLARE_HTTPS_PORTS.join(' / ')}）`,
       );
+    }
+  }
+
+  // Hysteria2 端口跳跃区间校验（格式、范围、宽度，以及与同机单端口 / 其他跳跃区间不重叠）
+  const hopUses: Array<{ hostId: string; label: string; range: ParsedHopRange }> = [];
+  if (plan.hy2HopRange !== undefined && plan.hy2HopRange.trim() !== '') {
+    const parsed = parseHopRange(plan.hy2HopRange);
+    if (!parsed) {
+      errors.push(
+        `Hysteria2 端口跳跃区间不合法：${plan.hy2HopRange}（格式须为 start-end，范围 20000–59999，宽度 10–10000）`,
+      );
+    } else {
+      const hid = plan.topology === 'relay' ? plan.hosts.relay : plan.hosts[mainRole(plan)];
+      if (hid) hopUses.push({ hostId: hid, label: 'hy2HopRange', range: parsed });
+    }
+  }
+  for (const ex of plan.exits ?? []) {
+    if (ex.hy2HopRange !== undefined && ex.hy2HopRange.trim() !== '') {
+      const parsed = parseHopRange(ex.hy2HopRange);
+      if (!parsed) {
+        errors.push(
+          `出口 ${ex.id} 的 Hysteria2 端口跳跃区间不合法：${ex.hy2HopRange}（格式须为 start-end，范围 20000–59999，宽度 10–10000）`,
+        );
+      } else {
+        if (plan.hosts.relay) {
+          hopUses.push({
+            hostId: plan.hosts.relay,
+            label: `exits.${ex.id}.hy2HopRange`,
+            range: parsed,
+          });
+        }
+        if (ex.direct === 'true') {
+          hopUses.push({ hostId: ex.host, label: `exits.${ex.id}.hy2HopRange`, range: parsed });
+        }
+      }
+    }
+  }
+  for (const id of hostIds) {
+    const sshPort = sshPortFor(sec, id);
+    const minePorts = uses.filter((u) => u.hostId === id);
+    const mineHops = hopUses.filter((h) => h.hostId === id);
+    for (let i = 0; i < mineHops.length; i++) {
+      const h = mineHops[i] as (typeof mineHops)[number];
+      if (portInHopRange(sshPort, h.range)) {
+        errors.push(
+          `主机 ${id} 上的 SSH 端口 ${sshPort} 与跳跃区间 ${h.range.text}（${h.label}）重叠`,
+        );
+      }
+      for (const u of minePorts) {
+        if (portInHopRange(u.port, h.range)) {
+          errors.push(
+            `主机 ${id} 上的端口 ${u.port}（${u.input}）与跳跃区间 ${h.range.text}（${h.label}）重叠`,
+          );
+        }
+      }
+      for (let j = i + 1; j < mineHops.length; j++) {
+        const h2 = mineHops[j] as (typeof mineHops)[number];
+        if (hopRangesOverlap(h.range, h2.range)) {
+          errors.push(
+            `主机 ${id} 上的跳跃区间 ${h.range.text}（${h.label}）与 ${h2.range.text}（${h2.label}）重叠`,
+          );
+        }
+      }
     }
   }
 

@@ -114,6 +114,27 @@ fw_delete_allow_udp() {
   ufw --force delete allow "${1}/udp" >/dev/null 2>&1 || true
 }
 
+# fw_allow_udp_range <start-end>：放行 UDP 端口段（ufw 语法为 start:end/udp）。
+fw_allow_udp_range() {
+  ufw allow "${1//-/:}/udp" >/dev/null
+}
+
+# fw_allows_udp_range_anywhere <start-end>：该 UDP 端口段是否对任意来源放行。
+fw_allows_udp_range_anywhere() {
+  local ufw_range="${1//-/:}"
+  ufw status 2>/dev/null | awk -v r="$ufw_range" '
+    BEGIN { pre = "^" r "/udp([[:space:]]|$)" }
+    $0 ~ pre && $0 ~ /(DENY|REJECT)/ && !allowed { blocked = 1 }
+    $0 ~ pre && $0 ~ ("^" r "/udp([[:space:]]+\\(v6\\))?[[:space:]]+ALLOW( IN)?[[:space:]]+Anywhere") && !blocked { allowed = 1 }
+    END { exit !(allowed && !blocked) }
+  '
+}
+
+# fw_delete_allow_udp_range <start-end>：删除放行该 UDP 端口段的规则（规则不存在也算成功）。
+fw_delete_allow_udp_range() {
+  ufw --force delete allow "${1//-/:}/udp" >/dev/null 2>&1 || true
+}
+
 # fw_allow_from_tcp <cidr> <port>：只放行来自该网段的 TCP 连接（例如 Cloudflare 的网段）。
 fw_allow_from_tcp() {
   ufw allow from "$1" to any port "$2" proto tcp >/dev/null

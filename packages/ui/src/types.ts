@@ -59,6 +59,7 @@ export interface OverviewOpenPorts {
   tcp: number[];
   udp: number[];
   cloudflareOnly: number[];
+  udpRanges?: string[];
 }
 
 export interface OverviewConflict {

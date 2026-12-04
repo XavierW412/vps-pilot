@@ -52,7 +52,7 @@ export interface DeliveryHostKey {
 /** 一个对外开放的端口。 */
 export interface DeliveryPort {
   proto: 'TCP' | 'UDP';
-  port: number;
+  port: number | string;
   purpose: string;
 }
 

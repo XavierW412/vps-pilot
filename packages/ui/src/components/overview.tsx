@@ -87,6 +87,9 @@ export function OverviewView(props: { overview: Overview }) {
                     )}
                   </div>
                   {p.udp.length > 0 && <div class="mono">UDP {p.udp.join(', ')}</div>}
+                  {p.udpRanges && p.udpRanges.length > 0 && (
+                    <div class="mono">UDP 端口跳跃段 {p.udpRanges.join(', ')}</div>
+                  )}
                 </li>
               );
             })}

@@ -36,6 +36,9 @@ OUR_FILES=(
   # common/cdn-allow：CDN 回源端口只放行 Cloudflare 网段
   /etc/vps-pilot/cdn-allow.nft
   /etc/systemd/system/vps-pilot-cdn-allow.service
+  # single-3xui/hy2-port-hopping：Hysteria2 UDP 端口跳跃
+  /etc/vps-pilot/hy2-hop.nft
+  /etc/systemd/system/vps-pilot-hy2-hop.service
   # sshd-harden 的加固配置：删除后恢复密码登录。
   # 注意：不删公钥（authorized_keys）和 ssh-port 改过的端口（00-vps-pilot-port.conf、
   # ssh.socket drop-in），否则 reset 后可能失联。
@@ -362,7 +365,7 @@ reset__ipt_forward_left() {
 reset__nft_tables_present() {
   local family table
   vp_have nft || return 1
-  for table in "ip vps_pilot_relay" "inet vps_pilot_landing" "inet vps_pilot_cdn" "inet vps_pilot_exit"; do
+  for table in "ip vps_pilot_relay" "inet vps_pilot_landing" "inet vps_pilot_cdn" "inet vps_pilot_exit" "inet vps_pilot_hy2_hop"; do
     family="${table%% *}"
     if nft list table "$family" "${table#* }" >/dev/null 2>&1 </dev/null; then
       return 0
@@ -374,7 +377,7 @@ reset__nft_tables_present() {
 # 残留的服务（还在运行或还开机自启 = 还没还原干净）
 reset__units_active() {
   local unit
-  for unit in vps-pilot-relay vps-pilot-landing-allow vps-pilot-cdn-allow vps-pilot-exit-fingerprint; do
+  for unit in vps-pilot-relay vps-pilot-landing-allow vps-pilot-cdn-allow vps-pilot-exit-fingerprint vps-pilot-hy2-hop; do
     if systemctl is-active --quiet "$unit" >/dev/null 2>&1; then
       return 0
     fi
@@ -416,7 +419,7 @@ reset__pubkey_dropin() {
 reset__relay_landing() {
   local unit
   reset__fw_route
-  for unit in vps-pilot-relay vps-pilot-landing-allow vps-pilot-cdn-allow; do
+  for unit in vps-pilot-relay vps-pilot-landing-allow vps-pilot-cdn-allow vps-pilot-hy2-hop; do
     if [[ -e "${RESET_UNIT_DIR}/${unit}.service" ]]; then
       vp_log "撤销 ${unit}：停止并禁用服务"
     fi
@@ -429,6 +432,7 @@ reset__relay_landing() {
     reset__nft_delete ip vps_pilot_relay || vp_fail E_RESET_NFT "$RESET_NFT_ERR"
     reset__nft_delete inet vps_pilot_landing || vp_fail E_RESET_NFT "$RESET_NFT_ERR"
     reset__nft_delete inet vps_pilot_cdn || vp_fail E_RESET_NFT "$RESET_NFT_ERR"
+    reset__nft_delete inet vps_pilot_hy2_hop || vp_fail E_RESET_NFT "$RESET_NFT_ERR"
   fi
   # 内核参数：只要基线里有记录就恢复（不依赖本工具的 sysctl 文件还在不在）
   local base
@@ -492,6 +496,18 @@ reset__fw_inbound_udp() {
   done <"$f"
 }
 
+# 删除 hy2-port-hopping / relay-forward 记录的 UDP 端口跳跃段放行规则。
+reset__fw_inbound_udp_range() {
+  local f="${VP_STATE_DIR}/fw-inbound-udp-range" range
+  [[ -f "$f" ]] || return 0
+  while IFS= read -r range || [[ -n "$range" ]]; do
+    if [[ "$range" =~ ^[0-9]+-[0-9]+$ ]]; then
+      fw_delete_allow_udp_range "$range"
+      reset__fw_rule_record "range ${range}"
+    fi
+  done <"$f"
+}
+
 # 删除 common/cdn-allow 记录的“来自 Cloudflare 网段”的放行规则（每行：端口 网段）。
 reset__fw_cdn() {
   local f="${VP_STATE_DIR}/fw-cdn-rules" port cidr
@@ -508,6 +524,7 @@ reset__firewall() {
   command -v ufw >/dev/null 2>&1 || return 0
   reset__fw_inbound
   reset__fw_inbound_udp
+  reset__fw_inbound_udp_range
   reset__fw_cdn
   if [[ "$(reset__inv UFW)" == "active" ]]; then
     vp_log "防火墙原本就是开启的，保留；本工具为节点端口加的放行规则已删除"
@@ -607,7 +624,7 @@ step_apply() {
   # 记录本次删过的 ufw 规则（verify 靠它确认真的没了）
   reset__fw_rules_keep
   # 老版本 reset 删过 unit 文件时可能留下悬空的 .wants 软链（开机时报 Unit not found）
-  for unit in vps-pilot-relay vps-pilot-landing-allow vps-pilot-cdn-allow vps-pilot-exit-fingerprint; do
+  for unit in vps-pilot-relay vps-pilot-landing-allow vps-pilot-cdn-allow vps-pilot-exit-fingerprint vps-pilot-hy2-hop; do
     rm -f "/etc/systemd/system/multi-user.target.wants/${unit}.service" 2>/dev/null || true
   done
   rmdir /etc/vps-pilot 2>/dev/null || true
@@ -647,14 +664,14 @@ step_verify() {
     vp_fail E_RESET_FILES "仍有本工具写入的文件残留"
   fi
   # nftables 表：中转转发、落地放行、CDN 放行、出口指纹，四张都要真的删掉
-  for table in "ip vps_pilot_relay" "inet vps_pilot_landing" "inet vps_pilot_cdn" "inet vps_pilot_exit"; do
+  for table in "ip vps_pilot_relay" "inet vps_pilot_landing" "inet vps_pilot_cdn" "inet vps_pilot_exit" "inet vps_pilot_hy2_hop"; do
     family="${table%% *}"
     if vp_have nft && nft list table "$family" "${table#* }" >/dev/null 2>&1 </dev/null; then
       vp_fail E_RESET_NFT "nftables 表 ${table} 仍然存在（删除失败，或服务还在重新加载）"
     fi
   done
   # 服务：不能还在跑，也不能还开机自启（否则重启机器表又回来了）
-  for unit in vps-pilot-relay vps-pilot-landing-allow vps-pilot-cdn-allow vps-pilot-exit-fingerprint; do
+  for unit in vps-pilot-relay vps-pilot-landing-allow vps-pilot-cdn-allow vps-pilot-exit-fingerprint vps-pilot-hy2-hop; do
     if systemctl is-active --quiet "$unit" >/dev/null 2>&1; then
       vp_fail E_RESET_UNIT "服务 ${unit} 还在运行"
     fi
@@ -689,6 +706,11 @@ step_verify() {
       from)
         if fw_allows_from_tcp "$a" "$b"; then
           vp_fail E_RESET_FWD "ufw 里还有从 ${a} 到 ${b}/tcp 的放行规则"
+        fi
+        ;;
+      range)
+        if fw_allows_udp_range_anywhere "$a"; then
+          vp_fail E_RESET_FWD "ufw 里还有 ${a}/udp 的端口跳跃放行规则"
         fi
         ;;
     esac

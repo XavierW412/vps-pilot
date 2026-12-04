@@ -24,6 +24,15 @@ relay__valid_port() {
   [[ "$1" =~ ^[0-9]+$ ]] && ((10#$1 >= 1 && 10#$1 <= 65535))
 }
 
+relay__valid_hop_range() {
+  local r="${1:-}" start end
+  [[ -z "$r" || "$r" == "-" ]] && return 0
+  [[ "$r" =~ ^([0-9]+)-([0-9]+)$ ]] || return 1
+  start="${BASH_REMATCH[1]}"
+  end="${BASH_REMATCH[2]}"
+  ((10#$start >= 1 && 10#$start < 10#$end && 10#$end <= 65535))
+}
+
 # 解析一个地址（IP 原样返回，域名解析成 IPv4）；解析不出来返回 1
 relay__resolve_ip() {
   local a="$1" out=""
@@ -41,17 +50,17 @@ relay__landing_ip() {
   relay__resolve_ip "$WITH_LANDING_ADDRESS"
 }
 
-# 解析并校验单条出口配置（"对外端口 落地机地址 落地机端口"）。
+# 解析并校验单条出口配置（"对外端口 落地机地址 落地机端口 [跳跃端口段]"）。
 # 成功时写入 RELAY_PARSED_ENTRY 并返回 0；空行返回 2；格式非法返回 3；域名解析失败返回 4（原因写入 RELAY_PARSE_ERR）。
 relay__parse_exit_entry() {
-  local entry="$1" cur_ip="${2:-}" port="" lip="" lport="" extra="" resolved=""
+  local entry="$1" cur_ip="${2:-}" port="" lip="" lport="" hop="" extra="" resolved=""
   RELAY_PARSED_ENTRY=""
   RELAY_PARSE_ERR=""
-  read -r port lip lport extra <<<"$entry" || true
-  if [[ -z "$port" && -z "$lip" && -z "$lport" && -z "$extra" ]]; then
+  read -r port lip lport hop extra <<<"$entry" || true
+  if [[ -z "$port" && -z "$lip" && -z "$lport" && -z "$hop" && -z "$extra" ]]; then
     return 2
   fi
-  if [[ -n "$extra" ]] || ! relay__valid_port "$port" || [[ -z "$lip" ]] || ! relay__valid_port "$lport"; then
+  if [[ -n "$extra" ]] || ! relay__valid_port "$port" || [[ -z "$lip" ]] || ! relay__valid_port "$lport" || ! relay__valid_hop_range "$hop"; then
     RELAY_PARSE_ERR="出口清单项格式非法：${entry}"
     return 3
   fi
@@ -63,7 +72,11 @@ relay__parse_exit_entry() {
       return 4
     fi
   fi
-  RELAY_PARSED_ENTRY="${port} ${resolved} ${lport}"
+  if [[ -n "$hop" && "$hop" != "-" ]]; then
+    RELAY_PARSED_ENTRY="${port} ${resolved} ${lport} ${hop}"
+  else
+    RELAY_PARSED_ENTRY="${port} ${resolved} ${lport}"
+  fi
   return 0
 }
 
@@ -182,9 +195,13 @@ relay__unit_install() {
 
 # 本出口那一行（给了落地机 IP 就用它，否则取状态文件里已记录的）
 relay__current_line() {
-  local ip="${1:-}"
+  local ip="${1:-}" hop="${WITH_HOP_RANGE:-}"
   if [[ -n "$ip" ]]; then
-    printf '%s %s %s\n' "$WITH_LISTEN_PORT" "$ip" "$WITH_LANDING_PORT"
+    if [[ -n "$hop" && "$hop" != "-" ]]; then
+      printf '%s %s %s %s\n' "$WITH_LISTEN_PORT" "$ip" "$WITH_LANDING_PORT" "$hop"
+    else
+      printf '%s %s %s\n' "$WITH_LISTEN_PORT" "$ip" "$WITH_LANDING_PORT"
+    fi
   else
     relay__exits_read | awk -v p="$WITH_LISTEN_PORT" '$1 == p && !f {print; f = 1}'
   fi
@@ -202,7 +219,7 @@ relay__exits_lines() {
 # apply 时用算好的清单，保证规则文件和出口清单里的落地机地址完全一致（不二次解析域名）。
 # fib daddr type local：只改写目的地址是本机的包，避免本机上的容器访问外部同端口时被改写
 relay__ruleset() {
-  local ip="${1:-}" content="${2:-}" lines port lip lport
+  local ip="${1:-}" content="${2:-}" lines port lip lport hop
   if [[ -z "$content" ]]; then
     content="$(relay__exits_lines "$ip")" || return 1
   fi
@@ -213,16 +230,19 @@ table ip vps_pilot_relay {
   chain prerouting {
     type nat hook prerouting priority dstnat; policy accept;
 EOT
-  while read -r port lip lport; do
+  while read -r port lip lport hop; do
     [[ -n "$port" ]] || continue
     printf '    fib daddr type local meta l4proto { tcp, udp } th dport %s dnat ip to %s:%s\n' "$port" "$lip" "$lport"
+    if [[ -n "${hop:-}" && "$hop" != "-" ]]; then
+      printf '    fib daddr type local udp dport %s dnat ip to %s:%s\n' "$hop" "$lip" "$lport"
+    fi
   done <<<"$lines"
   cat <<EOT
   }
   chain postrouting {
     type nat hook postrouting priority srcnat; policy accept;
 EOT
-  while read -r port lip lport; do
+  while read -r port lip lport _; do
     [[ -n "$port" ]] || continue
     printf '    ip daddr %s meta l4proto { tcp, udp } th dport %s masquerade\n' "$lip" "$lport"
   done <<<"$lines"
@@ -250,7 +270,7 @@ relay__ipt_rules_all() {
     content="$(relay__exits_lines "$ip")" || return 1
   fi
   lines="$content"
-  while read -r port lip lport; do
+  while read -r port lip lport _; do
     [[ -n "$port" ]] || continue
     printf '%s\n' \
       "-d ${lip} -p tcp --dport ${lport} -m comment --comment ${RELAY_IPT_TAG} -j ACCEPT" \
@@ -392,7 +412,8 @@ step_check() {
     nft list table ip vps_pilot_relay </dev/null >/dev/null 2>&1 &&
     [[ "$(sysctl -n net.ipv4.ip_forward </dev/null)" == "1" ]] &&
     systemctl is-enabled --quiet vps-pilot-relay </dev/null &&
-    relay__forward_ok "$ip" "$mode"
+    relay__forward_ok "$ip" "$mode" &&
+    { [[ "$mode" != "ufw" ]] || [[ -z "${WITH_HOP_RANGE:-}" || "${WITH_HOP_RANGE}" == "-" ]] || fw_allows_udp_range_anywhere "${WITH_HOP_RANGE}"; }
 }
 
 # 替换前把旧文件备份下来（放在 RELAY_DIR/.bak 里，apply 失败时用来恢复）
@@ -631,6 +652,17 @@ step_apply() {
   if [[ "$mode" == "ufw" ]]; then
     relay__ufw_route_apply "$ip" ||
       vp_fail E_RELAY_FWD_ALLOW "放行转发的 FORWARD 规则失败（${RELAY_FW_ALLOW_ERR:-未知原因}）；转发规则已就位，但流量可能被防火墙拦截"
+    if [[ -n "${WITH_HOP_RANGE:-}" && "${WITH_HOP_RANGE}" != "-" ]] && relay__valid_hop_range "${WITH_HOP_RANGE}"; then
+      local hop_rec="${VP_STATE_DIR}/fw-inbound-udp-range"
+      if ! fw_allows_udp_range_anywhere "${WITH_HOP_RANGE}"; then
+        mkdir -p "$VP_STATE_DIR"
+        if ! { [[ -f "$hop_rec" ]] && grep -Fx -- "${WITH_HOP_RANGE}" "$hop_rec" >/dev/null; }; then
+          printf '%s\n' "${WITH_HOP_RANGE}" >>"$hop_rec"
+        fi
+        fw_allow_udp_range "${WITH_HOP_RANGE}" ||
+          vp_fail E_RELAY_FWD_ALLOW "ufw 放行 UDP 端口跳跃段 ${WITH_HOP_RANGE} 失败"
+      fi
+    fi
   fi
   # 计划里删掉的出口：中转机上残留的 ufw 放行规则也清掉（转发规则本身已随清单裁掉）
   relay__ufw_route_prune
@@ -684,7 +716,7 @@ step_verify() {
   # 当前出口的地址以已安装的清单为准（清单里没有才用现场解析的，避免 DNS 抖动误报）
   cur_lip="$ip"
   cur_lport="$WITH_LANDING_PORT"
-  while read -r vport vlip vlport; do
+  while read -r vport vlip vlport _; do
     if [[ "$vport" == "$WITH_LISTEN_PORT" ]]; then
       cur_lip="$vlip"
       cur_lport="$vlport"
@@ -695,7 +727,7 @@ step_verify() {
     vp_fail E_RELAY_NOT_LOADED "已加载的转发规则里缺少当前出口（${WITH_LISTEN_PORT} -> ${cur_lip}:${cur_lport}）的 DNAT 规则"
   fi
   # 每一个出口都要有对应的 DNAT 规则（加落地机时不能把旧出口挤掉）
-  while read -r vport vlip vlport; do
+  while read -r vport vlip vlport _; do
     [[ -n "$vport" && -n "$vlip" && -n "$vlport" ]] || continue
     if ! relay__table_has_dnat "$table" "$vport" "$vlip" "$vlport"; then
       vp_fail E_RELAY_NOT_LOADED "已加载的转发规则里缺少出口（${vport} -> ${vlip}:${vlport}）的 DNAT 规则"

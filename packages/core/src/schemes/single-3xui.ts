@@ -255,7 +255,12 @@ export function exportNodes(ctx: RunContext, withParams: Record<string, string>)
  * 一个出口的 Hysteria2 节点：端口与对应的 Reality 节点相同（UDP），导出时由 buildClientExits 统一命名。
  * 密码取自出口角色的密钥，证书指纹 / PEM / SNI 取自出口角色的事实（add-hysteria2 输出）；缺任何一项返回 undefined。
  */
-export function hysteria2NodeFor(ctx: RunContext, reality: RealityNode, exitRole: string) {
+export function hysteria2NodeFor(
+  ctx: RunContext,
+  reality: RealityNode,
+  exitRole: string,
+  hopPorts?: string,
+) {
   const facts = ctx.state.facts[exitRole] ?? {};
   const pin = facts.hy2_pin_sha256;
   const certB64 = facts.hy2_cert_b64;
@@ -270,6 +275,7 @@ export function hysteria2NodeFor(ctx: RunContext, reality: RealityNode, exitRole
     sni,
     pinSHA256: pin,
     certPem: Buffer.from(certB64, 'base64').toString('utf8'),
+    ...(hopPorts ? { hopPorts } : {}),
   };
   return node;
 }
@@ -314,10 +320,13 @@ export function multiExitSpecs(
   const landingPort = Number(ctx.state.inputs.landingPort);
   const specs: ClientExitSpec[] = [];
 
+  const hopEnabled = isTruthy(ctx.features?.hy2PortHopping ?? 'false');
+
   for (const ex of exits) {
     const sec = secretsOfRole(ctx, ex.role);
     const host = ctx.roleHosts[ex.role];
     const entries: ClientExitSpec['entries'] = [];
+    const exHop = hopEnabled ? ex.spec.hy2HopRange?.trim() || undefined : undefined;
 
     // 经中转：连中转机的转发端口，出口 IP 是这台落地机
     const relayPort = Number(ex.spec.relayPort);
@@ -339,7 +348,7 @@ export function multiExitSpecs(
           name: ex.spec.id,
         },
       );
-      const hy2 = hysteria2NodeFor(ctx, reality, ex.role);
+      const hy2 = hysteria2NodeFor(ctx, reality, ex.role, exHop);
       entries.push({ kind: 'reality', label: '经中转', reality, hysteria2: hy2 });
     }
 
@@ -363,7 +372,7 @@ export function multiExitSpecs(
           name: ex.spec.id,
         },
       );
-      const hy2 = hysteria2NodeFor(ctx, reality, ex.role);
+      const hy2 = hysteria2NodeFor(ctx, reality, ex.role, exHop);
       entries.push({ kind: 'reality', label: '直连', reality, hysteria2: hy2 });
     }
 
@@ -401,7 +410,12 @@ export function multiExitSpecs(
           name: relayHost.id,
         },
       );
-      const hy2 = hysteria2NodeFor(ctx, reality, relayRole);
+      const hy2 = hysteria2NodeFor(
+        ctx,
+        reality,
+        relayRole,
+        hopEnabled ? ctx.planHy2HopRange?.trim() || undefined : undefined,
+      );
       // 兜底防重名：避免中转自有节点组名与某个出口 id 冲突
       const usedIds = new Set(specs.map((s) => s.id));
       let ownId = relayHost.id;
@@ -485,9 +499,17 @@ registerLocalAction('export-reality', async (ctx, _step, withParamsIn) => {
     ...(nodes.length > 1 ? [withParams.ownRole as string] : []),
   ];
   const missingHy2: string[] = [];
+  const hopEnabled = isTruthy(ctx.features?.hy2PortHopping ?? 'false');
   const specs: ExitSpec[] = nodes.map((reality, i) => {
     const role = roles[i] as string;
-    const hy2 = hasHysteria2(ctx) ? hysteria2NodeFor(ctx, reality, role) : undefined;
+    const hy2 = hasHysteria2(ctx)
+      ? hysteria2NodeFor(
+          ctx,
+          reality,
+          role,
+          hopEnabled ? ctx.planHy2HopRange?.trim() || undefined : undefined,
+        )
+      : undefined;
     if (hasHysteria2(ctx) && !hy2) missingHy2.push(role);
     return {
       id: role,

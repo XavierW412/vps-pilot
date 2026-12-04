@@ -22,26 +22,32 @@ export interface Entry {
   serverPortInput?: string;
   /** 写死的端口（多出口时每个出口的中转端口不是方案输入） */
   portValue?: string;
+  /** 可选：Hysteria2 端口跳跃区间（例如 "30000-30999"） */
+  hopRange?: string;
   /** 中文名称，例如“Reality（经中转）” */
   label: string;
 }
 
 export function entriesFor(
-  plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'>,
+  plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits' | 'hy2HopRange'>,
   /** 方案声明支持的协议（scheme.capabilities.protocols）；不传表示不过滤 */
   protocols?: readonly Entry['protocol'][],
 ): Entry[] {
   return allEntries(plan).filter((e) => !protocols || protocols.includes(e.protocol));
 }
 
-function allEntries(plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'>): Entry[] {
+function allEntries(
+  plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits' | 'hy2HopRange'>,
+): Entry[] {
   const out: Entry[] = [];
   const exits = plan.exits ?? [];
+  const hopOn = Boolean(plan.features.hy2PortHopping);
   if (plan.topology === 'relay' && exits.length) {
     // 多出口：每个落地机一组入口（经中转 / 直连 / CDN 备用），外加中转机自己的节点
     const total = exits.length;
     for (const ex of exits) {
       const role = exitRoleName(ex.id, total, true);
+      const exHop = hopOn ? ex.hy2HopRange?.trim() || undefined : undefined;
       out.push(
         {
           id: `${ex.id}-reality-via-relay`,
@@ -63,6 +69,7 @@ function allEntries(plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'
           portInput: 'relayPort',
           portValue: ex.relayPort,
           serverPortInput: 'landingPort',
+          ...(exHop ? { hopRange: exHop } : {}),
           label: 'Hysteria2（经中转）',
         },
       );
@@ -84,6 +91,7 @@ function allEntries(plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'
             protocol: 'hysteria2',
             transport: 'udp',
             portInput: 'landingPort',
+            ...(exHop ? { hopRange: exHop } : {}),
             label: 'Hysteria2（直连）',
           },
         );
@@ -101,6 +109,7 @@ function allEntries(plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'
       }
     }
     if (plan.features.relayOwnNode) {
+      const ownHop = hopOn ? plan.hy2HopRange?.trim() || undefined : undefined;
       out.push(
         {
           id: 'relay-reality-own',
@@ -118,6 +127,7 @@ function allEntries(plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'
           protocol: 'hysteria2',
           transport: 'udp',
           portInput: 'relayOwnPort',
+          ...(ownHop ? { hopRange: ownHop } : {}),
           label: 'Hysteria2（中转机自己的节点）',
         },
       );
@@ -125,6 +135,7 @@ function allEntries(plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'
     return out;
   }
   if (plan.topology === 'relay') {
+    const planHop = hopOn ? plan.hy2HopRange?.trim() || undefined : undefined;
     out.push(
       {
         id: 'landing-reality-via-relay',
@@ -144,6 +155,7 @@ function allEntries(plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'
         transport: 'udp',
         portInput: 'relayPort',
         serverPortInput: 'landingPort',
+        ...(planHop ? { hopRange: planHop } : {}),
         label: 'Hysteria2（经中转）',
       },
     );
@@ -176,6 +188,7 @@ function allEntries(plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'
           protocol: 'hysteria2',
           transport: 'udp',
           portInput: 'relayOwnPort',
+          ...(planHop ? { hopRange: planHop } : {}),
           label: 'Hysteria2（中转机自己的节点）',
         },
       );
@@ -184,6 +197,7 @@ function allEntries(plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'
   }
 
   const main = mainRole(plan);
+  const singleHop = hopOn ? plan.hy2HopRange?.trim() || undefined : undefined;
   out.push(
     {
       id: 'main-reality',
@@ -201,6 +215,7 @@ function allEntries(plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'exits'
       protocol: 'hysteria2',
       transport: 'udp',
       portInput: 'inboundPort',
+      ...(singleHop ? { hopRange: singleHop } : {}),
       label: 'Hysteria2（直连）',
     },
   );
@@ -223,6 +238,8 @@ export interface RolePorts {
   udp: number[];
   /** tcp 里只需要对 Cloudflare 开放的端口（CDN 回源） */
   cloudflareOnly: number[];
+  /** 需放行的 UDP 端口跳跃区间（例如 ["30000-30999"]）；仅在启用 Hysteria2 端口跳跃时出现 */
+  udpRanges?: string[];
 }
 
 /**
@@ -230,14 +247,22 @@ export interface RolePorts {
  * inputs 是已解析的方案输入；缺值的端口被忽略。
  */
 export function openPorts(
-  plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'security' | 'exits'>,
+  plan: Pick<Plan, 'topology' | 'features' | 'hosts' | 'security' | 'exits' | 'hy2HopRange'>,
   inputs: Record<string, string>,
   protocols?: readonly Entry['protocol'][],
 ): Record<string, RolePorts> {
   const layout = layoutFor(plan as Plan);
-  const out: Record<string, { tcp: Set<number>; udp: Set<number>; cf: Set<number> }> = {};
+  const out: Record<
+    string,
+    { tcp: Set<number>; udp: Set<number>; cf: Set<number>; ranges: Set<string> }
+  > = {};
   for (const role of layout.roles) {
-    const set = { tcp: new Set<number>(), udp: new Set<number>(), cf: new Set<number>() };
+    const set = {
+      tcp: new Set<number>(),
+      udp: new Set<number>(),
+      cf: new Set<number>(),
+      ranges: new Set<string>(),
+    };
     set.tcp.add(sshPortFor(plan.security, layout.hosts[role] as string));
     out[role] = set;
   }
@@ -259,12 +284,21 @@ export function openPorts(
     if (!cdn && e.connectRole !== e.exitRole) {
       add(e.connectRole, e.transport, e.portValue ? Number(e.portValue) : port(e.portInput));
     }
+    // 端口跳跃仅在客户端直接连到的机器（单机 / 中转机 / 允许直连的落地机）上开放 UDP 端口段
+    if (e.hopRange && e.connectRole !== 'cdn') {
+      out[e.connectRole]?.ranges.add(e.hopRange);
+    }
   }
   const sorted = (s: Set<number>) => [...s].sort((a, b) => a - b);
   return Object.fromEntries(
     Object.entries(out).map(([role, s]) => [
       role,
-      { tcp: sorted(s.tcp), udp: sorted(s.udp), cloudflareOnly: sorted(s.cf) },
+      {
+        tcp: sorted(s.tcp),
+        udp: sorted(s.udp),
+        cloudflareOnly: sorted(s.cf),
+        ...(s.ranges.size ? { udpRanges: [...s.ranges].sort() } : {}),
+      },
     ]),
   );
 }

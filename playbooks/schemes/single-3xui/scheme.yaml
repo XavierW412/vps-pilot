@@ -1,5 +1,5 @@
 id: single-3xui
-version: 0.9.2
+version: 0.9.3
 title: 单机 3x-ui（VLESS + Reality + Vision）
 description: |
   一台全新的 Ubuntu / Debian VPS：基线备份、系统更新与初始化、优化、fail2ban、安装 3x-ui，创建 VLESS + Reality + Vision 入站
@@ -9,7 +9,7 @@ hosts: [main]
 
 # 这个方案的剧本目前真正实现了什么；入口、向导选项、总览都按它过滤。
 capabilities:
-  features: [cdn]
+  features: [cdn, hy2PortHopping]
   protocols: [reality, hysteria2, cdn-xhttp]
 
 inputs:
@@ -135,6 +135,16 @@ pipeline:
     estimateSec: 12
     with:
       inboundPort: ${inputs.inboundPort}
+  - step: hy2-port-hopping
+    title: 配置 Hysteria2 UDP 端口跳跃（nftables redirect）
+    script: steps/hy2-port-hopping.sh
+    risk: normal
+    timeoutSec: 120
+    estimateSec: 5
+    when: ${features.hy2PortHopping}
+    with:
+      inboundPort: ${inputs.inboundPort}
+      hopRange: ${plan.hy2HopRange?}
   # CDN 备用入口（features.cdn）：本地申请证书 / 创建 DNS → 出口机写证书并建入站；放在 xray 加固之前，让嗅探 / 规则覆盖新入站
   - step: cdn-prepare
     title: Cloudflare：DNS 记录 + Origin CA 证书（本地）

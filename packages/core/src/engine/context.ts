@@ -34,8 +34,10 @@ export interface RunContext {
   exits?: ExitRole[];
   /** 中转机角色（多出口方案用；单机方案没有） */
   relayRole?: string;
-  /** 全部出口的清单："对外端口 落地机IP 落地机端口"（分号分隔），用于按计划裁剪转发规则 */
+  /** 全部出口的清单："对外端口 落地机IP 落地机端口 [跳跃端口段]"（分号分隔），用于按计划裁剪转发规则 */
   exitList?: string;
+  /** 计划级别的 Hysteria2 端口跳跃区间（单机 / 兼容中转 / 中转自有节点用） */
+  planHy2HopRange?: string;
   /** 计划里是否显式写了 exits（老格式的计划没有，导出走老路径） */
   explicitExits?: boolean;
   scheme: LoadedScheme;
