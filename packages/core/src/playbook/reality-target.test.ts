@@ -36,6 +36,10 @@ ${opts.h2Ok === false ? 'echo "ALPN protocol: http/1.1"' : 'echo "ALPN protocol:
   );
   chmodSync(join(binDir, 'openssl'), 0o755);
 
+  // macOS 没有 GNU timeout，剧本里的 `timeout 15 openssl ...` 需要一个直通桩
+  writeFileSync(join(binDir, 'timeout'), '#!/bin/sh\nshift\nexec "$@"\n');
+  chmodSync(join(binDir, 'timeout'), 0o755);
+
   writeFileSync(join(dir, 'headers'), `${opts.headers ?? 'HTTP/2 200'}\n`);
   // curl 支持 -D - / -w 两种用法
   writeFileSync(
